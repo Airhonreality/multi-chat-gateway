@@ -30,7 +30,7 @@
 ## Herramientas locales
 
 - Node: v26.13.0 (no es LTS reconocida; se dejó como está. Si algún paquete nativo falla, se fijará `.nvmrc` y `engines`).
-- pnpm: 9.15.9 instalado en `/home/airhon/.local/bin` (requiere `PATH`). pnpm 12.16.1 fallaba con `ERR_PNPM_IGNORED_BUILDS` en `esbuild@0.28.2` (no se encontró forma de permitir el build en pnpm 12). pnpm 9 instaló todo sin errores.
+- pnpm: 9.15.9 instalado en `/home/airhon/.local/bin` (requiere `PATH`). pnpm 12.16.1 no se pudo usar (el binario reportaba versión inconsistente; `onlyBuiltDependencies` ya no es leído por pnpm 12). pnpm 9 instaló todo sin errores. Fecha de revisión: reintentar pnpm 12 cuando se añadan paquetes con scripts de build nativos (E5 PGlite, E3 Next.js).
 - Git: repositorio local inicializado (sin remoto).
 
 ## Paquetes eliminados (alcance inmediato E1)

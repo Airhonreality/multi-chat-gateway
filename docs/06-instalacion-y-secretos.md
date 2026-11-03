@@ -1,0 +1,197 @@
+# 06 — Instalación, configuración y secretos
+
+## 1. Modelo de despliegue
+
+El repositorio es **open source**. Cada cliente (o agencia) despliega su **propia instancia**:
+
+| Componente | Quién lo provee | Dónde corre |
+|---|---|---|
+| Aplicación web y API (`apps/web`) | El cliente, desde su fork | Vercel de su cuenta |
+| Base de datos (Postgres) | El cliente | Neon de su cuenta |
+| Jobs (Inngest) | El cliente | Cuenta de Inngest del cliente |
+| Realtime (Ably) | El cliente | Cuenta de Ably del cliente |
+| Gateway WhatsApp no oficial (`apps/gateway-baileys`, opcional) | El cliente | Máquina local o VPS del cliente, solo si se activa Baileys |
+| Canales (WABA, Instagram) | El cliente | Cuentas de Meta del cliente |
+
+No existe servicio central ni base compartida. El upstream publica código, migraciones y esta documentación. Cada instancia es independiente: si el upstream tiene un error de seguridad, cada cliente aplica el parche en su fork.
+
+**Consecuencia para el diseño:** `organization_id` se conserva en todas las tablas por si una instancia gestiona varias marcas, pero la separación entre clientes ya no depende de la base de datos. RLS queda como defensa en profundidad dentro de la instancia.
+
+---
+
+## 2. Niveles de configuración
+
+Hay tres niveles. Cada uno tiene un mecanismo distinto porque resuelven problemas distintos.
+
+| Nivel | Qué contiene | Dónde vive | Cambia sin redeploy | Motivo |
+|---|---|---|---|---|
+| **0 · Arranque** | Lo que la app necesita para poder leer su propia configuración | Variables de entorno de Vercel | No | Chicken-and-egg: la app no puede leer la base sin la URL de la base |
+| **1 · Operación** | Credenciales de canales, IA, fuentes, Ably y gateway | Tabla `secrets`, cifrada, gestionada desde la UI | Sí | El cliente las rota sin tocar el despliegue |
+| **2 · Opcionales** | Observabilidad y ajustes no sensibles | Variables de entorno, o `app_settings` si se quieren editar desde la UI | Depende | La app funciona sin ellos |
+
+### 2.1 Nivel 0 (variables de entorno obligatorias)
+
+| Variable | Descripción | Cómo se genera |
+|---|---|---|
+| `DATABASE_URL` | Conexión a Neon (idealmente la integración Neon de Vercel la inyecta) | Neon |
+| `ENCRYPTION_MASTER_KEY` | Clave AES-256 de 32 bytes en base64. **Raíz de confianza de todos los secretos de nivel 1** | `pnpm setup:keys` |
+| `AUTH_SECRET` | Firma de sesiones (Better Auth) | `openssl rand -base64 32` |
+| `APP_URL` | URL pública de la instancia | Vercel |
+| `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | Claves del SDK de Inngest; las lee el SDK al arrancar | Integración Inngest de Vercel, o panel de Inngest |
+| `SETUP_TOKEN` | Token temporal para el asistente `/setup`. Se elimina después de la instalación | `openssl rand -hex 32` |
+
+`env.ts` valida estas variables con Zod al arrancar. Si falta alguna o no tiene el formato correcto, la aplicación no arranca y muestra qué falta.
+
+### 2.2 Nivel 1 (tabla `secrets`, gestionada desde la UI)
+
+| Nombre lógico | Propósito | Validación al guardar |
+|---|---|---|
+| `channel.cloud_api.access_token` | Token de WhatsApp Cloud API | Llamada de prueba a Graph API |
+| `channel.cloud_api.app_secret` | Firma de webhooks de Meta | Verifica firma de un evento de prueba |
+| `channel.instagram.access_token` | Token de Instagram Graph | Llamada de prueba |
+| `channel.instagram.app_secret` | Firma de webhooks de Instagram | Igual que el anterior |
+| `source.postgres.url` | Base externa de catálogo (solo lectura) | Conexión y verificación de que el rol no tiene permisos de escritura |
+| `source.rest.credentials` | Credenciales de APIs externas | Llamada de prueba |
+| `ai.<proveedor>.api_key` | Claves de LLM (Anthropic, DeepSeek, etc.) | Llamada mínima |
+| `ably.api_key` | Clave del servidor de Ably (solo se usa para emitir tokens con capacidades limitadas) | Llamada de prueba |
+| `gateway.<id>.shared_secret` | Secreto HMAC entre el Core y cada gateway | Generado por la UI, mostrado una sola vez |
+
+### 2.3 Nivel 2 (opcionales)
+
+`SENTRY_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LOG_LEVEL`.
+
+---
+
+## 3. Asistente de instalación (`/setup`)
+
+### 3.1 Estado de instalación
+
+Tabla singleton `installation` (ver `02-datos.md`):
+
+```
+installation(id = 1, status ∈ {'pending','owner_created','completed'}, completed_at, version)
+```
+
+Mientras `status ≠ 'completed'`, las rutas `/setup/*` están activas. Al completar, todas responden 404 y `SETUP_TOKEN` deja de aceptarse aunque siga definido.
+
+### 3.2 Pasos
+
+1. **Verificación de nivel 0.** La pantalla comprueba: conexión a la base, que las migraciones estén aplicadas, que la clave maestra tenga 32 bytes, que `APP_URL` sea HTTPS. Muestra qué falla y cómo corregirlo.
+2. **Autenticación del instalador.** Pide `SETUP_TOKEN`. Comparación en tiempo constante. Limita a 5 intentos por minuto.
+3. **Creación del propietario.** Email y contraseña (o enlace mágico). Rol `owner`. Estado → `owner_created`.
+4. **Datos de la instancia.** Nombre, zona horaria, idioma, nombre de la agencia.
+5. **Secretos de nivel 1.** Formularios por canal y proveedor de IA. Cada uno con botón "probar" antes de guardar. Se pueden omitir y añadir después.
+6. **Gateway.** Si el cliente usa WhatsApp no oficial: la UI genera `gateway.<id>.shared_secret` y lo muestra **una vez**, con instrucciones para pegarlo en el gateway. Después solo se ve la huella.
+7. **Cierre.** Estado → `completed`. Se muestra un recordatorio para eliminar `SETUP_TOKEN` de Vercel (la aplicación ya no lo usa, pero es buena práctica retirarlo).
+
+### 3.3 Por qué el asistente no escribe variables de Vercel
+
+Las variables de nivel 0 se pegan en Vercel por el instalador. Una opción avanzada puede automatizarlo con la API de Vercel usando un token que el usuario pega una sola vez y que se descarta al terminar. Está deshabilitada por defecto porque ese token tendría permisos de escritura sobre la configuración de despliegue.
+
+---
+
+## 4. Gestión de secretos de nivel 1
+
+### 4.1 Almacenamiento
+
+Tabla `secrets` (ver `02-datos.md`, sección 2). Cada valor se cifra con AES-256-GCM:
+
+- IV aleatorio de 96 bits por registro.
+- `key_version` indica con qué versión de la clave maestra se cifró.
+- `fingerprint`: últimos 4 caracteres en claro o un HMAC truncado, para mostrar en la UI sin revelar el valor.
+
+### 4.2 Ciclo de vida
+
+| Operación | Flujo |
+|---|---|
+| **Alta** | Formulario → validación Zod → prueba contra el proveedor → cifrado → inserción → evento en `audit_log` (sin valor) |
+| **Lectura** | Solo el código de infraestructura, a través de `SecretsPort`. Nunca se devuelve a la UI ni se registra en logs |
+| **Rotación** | Alta de una versión nueva → la anterior se marca `revoked_at`. Periodo de gracia opcional para no cortar mensajes en vuelo |
+| **Revocación** | Marca `revoked_at`; el adaptador deja de usarlo y el canal pasa a `disconnected` |
+| **Reveal** | Solo para el secreto del gateway, una vez, con confirmación y registro en auditoría |
+
+### 4.3 Clave maestra
+
+- **Pérdida de la clave maestra significa pérdida de todos los secretos de nivel 1.** El cliente debe guardarla en un gestor de contraseñas. El asistente lo recuerda al generarla.
+- **Rotación:** `pnpm secrets:rotate-master`. Genera una clave nueva, re-cifra todas las filas con la nueva `key_version` en lotes y, al terminar, pide retirar la clave anterior de Vercel. Es un procedimiento explícito y no se ejecuta desde la UI con un clic.
+- No se almacena la clave maestra en la base de datos, ni cifrada ni en claro.
+
+### 4.4 Redacción
+
+- Pino: `redact` con las rutas de los campos sensibles (`authorization`, `*.token`, `*.secret`, `*.password`, `*.apiKey`, `*.ciphertext`).
+- Sentry: `beforeSend` elimina cabeceras y cuerpos de petición que coincidan con patrones de secretos.
+- Langfuse: los prompts no incluyen secretos, y los validadores lo comprueban antes de registrar una traza.
+
+---
+
+## 5. Gateway de WhatsApp no oficial (opcional, local o VPS)
+
+El canal principal es WhatsApp Cloud API (ADR-016), que no requiere ningún gateway. Esta sección aplica solo si una instancia activa el adaptador Baileys para un caso concreto.
+
+### 5.1 Dónde puede correr
+
+- **Máquina local del cliente** (PC, mini-PC, equipo que siempre esté encendido). Requiere: suspensión y apagado de pantalla desactivados, inicio automático (systemd, launchd o programador de tareas), conexión estable y, si es posible, un SAI (UPS).
+- **VPS** (cualquier proveedor con Linux). Más estable que una máquina doméstica; la configuración es la misma.
+
+El mismo código y la misma configuración funcionan en ambos casos. La diferencia es la fiabilidad del host, no la arquitectura.
+
+### 5.2 Configuración local del gateway
+
+Variables de entorno del gateway (no de Vercel):
+
+| Variable | Descripción |
+|---|---|
+| `APP_URL` | URL de la instancia del cliente |
+| `GATEWAY_ID` | Identificador del gateway (UUID generado por la UI) |
+| `GATEWAY_SHARED_SECRET` | Copiado una vez desde la UI |
+| `GATEWAY_ENCRYPTION_KEY` | Clave propia para cifrar la sesión de WhatsApp en disco. **Distinta** de la clave maestra del Core |
+| `LOG_LEVEL` | Opcional |
+
+La sesión de WhatsApp se guarda cifrada en el disco del gateway. Si se pierde el archivo de sesión, hay que volver a vincular el dispositivo escaneando el QR.
+
+### 5.3 Comunicación
+
+- **Gateway → Core (eventos entrantes):** HTTPS `POST` a `APP_URL/api/webhooks/baileys-gateway/...`, firmado con HMAC. Es saliente desde el gateway, así que no requiere abrir puertos en casa.
+- **Core → Gateway (comandos de envío):** canal de Ably `gateway:{channelId}`. El gateway se suscribe con un token emitido por el Core que solo permite suscribirse a ese canal y publicar acks en él. No hay puertos entrantes en la red del cliente.
+- **Respaldo:** si Ably no está disponible, el gateway consulta `GET /api/gateway/commands` cada pocos segundos. Mismo contrato, más latencia.
+- **Latidos:** el gateway publica su estado cada 30 s. Si no hay latido durante 2 minutos, el canal pasa a `degraded` y la UI lo muestra.
+
+### 5.4 Limitaciones que el cliente debe conocer
+
+- Los mensajes siguen en WhatsApp, en el teléfono del titular. Lo que puede faltar es que el sistema los procese: mientras el gateway está apagado, esos mensajes no entran a la bandeja ni activan la IA. El sistema marca el hueco en la conversación, pero no garantiza recuperar el contenido.
+- Los envíos pendientes se conservan en el outbox y se reanudan al volver el gateway. Los que ya tenían resultado desconocido siguen la regla de no reenvío automático (ver `03-mensajeria.md`).
+- El uso de un canal no oficial puede llevar a restricciones de la cuenta de WhatsApp. Se recomienda un número dedicado.
+
+---
+
+## 6. Reglas del repositorio
+
+- **Cero secretos en el repositorio.** `.env.example` documenta nombres y formatos, sin valores. `.env*.local` en `.gitignore`.
+- **Detección de secretos:** `gitleaks` en hook de pre-commit y en CI, con reglas propias para los patrones del proyecto.
+- **Pruebas sin secretos reales.** Los fixtures de canales están anonimizados. Las pruebas de integración usan rama de Neon o Testcontainers.
+- **Contribuciones externas:** el pipeline de CI no expone secretos a ramas de pull requests de forks.
+
+---
+
+## 7. Actualización de una instancia
+
+1. Sincronizar el fork con el upstream (`git fetch upstream && git merge upstream/main`).
+2. Crear una rama de Neon como copia de seguridad antes de desplegar.
+3. El despliegue ejecuta `pnpm db:migrate` como paso de build. Las migraciones son hacia adelante; las destructivas se hacen en dos versiones (primero dejar de usar la columna, después eliminarla).
+4. Si la versión cambia el formato de un secreto, la migración lo re-cifra o lo marca para reingreso, y lo indica en el registro de cambios.
+5. Verificación post-despliegue: pantalla de salud (`/admin/health`) con estado de base, canales, gateway, jobs y realtime.
+
+---
+
+## 8. Lista de instalación (cliente)
+
+1. Fork del repositorio y conexión con Vercel.
+2. Crear o vincular la base de datos en Neon.
+3. Generar `ENCRYPTION_MASTER_KEY`, `AUTH_SECRET` y `SETUP_TOKEN` con los comandos del `README`.
+4. Guardar la clave maestra en un gestor de contraseñas.
+5. Cargar las variables de nivel 0 en Vercel como sensibles.
+6. Desplegar. Confirmar que las migraciones terminaron.
+7. Abrir `/setup`, introducir `SETUP_TOKEN` y completar los pasos.
+8. Si usa WhatsApp no oficial: instalar el gateway en su máquina o VPS, pegar `GATEWAY_SHARED_SECRET` y escanear el QR.
+9. Retirar `SETUP_TOKEN` de Vercel.
+10. Comprobar `/admin/health`.

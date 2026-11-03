@@ -1,0 +1,28 @@
+{
+  "name": "agency-core",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Agency Core — multi-channel customer messaging core (local mock mode, no external accounts)",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "setup:keys": "tsx scripts/setup-keys.ts",
+    "dev": "pnpm --filter web dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "eslint": "10.14.0",
+    "typescript-eslint": "8.72.1",
+    "turbo": "2.11.10",
+    "tsx": "4.23.15",
+    "@types/node": "catalog:"
+  }
+}

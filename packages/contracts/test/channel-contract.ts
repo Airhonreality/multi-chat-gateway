@@ -115,13 +115,13 @@ export function channelContract<TSecrets>(
     it("envía un mensaje de texto y devuelve recibo", async () => {
       const msg = OutboundMessageV1.parse({
         schemaVersion: 1,
-        conversationId: "00000000-0000-0000-0000-000000000001",
-        clientRef: "00000000-0000-0000-0000-000000000002",
+        conversationId: "11111111-1111-4111-8111-111111111111",
+        clientRef: "22222222-2222-4222-8222-222222222222",
         content: { type: "text", text: "Hola" },
       });
       const result = await adapter.send(msg, {});
       if (result.ok) {
-        expect(result.receipt.providerMessageId).toBeDefined();
+        expect(result.value.providerMessageId).toBeDefined();
       } else {
         expect(result.error.code).toBeDefined();
       }
@@ -138,7 +138,7 @@ export function channelContract<TSecrets>(
       const ev = RealtimeEventV1.parse({
         v: 1,
         type: "message.created",
-        organizationId: "00000000-0000-0000-0000-000000000001",
+        organizationId: "11111111-1111-4111-8111-111111111111",
         correlationId: "corr-1",
         emittedAt: new Date().toISOString(),
         payload: {},

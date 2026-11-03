@@ -28,12 +28,15 @@ export interface ChannelPort {
   verifyInbound(
     req: { headers: Record<string, string>; body: string },
     secrets: ChannelSecrets,
-  ): Result<true, { code: string; message: string }>;
-  parseInbound(payload: unknown): Result<InboundEventV1[], { issues: z.ZodIssue[] }>;
+  ): { ok: true } | { ok: false; code: string };
+  parseInbound(payload: unknown): {
+    ok: true;
+    events: InboundEventV1[];
+  } | { ok: false; errors: z.ZodIssue[] };
   send(
     msg: OutboundMessageV1,
     ctx: SendContext,
-  ): Promise<Result<{ providerMessageId: string | null }, { code: string; message: string; retryable: boolean }>>;
+  ): Promise<{ ok: true; value: { providerMessageId: string | null } } | { ok: false; error: { code: string; message: string; retryable: boolean } }>;
   sendTyping?(conversationRef: string, on: boolean): Promise<void>;
   fetchStatus?(providerMessageId: string): Promise<Result<string, string>>;
 }

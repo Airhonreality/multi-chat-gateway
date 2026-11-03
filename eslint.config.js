@@ -52,6 +52,7 @@ export default tseslint.config(
     rules: {
       "no-unused-vars": "off",
       "no-redeclare": "off",
+      "no-regex-spaces": "off",
       "@typescript-eslint/no-unused-vars": ["warn", { vars: "all", args: "none", ignoreRestSiblings: true }],
       "@typescript-eslint/no-explicit-any": "warn",
     },

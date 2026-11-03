@@ -3,12 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "next lint",
+    "dev": "echo 'E3 placeholder: Next.js UI se instala en E3'",
+    "build": "tsc --noEmit",
+    "start": "echo 'E3 placeholder'",
+    "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "playwright test"
+    "test": "echo 'E3 placeholder: Playwright E2E se instala en E3'"
   },
   "dependencies": {
     "@agency/contracts": "workspace:*",

@@ -1,0 +1,425 @@
+import type {
+  ConversationRepository,
+  MessageRepository,
+  OutboxRepository,
+  InboundEventRepository,
+  ContactRepository,
+  AiRunRepository,
+  AiDraftRepository,
+  CatalogRepository,
+  ProjectRepository,
+  PipelineStageRepository,
+  SecretRepository,
+} from "@agency/core";
+import type {
+  Conversation,
+  Message,
+  OutboxItem,
+  InboundEvent,
+  Contact,
+  AiRun,
+  AiDraft,
+  CatalogItem,
+  Project,
+  PipelineStage,
+  Secret,
+} from "@agency/core";
+import type { MessageStatus } from "@agency/contracts";
+
+function uuid(): string {
+  return crypto.randomUUID();
+}
+
+// Repositorio de conversaciones en memoria
+
+export class MemoryConversationRepository implements ConversationRepository {
+  private items = new Map<string, Conversation>();
+
+  async findById(id: string, organizationId: string): Promise<Conversation | null> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return null;
+    return { ...c };
+  }
+
+  async findByChannelIdentity(
+    channelId: string,
+    identityId: string,
+  ): Promise<Conversation | null> {
+    for (const c of this.items.values()) {
+      if (c.channelId === channelId && c.identityId === identityId) return { ...c };
+    }
+    return null;
+  }
+
+  async save(conversation: Conversation): Promise<void> {
+    this.items.set(conversation.id, { ...conversation });
+  }
+
+  async incrementSeqAndVersion(
+    id: string,
+    organizationId: string,
+    expectedVersion: number | null,
+    automode?: "AI_ON" | null,
+  ): Promise<{ lastSeq: number; version: number } | null> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return null;
+    if (expectedVersion !== null && c.version !== expectedVersion) return null;
+    if (automode === "AI_ON" && c.automode !== "AI_ON") return null;
+    c.version += 1;
+    c.lastSeq += 1;
+    c.updatedAt = new Date();
+    this.items.set(id, { ...c });
+    return { lastSeq: c.lastSeq, version: c.version };
+  }
+}
+
+// Repositorio de mensajes en memoria
+
+export class MemoryMessageRepository implements MessageRepository {
+  private items = new Map<string, Message>();
+  private byConversation = new Map<string, Message[]>();
+
+  async findById(id: string, organizationId: string): Promise<Message | null> {
+    const m = this.items.get(id);
+    if (!m || m.organizationId !== organizationId) return null;
+    return { ...m };
+  }
+
+  async findByConversation(
+    conversationId: string,
+    organizationId: string,
+  ): Promise<Message[]> {
+    return (this.byConversation.get(conversationId) ?? []).filter(
+      (m) => m.organizationId === organizationId,
+    );
+  }
+
+  async save(message: Message): Promise<void> {
+    this.items.set(message.id, { ...message });
+    const list = this.byConversation.get(message.conversationId) ?? [];
+    list.push({ ...message });
+    this.byConversation.set(message.conversationId, list);
+  }
+
+  async updateStatus(
+    id: string,
+    organizationId: string,
+    status: MessageStatus,
+    providerMessageId?: string | null,
+    error?: unknown | null,
+  ): Promise<void> {
+    const m = this.items.get(id);
+    if (!m || m.organizationId !== organizationId) return;
+    m.status = status;
+    if (providerMessageId !== undefined) m.providerMessageId = providerMessageId;
+    if (error !== undefined) m.error = error;
+    this.items.set(id, { ...m });
+  }
+}
+
+// Repositorio de outbox en memoria
+
+export class MemoryOutboxRepository implements OutboxRepository {
+  private items = new Map<string, OutboxItem>();
+
+  async claimPending(
+    limit: number,
+    claimedBy: string,
+    ttlSeconds: number,
+  ): Promise<OutboxItem[]> {
+    const now = new Date();
+    const candidates: OutboxItem[] = [];
+    for (const item of this.items.values()) {
+      if (
+        (item.status === "pending" || item.status === "retry") &&
+        item.nextAttemptAt <= now
+      ) {
+        candidates.push(item);
+      }
+    }
+    candidates.sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime());
+    const claimed = candidates.slice(0, limit);
+    const claimedUntil = new Date(now.getTime() + ttlSeconds * 1000);
+    for (const item of claimed) {
+      item.status = "claimed";
+      item.claimedBy = claimedBy;
+      item.claimedUntil = claimedUntil;
+      this.items.set(item.id, { ...item });
+    }
+    return claimed.map((i) => ({ ...i }));
+  }
+
+  async markDone(id: string): Promise<void> {
+    const item = this.items.get(id);
+    if (!item) return;
+    item.status = "done";
+    item.updatedAt = new Date();
+    this.items.set(id, { ...item });
+  }
+
+  async markRetry(
+    id: string,
+    nextAttemptAt: Date,
+    error?: unknown | null,
+  ): Promise<void> {
+    const item = this.items.get(id);
+    if (!item) return;
+    item.status = "retry";
+    item.nextAttemptAt = nextAttemptAt;
+    item.attempts += 1;
+    item.lastError = error ?? null;
+    item.claimedBy = null;
+    item.claimedUntil = null;
+    this.items.set(id, { ...item });
+  }
+
+  async markDead(id: string, error?: unknown | null): Promise<void> {
+    const item = this.items.get(id);
+    if (!item) return;
+    item.status = "dead";
+    item.lastError = error ?? null;
+    item.claimedBy = null;
+    item.claimedUntil = null;
+    item.updatedAt = new Date();
+    this.items.set(id, { ...item });
+  }
+
+  async insert(
+    item: Omit<OutboxItem, "id" | "createdAt" | "updatedAt">,
+  ): Promise<string> {
+    const id = uuid();
+    const now = new Date();
+    const full: OutboxItem = {
+      ...item,
+      id,
+      createdAt: now,
+      updatedAt: now,
+      claimedBy: null,
+      claimedUntil: null,
+      lastError: null,
+    };
+    this.items.set(id, full);
+    return id;
+  }
+}
+
+// Repositorio de eventos inbound en memoria
+
+export class MemoryInboundEventRepository implements InboundEventRepository {
+  private items = new Map<string, InboundEvent>();
+  private byChannelEvent = new Map<string, string>();
+
+  async insertIdempotent(
+    event: Omit<InboundEvent, "id" | "receivedAt" | "attempts" | "lastError">,
+  ): Promise<{ inserted: boolean; id: string }> {
+    const key = `${event.channelId}:${event.providerEventId}`;
+    if (this.byChannelEvent.has(key)) {
+      const id = this.byChannelEvent.get(key)!;
+      return { inserted: false, id };
+    }
+    const id = uuid();
+    const now = new Date();
+    const full: InboundEvent = {
+      ...event,
+      id,
+      receivedAt: now,
+      processedAt: null,
+      attempts: 0,
+      lastError: null,
+    };
+    this.items.set(id, full);
+    this.byChannelEvent.set(key, id);
+    return { inserted: true, id };
+  }
+
+  async markProcessed(id: string): Promise<void> {
+    const e = this.items.get(id);
+    if (!e) return;
+    e.processedAt = new Date();
+    this.items.set(id, { ...e });
+  }
+
+  async findUnprocessed(olderThanMinutes: number): Promise<InboundEvent[]> {
+    const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000);
+    return [...this.items.values()].filter(
+      (e) => e.processedAt === null && e.receivedAt < cutoff,
+    );
+  }
+}
+
+// Repositorio de contactos en memoria
+
+export class MemoryContactRepository implements ContactRepository {
+  private items = new Map<string, Contact>();
+
+  async findById(id: string, organizationId: string): Promise<Contact | null> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return null;
+    return { ...c };
+  }
+
+  async upsert(contact: Contact): Promise<void> {
+    this.items.set(contact.id, { ...contact });
+  }
+}
+
+// Repositorio de AI runs en memoria
+
+export class MemoryAiRunRepository implements AiRunRepository {
+  private items = new Map<string, AiRun>();
+
+  async create(run: Omit<AiRun, "id" | "createdAt">): Promise<string> {
+    const id = uuid();
+    const now = new Date();
+    const full: AiRun = {
+      ...run,
+      id,
+      createdAt: now,
+    };
+    this.items.set(id, full);
+    return id;
+  }
+
+  async finish(
+    id: string,
+    patch: Partial<
+      Pick<
+        AiRun,
+        | "output"
+        | "status"
+        | "error"
+        | "finishedAt"
+        | "latencyMs"
+        | "inputTokens"
+        | "outputTokens"
+        | "costMicroUsd"
+      >
+    >,
+  ): Promise<void> {
+    const run = this.items.get(id);
+    if (!run) return;
+    Object.assign(run, patch);
+    if (patch.status) run.finishedAt = new Date();
+    this.items.set(id, { ...run });
+  }
+}
+
+// Repositorio de AI drafts en memoria
+
+export class MemoryAiDraftRepository implements AiDraftRepository {
+  private items = new Map<string, AiDraft>();
+
+  async create(draft: Omit<AiDraft, "id" | "createdAt">): Promise<string> {
+    const id = uuid();
+    const now = new Date();
+    const full: AiDraft = { ...draft, id, createdAt: now };
+    this.items.set(id, full);
+    return id;
+  }
+
+  async updateStatus(
+    id: string,
+    status: string,
+    decidedBy?: string | null,
+  ): Promise<void> {
+    const d = this.items.get(id);
+    if (!d) return;
+    d.status = status;
+    d.decidedByMembershipId = decidedBy ?? null;
+    d.decidedAt = decidedBy ? new Date() : null;
+    this.items.set(id, { ...d });
+  }
+}
+
+// Repositorio de catalogo en memoria
+
+export class MemoryCatalogRepository implements CatalogRepository {
+  private items = new Map<string, CatalogItem>();
+
+  async search(
+    organizationId: string,
+    query: string,
+    limit: number = 10,
+  ): Promise<CatalogItem[]> {
+    const q = query.toLowerCase();
+    return [...this.items.values()]
+      .filter(
+        (i) =>
+          i.organizationId === organizationId &&
+          (i.name.toLowerCase().includes(q) ||
+            i.sku?.toLowerCase().includes(q) ||
+            i.category?.toLowerCase().includes(q)),
+      )
+      .slice(0, limit);
+  }
+
+  async getById(id: string, organizationId: string): Promise<CatalogItem | null> {
+    const i = this.items.get(id);
+    if (!i || i.organizationId !== organizationId) return null;
+    return { ...i };
+  }
+
+  async upsert(item: Omit<CatalogItem, "updatedAt">): Promise<void> {
+    this.items.set(item.id, { ...item, updatedAt: new Date() });
+  }
+}
+
+// Repositorio de proyectos en memoria
+
+export class MemoryProjectRepository implements ProjectRepository {
+  private items = new Map<string, Project>();
+
+  async listByOrganization(organizationId: string): Promise<Project[]> {
+    return [...this.items.values()].filter((p) => p.organizationId === organizationId);
+  }
+
+  async save(project: Project): Promise<void> {
+    this.items.set(project.id, { ...project });
+  }
+}
+
+// Repositorio de etapas de pipeline en memoria
+
+export class MemoryPipelineStageRepository implements PipelineStageRepository {
+  private items = new Map<string, PipelineStage>();
+
+  async listByOrganization(organizationId: string): Promise<PipelineStage[]> {
+    return [...this.items.values()].filter(
+      (s) => s.organizationId === organizationId,
+    );
+  }
+}
+
+// Repositorio de secretos en memoria
+
+export class MemorySecretRepository implements SecretRepository {
+  private items = new Map<string, Secret>();
+
+  async getByName(
+    organizationId: string,
+    name: string,
+  ): Promise<Secret | null> {
+    for (const s of this.items.values()) {
+      if (s.organizationId === organizationId && s.name === name) {
+        return { ...s };
+      }
+    }
+    return null;
+  }
+
+  async save(
+    secret: Omit<Secret, "id" | "createdAt">,
+  ): Promise<string> {
+    const id = uuid();
+    const now = new Date();
+    const full: Secret = {
+      ...secret,
+      id,
+      created_at: now,
+      rotated_at: null,
+      revoked_at: null,
+    } as unknown as Secret;
+    this.items.set(id, full);
+    return id;
+  }
+}

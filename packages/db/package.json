@@ -1,0 +1,30 @@
+{
+  "name": "@agency/db",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "generate": "drizzle-kit generate",
+    "migrate": "tsx scripts/migrate.ts"
+  },
+  "dependencies": {
+    "@agency/contracts": "workspace:*",
+    "@agency/core": "workspace:*",
+    "@electric-sql/pglite": "0.5.14",
+    "drizzle-orm": "0.45.4",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.31.11",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "eslint": "10.14.0",
+    "@eslint/js": "10.0.1",
+    "typescript-eslint": "8.72.1",
+    "@types/node": "catalog:"
+  }
+}

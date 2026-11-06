@@ -38,6 +38,8 @@ export type MockJobDeps = Pick<
 > & {
   channel: ChannelPort;
   realtime: RealtimePort;
+  /** Puerto de jobs: la ingesta lo usa para pedir `ai.run.requested` (ver ingestInbound). */
+  jobs?: JobPort;
   clock: Clock;
   ids: IdGenerator;
   retry?: RetryPolicy;

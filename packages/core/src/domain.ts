@@ -226,6 +226,27 @@ export function messageCanTransition(from: MessageStatus, to: MessageStatus): bo
   return allowed[from]?.includes(to) ?? false;
 }
 
+/** Estados de entrega que notifica el proveedor en sus webhooks de estado (docs/03, 7.2). */
+export type DeliveryReceipt = "sent" | "delivered" | "read" | "failed";
+
+/**
+ * Avance de un recibo de entrega sobre el estado actual del mensaje saliente. Devuelve el nuevo
+ * estado, o null si el recibo no debe aplicarse. Reglas:
+ * - Un recibo repetido (mismo estado) no aplica: no se duplica nada.
+ * - Nunca retrocede: read no pasa a delivered ni a sent; sent no pasa a delivered tras delivered.
+ * - Solo transiciones de la tabla `messageCanTransition`.
+ * - `failed` aplica mientras el mensaje no esté entregado; un fallo llegado después de
+ *   delivered/read se ignora (el destinatario ya lo recibió).
+ */
+export function nextDeliveryStatus(current: MessageStatus, incoming: DeliveryReceipt): MessageStatus | null {
+  if (current === incoming) return null;
+  if (incoming === "failed") {
+    if (current === "delivered" || current === "read") return null;
+    return messageCanTransition(current, "failed") ? "failed" : null;
+  }
+  return messageCanTransition(current, incoming) ? incoming : null;
+}
+
 export function outboxCanTransition(from: OutboxStatus, to: OutboxStatus): boolean {
   const allowed: Record<OutboxStatus, OutboxStatus[]> = {
     pending: ["claimed", "done"],

@@ -5,13 +5,17 @@ import {
   type CloudApiSecrets,
   type WebhookSink,
 } from "@agency/channel-cloud-api";
+import { applyDeliveryStatus } from "@agency/core";
 import {
   CHANNELS,
+  conversationChannel,
   conversationKeyOf,
   processInboundJob,
   type ChannelFixture,
   type MockContainer,
 } from "@agency/mock";
+import { ensureMockJobs } from "@/lib/inngest/mock-jobs";
+import { logger } from "@/lib/log/logger";
 
 /**
  * Webhook de WhatsApp Cloud API (docs/03, 2; docs/decisions/e7-cloud-api.md).
@@ -62,19 +66,49 @@ function webhookConfigOf(channel: ChannelFixture): CloudApiConfig {
 }
 
 /**
- * Sink de persistencia: cada mensaje entrante pasa por el mismo trabajo que usa Inngest
- * (`processInboundJob`, ingesta idempotente por id de Meta y realtime después del commit).
+ * Sink de persistencia. Mensajes entrantes: `processInboundJob` (ingesta idempotente por id de Meta,
+ * realtime después del commit y `ai.run.requested` si la IA está activa). Estados: `applyDeliveryStatus`
+ * busca el mensaje saliente por su id de proveedor y aplica la transición válida (docs/03, 7.2).
  * Si la persistencia lanza, el handler responde 503 y Meta reintenta.
- * Los estados de entrega (`applyStatus`) aún no se aplican: ver docs/decisions/e7-cloud-api.md.
  */
 function sinkFor(container: MockContainer): WebhookSink {
+  // El pipeline de IA lo ejecuta el JobPort en proceso del contenedor mock (ver ensureMockJobs).
+  ensureMockJobs(container);
+  const channel = whatsappChannelOf();
   return {
     async saveInbound(event) {
       const result = await processInboundJob(container, { conversationKey: conversationKeyOf(event), event });
       return { inserted: !result.isDuplicate };
     },
-    async applyStatus() {
-      // Pendiente (E7): la conciliación de estados necesita buscar mensajes por providerMessageId.
+    async applyStatus(update) {
+      const result = await applyDeliveryStatus(
+        {
+          organizationId: channel.organizationId,
+          providerMessageId: update.providerMessageId,
+          status: update.status,
+          occurredAt: new Date(update.occurredAt),
+          errorCode: update.errorCode ?? null,
+        },
+        { receipts: container.messages },
+      );
+      if (!result.ok) throw new Error(result.error.message);
+      const out = result.value;
+      if (out.outcome === "unknown_message") {
+        // Un estado de un mensaje que no está en nuestra base no es un fallo del webhook: se registra y se responde 200.
+        logger.warn("estado de entrega sin mensaje local", { status: update.status });
+        return;
+      }
+      if (out.outcome === "applied" && out.conversationId !== null && out.messageId !== null) {
+        await container.realtime.publish(conversationChannel(out.conversationId), {
+          v: 1,
+          type: "message.status",
+          organizationId: channel.organizationId,
+          conversationId: out.conversationId,
+          correlationId: container.ids.next(),
+          emittedAt: container.clock.now().toISOString(),
+          payload: { messageId: out.messageId, status: out.status },
+        });
+      }
     },
   };
 }

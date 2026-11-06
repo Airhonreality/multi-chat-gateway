@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { computeSignature } from "@agency/channel-cloud-api";
-import { MockContainer, CHANNELS } from "@agency/mock";
-import { channelIdentityId } from "@agency/core";
+import { MockContainer, CHANNELS, type InProcessJobPort } from "@agency/mock";
+import { AI_RUN_REQUESTED_EVENT, aiRunEventIdOf, channelIdentityId, type Message } from "@agency/core";
 import { E2E_SERVERS } from "./helpers";
 import {
   whatsappChannelOf,
@@ -176,5 +176,158 @@ test.describe("E7 · ruta HTTP del webhook (servidor base, mock)", () => {
       data: metaBody("wamid.TEST.http-401"),
     });
     expect(res.status()).toBe(401);
+  });
+});
+
+/* E7 · disparo de IA por mensaje entrante y estados de entrega (en proceso). */
+
+function statusBody(providerMessageId: string, status: string, errorCode?: number): string {
+  const statusEntry: Record<string, unknown> = {
+    id: providerMessageId,
+    status,
+    timestamp: "1767225660",
+    recipient_id: WA_ID,
+  };
+  if (errorCode !== undefined) statusEntry.errors = [{ code: errorCode, title: "rechazado" }];
+  return JSON.stringify({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "100000000000000",
+        changes: [
+          {
+            field: "messages",
+            value: {
+              messaging_product: "whatsapp",
+              metadata: { display_phone_number: "15550000000", phone_number_id: channel.externalAccountId },
+              statuses: [statusEntry],
+            },
+          },
+        ],
+      },
+    ],
+  });
+}
+
+/** Conversación del contacto de prueba; si aún no existe, la crea con un mensaje entrante. */
+async function contactConversation(c: MockContainer) {
+  let conv = await c.conversations.findByChannelIdentity(channel.id, channelIdentityId(channel.organizationId, WA_ID));
+  if (!conv) {
+    await whatsappReceive(signedPost(metaBody(`wamid.SEED.${crypto.randomUUID()}`)), c, secrets);
+    conv = await c.conversations.findByChannelIdentity(channel.id, channelIdentityId(channel.organizationId, WA_ID));
+  }
+  if (!conv) throw new Error("no se pudo crear la conversación de prueba");
+  return conv;
+}
+
+/** Mensaje saliente con id de proveedor, como lo deja el relay tras un envío correcto. */
+async function seedOutbound(c: MockContainer, providerMessageId: string, status: Message["status"] = "sent"): Promise<Message> {
+  const conv = await contactConversation(c);
+  const message: Message = {
+    id: crypto.randomUUID(),
+    organizationId: channel.organizationId,
+    conversationId: conv.id,
+    seq: 99,
+    direction: "outbound",
+    authorType: "human",
+    authorMembershipId: null,
+    aiRunId: null,
+    contentType: "text",
+    body: "Le atendemos en breve.",
+    content: { type: "text", text: "Le atendemos en breve." },
+    status,
+    providerMessageId,
+    clientRef: crypto.randomUUID(),
+    error: null,
+    sentAt: new Date(),
+    deliveredAt: null,
+    readAt: null,
+    createdAt: new Date(),
+  };
+  await c.messages.save(message);
+  return message;
+}
+
+async function messageById(c: MockContainer, id: string): Promise<Message> {
+  const found = await c.messages.findById(id, channel.organizationId);
+  if (!found) throw new Error("mensaje no encontrado");
+  return found;
+}
+
+function aiRunEvents(c: MockContainer) {
+  return (c.jobs as InProcessJobPort).getEmitted().filter((e) => e.name === AI_RUN_REQUESTED_EVENT);
+}
+
+test.describe("E7 · disparo de IA por mensaje entrante (en proceso)", () => {
+  test("con la IA activa, un mensaje entrante emite ai.run.requested una vez y el reenvío no emite otra", async () => {
+    const c = await newContainer();
+    await whatsappReceive(signedPost(metaBody("wamid.TEST.ai1")), c, secrets);
+    const conv = await contactConversation(c);
+    expect(await c.conversations.setAutomodeIfVersion(conv.id, channel.organizationId, conv.version, "AI_ON", "prueba")).not.toBeNull();
+
+    const body = metaBody("wamid.TEST.ai2");
+    const first = await whatsappReceive(signedPost(body), c, secrets);
+    const replay = await whatsappReceive(signedPost(body), c, secrets);
+
+    expect(first.status).toBe(200);
+    expect(replay.status).toBe(200);
+    const runs = aiRunEvents(c);
+    expect(runs).toHaveLength(1);
+    const messages = await c.messages.findByConversation(conv.id, channel.organizationId);
+    const inbound = messages.find((m) => m.providerMessageId === "wamid.TEST.ai2");
+    expect(runs[0]?.id).toBe(aiRunEventIdOf(inbound!.id));
+  });
+
+  test("con la IA desactivada (HUMAN) un mensaje entrante no emite ai.run.requested", async () => {
+    const c = await newContainer();
+    const res = await whatsappReceive(signedPost(metaBody("wamid.TEST.human1")), c, secrets);
+    expect(res.status).toBe(200);
+    expect(aiRunEvents(c)).toHaveLength(0);
+  });
+});
+
+test.describe("E7 · estados de entrega (en proceso)", () => {
+  test("sent -> delivered -> read se aplica y deja las marcas de tiempo", async () => {
+    const c = await newContainer();
+    const out = await seedOutbound(c, "wamid.OUT.1", "sent");
+
+    expect((await whatsappReceive(signedPost(statusBody("wamid.OUT.1", "delivered")), c, secrets)).status).toBe(200);
+    expect(await messageById(c, out.id)).toMatchObject({ status: "delivered" });
+    expect((await whatsappReceive(signedPost(statusBody("wamid.OUT.1", "read")), c, secrets)).status).toBe(200);
+    const read = await messageById(c, out.id);
+    expect(read.status).toBe("read");
+    expect(read.readAt).not.toBeNull();
+    expect(read.deliveredAt).not.toBeNull();
+  });
+
+  test("read -> delivered llegado tarde no retrocede y responde 200", async () => {
+    const c = await newContainer();
+    const out = await seedOutbound(c, "wamid.OUT.2", "read");
+
+    const res = await whatsappReceive(signedPost(statusBody("wamid.OUT.2", "delivered")), c, secrets);
+
+    expect(res.status).toBe(200);
+    expect((await messageById(c, out.id)).status).toBe("read");
+  });
+
+  test("un estado de un mensaje desconocido responde 200 sin error", async () => {
+    const c = await newContainer();
+    const res = await whatsappReceive(signedPost(statusBody("wamid.NO-EXISTE", "read")), c, secrets);
+    expect(res.status).toBe(200);
+  });
+
+  test("failed marca el mensaje como fallido con el código del proveedor, visible en la conversación", async () => {
+    const c = await newContainer();
+    const out = await seedOutbound(c, "wamid.OUT.3", "sent");
+
+    const res = await whatsappReceive(signedPost(statusBody("wamid.OUT.3", "failed", 131026)), c, secrets);
+
+    expect(res.status).toBe(200);
+    const failed = await messageById(c, out.id);
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toMatchObject({ code: "131026" });
+    const conv = await contactConversation(c);
+    const visible = (await c.messages.findByConversation(conv.id, channel.organizationId)).find((m) => m.id === out.id);
+    expect(visible?.status).toBe("failed");
   });
 });

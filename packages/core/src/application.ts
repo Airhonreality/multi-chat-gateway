@@ -11,6 +11,7 @@ import type {
   PipelineStage,
   Secret,
   Quote,
+  DeliveryReceipt,
 } from "./domain";
 import type { InboundEventV1, MessageStatus } from "@agency/contracts";
 import type { Result } from "./ports";
@@ -57,6 +58,21 @@ export interface MessageRepository {
     status: MessageStatus,
     providerMessageId?: string | null,
     error?: unknown | null,
+  ): Promise<void>;
+}
+
+/**
+ * Conciliación de recibos de entrega (webhook de estado). Va separada de MessageRepository para no
+ * romper los adaptadores que ya lo implementan (mismo criterio que AiDraftReads).
+ */
+export interface MessageReceiptRepository {
+  /** Mensaje cuyo id de proveedor (wamid) coincide, dentro de la organización. */
+  findByProviderMessageId(providerMessageId: string, organizationId: string): Promise<Message | null>;
+  /** Escribe estado, marcas de tiempo y error del mensaje. Lo llama solo el caso de uso con la transición ya validada. */
+  applyReceipt(
+    id: string,
+    organizationId: string,
+    patch: { status: MessageStatus; deliveredAt: Date | null; readAt: Date | null; error: unknown | null },
   ): Promise<void>;
 }
 
@@ -232,6 +248,26 @@ export interface RetryMessageInput {
 export interface RetryMessageOutput {
   /** Nuevo mensaje saliente con el mismo texto. El fallido es un estado terminal. */
   messageId: string;
+}
+
+export interface ApplyDeliveryStatusInput {
+  organizationId: string;
+  /** Id del mensaje en el proveedor (wamid), que es el `id` del webhook de estado. */
+  providerMessageId: string;
+  status: DeliveryReceipt;
+  occurredAt: Date;
+  errorCode: string | null;
+}
+
+export interface ApplyDeliveryStatusOutput {
+  /**
+   * applied: transición aplicada. unchanged: recibo repetido o retrasado (no retrocede).
+   * unknown_message: no hay mensaje con ese id de proveedor. ignored: el mensaje no es saliente.
+   */
+  outcome: "applied" | "unchanged" | "unknown_message" | "ignored";
+  messageId: string | null;
+  conversationId: string | null;
+  status: MessageStatus | null;
 }
 
 export interface RelayOutboxInput {

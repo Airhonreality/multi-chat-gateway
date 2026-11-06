@@ -2,6 +2,7 @@ import type {
   Clock,
   ConversationRepository,
   MessageRepository,
+  MessageReceiptRepository,
   OutboxRepository,
   InboundEventRepository,
   ContactRepository,
@@ -118,7 +119,7 @@ export class MemoryConversationRepository implements ConversationRepository {
 
 // Repositorio de mensajes en memoria
 
-export class MemoryMessageRepository implements MessageRepository {
+export class MemoryMessageRepository implements MessageRepository, MessageReceiptRepository {
   private items = new Map<string, Message>();
   private byConversation = new Map<string, Message[]>();
 
@@ -163,6 +164,29 @@ export class MemoryMessageRepository implements MessageRepository {
     const list = this.byConversation.get(m.conversationId) ?? [];
     const index = list.findIndex((x) => x.id === id);
     if (index >= 0) list[index] = { ...m };
+  }
+
+  /** Conciliación de recibos: busca por id de proveedor (wamid) dentro de la organización. */
+  async findByProviderMessageId(providerMessageId: string, organizationId: string): Promise<Message | null> {
+    for (const m of this.items.values()) {
+      if (m.providerMessageId === providerMessageId && m.organizationId === organizationId) return { ...m };
+    }
+    return null;
+  }
+
+  /** Aplica estado, marcas de tiempo y error de un recibo. Sin lógica de transición: la decide core. */
+  async applyReceipt(
+    id: string,
+    organizationId: string,
+    patch: { status: MessageStatus; deliveredAt: Date | null; readAt: Date | null; error: unknown | null },
+  ): Promise<void> {
+    const m = this.items.get(id);
+    if (!m || m.organizationId !== organizationId) return;
+    const updated: Message = { ...m, ...patch };
+    this.items.set(id, updated);
+    const list = this.byConversation.get(m.conversationId) ?? [];
+    const index = list.findIndex((x) => x.id === id);
+    if (index >= 0) list[index] = { ...updated };
   }
 }
 

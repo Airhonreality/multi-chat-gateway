@@ -16,7 +16,7 @@ import type {
   RetryMessageOutput,
   UseCaseResult,
 } from "../application";
-import type { ChannelPort, Clock, IdGenerator } from "../ports";
+import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { err, ok } from "../ports";
 import { channelIdentityId } from "../identity";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
@@ -153,14 +153,49 @@ export interface IngestInboundOptions {
   resumeUnprocessed?: boolean;
 }
 
+/** Nombre del evento que pide una ejecución del pipeline de IA (lo consume la función ai-pipeline). */
+export const AI_RUN_REQUESTED_EVENT = "ai.run.requested";
+
+/**
+ * Id del evento `ai.run.requested` de un mensaje entrante. Es determinista por mensaje: el mismo
+ * mensaje produce siempre el mismo id, y el pipeline de IA deduplica por ese id (ver ai-run.ts).
+ */
+export function aiRunEventIdOf(messageId: string): string {
+  return `ai-run:${messageId}`;
+}
+
+/**
+ * Pide la ejecución de IA para un mensaje entrante de una conversación en AI_ON. Va por el puerto
+ * de jobs; si el puerto no está conectado, no hace nada (el llamador decide si eso es un error).
+ */
+async function requestAiRun(
+  deps: { jobs?: JobPort },
+  p: { organizationId: string; conversationId: string; messageId: string },
+): Promise<void> {
+  if (!deps.jobs) return;
+  const id = aiRunEventIdOf(p.messageId);
+  // `eventKey` repite el id del evento: el manejador en proceso no recibe el id, y la función de
+  // Inngest lo toma de event.id (mismo valor).
+  await deps.jobs.emit({
+    id,
+    name: AI_RUN_REQUESTED_EVENT,
+    data: { eventKey: id, organizationId: p.organizationId, conversationId: p.conversationId },
+  });
+}
+
 /**
  * Ingesta de un evento del canal. Idempotente por (canal, id externo): un reenvío del mismo
  * webhook no crea un segundo mensaje. Crea la conversación y el contacto si no existen.
+ *
+ * Si la conversación está en AI_ON, emite `ai.run.requested` (id = mensaje) después de persistir el
+ * mensaje y antes de marcar el evento como procesado. Si la emisión lanza, el evento queda sin
+ * `processed_at` y el barrido de reconciliación lo reintenta sin crear otro mensaje; ese reintento
+ * vuelve a emitir con el mismo id, y el pipeline de IA lo deduplica.
  */
 export async function ingestInbound(
   input: IngestInboundInput,
   deps: Pick<ApplicationPorts, "conversations" | "messages" | "inboundEvents" | "contacts"> &
-    RuntimeDeps,
+    RuntimeDeps & { jobs?: JobPort },
   options: IngestInboundOptions = {},
 ): Promise<UseCaseResult<IngestInboundOutput>> {
   const { event, organizationId, channelId } = input;
@@ -201,6 +236,11 @@ export async function ingestInbound(
       (m) => m.clientRef === event.providerEventId,
     );
     if (existing) {
+      // Reconciliación: el mensaje existe pero el evento no se marcó. Si la IA está activa, la
+      // emisión (mismo id) se repite; el pipeline la deduplica si ya corrió.
+      if (conversation.automode === "AI_ON" && existing.direction === "inbound") {
+        await requestAiRun(deps, { organizationId, conversationId: conversation.id, messageId: existing.id });
+      }
       await deps.inboundEvents.markProcessed(inserted.id);
       return duplicate;
     }
@@ -287,13 +327,17 @@ export async function ingestInbound(
     status: "open",
     updatedAt: now,
   });
+  const routedToAi = latest.automode === "AI_ON";
+  if (routedToAi) {
+    await requestAiRun(deps, { organizationId, conversationId: latest.id, messageId });
+  }
   await deps.inboundEvents.markProcessed(inserted.id);
 
   return ok({
     conversationId: latest.id,
     messageId,
     isDuplicate: false,
-    routedToAi: latest.automode === "AI_ON",
+    routedToAi,
   });
 }
 

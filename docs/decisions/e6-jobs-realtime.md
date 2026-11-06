@@ -57,7 +57,7 @@ Cada función envuelve el trabajo compartido de `@agency/mock` en `step.run`. El
 
 ## 7. Límites conocidos
 
-- Ningún productor live emite `outbox.kick`. El webhook de WhatsApp (E7, §10) persiste de forma síncrona y no emite `inbound.received`. Ningún productor emite `ai.run.requested` tras un mensaje entrante.
+- Ningún productor live emite `outbox.kick`. El webhook de WhatsApp (E7, §10) persiste de forma síncrona y no emite `inbound.received`. El disparo de `ai.run.requested` tras un mensaje entrante está cerrado (E7, §11).
 - En mock, los reintentos avanzan con el reloj controlable. Sin avanzar el reloj, un transitorio deja el mensaje en `sending` hasta el siguiente intento. Ningún camino de la interfaz produce transitorios: solo los inyectan las pruebas.
 - Un envío del operador no publica `message.created` en realtime; otra pestaña no lo ve hasta recargar.
 - La lista de conversaciones solo se refresca por eventos de la conversación activa.
@@ -120,6 +120,26 @@ Opciones para el titular: (1) adoptar Ably según doc 03 y implementar el endpoi
 - Pruebas: `apps/web/tests/e2e/webhook-whatsapp.spec.ts`. Cinco pruebas en proceso (a–e) con persistencia real del contenedor mock, y tres HTTP contra el servidor base (GET challenge, GET 403, POST 401).
 
 **Pendiente (no verificado):**
-- Estados de entrega (`sent`, `delivered`, `read`, `failed`): el sink `applyStatus` no hace nada aún. El webhook responde 200 para ellos. Hace falta buscar el mensaje por `providerMessageId` en el repositorio.
-- La ruta no usa Inngest: persiste de forma síncrona. Un mensaje entrante no dispara `ai.run.requested`.
+- La ruta no usa Inngest: persiste de forma síncrona en el contenedor mock (los estados y el disparo de IA están cerrados en §11).
 - Base de datos real, Meta real, App Secret y verify token reales, ventana de reintentos de Meta y CLI de Inngest: sin verificar.
+
+## 11. Cierre de E7: disparo de IA y estados de entrega (en mock)
+
+**Disparo de IA por mensaje entrante (cerrado).** `ingestInbound` (`packages/core/src/use-cases/messaging.ts`) emite `ai.run.requested` por el puerto de jobs cuando la conversación está en `AI_ON` al persistir el mensaje.
+
+- Id del evento determinista por mensaje: `ai-run:<messageId>`. Los datos llevan `eventKey` con ese mismo valor, porque el manejador en proceso no recibe el id del evento.
+- Idempotencia en dos capas: un reenvío del webhook devuelve `duplicate` antes de emitir (el id externo ya existe), y el pipeline deduplica por `eventKey` (`runAiRequest`).
+- Orden: la emisión va después de persistir el mensaje y antes de `markProcessed`. Si la emisión lanza, el evento queda sin `processed_at`, el webhook responde 503 y el barrido de reconciliación reemite con el mismo id, sin crear otro mensaje.
+- Limitación: en mock el manejador de IA corre dentro de la emisión, así que el pipeline se ejecuta antes de que la ingesta publique `message.created`. Con un JobPort asíncrono (Inngest) el orden se invierte; el cliente aplica por `seq`.
+
+**Estados de entrega (cerrado).** `applyDeliveryStatus` (`packages/core/src/use-cases/receipts.ts`) aplica `sent`, `delivered`, `read` y `failed` al mensaje saliente con ese `providerMessageId` (el `id` del webhook de Meta, que es el wamid guardado por el relay).
+
+- Transición: `nextDeliveryStatus` (`packages/core/src/domain.ts`) usa la tabla `messageCanTransition`. Un recibo repetido o retrasado no aplica (read no pasa a delivered). `failed` aplica antes de `delivered` y se ignora después.
+- Marcas: `deliveredAt` y `readAt` con el instante del recibo; `failed` guarda `error` con el código del proveedor.
+- Visibilidad: se publica `message.status` en `conv:{id}` tras el cambio.
+- Mensaje desconocido: el caso de uso responde `unknown_message`; el webhook responde 200 y registra el estado sin error.
+- Desvío respecto al plan: el id de correlación es `providerMessageId` (wamid), no `clientRef`. Meta no devuelve nuestro `clientRef`; el `clientRef` interno sigue siendo nuestro.
+- Límite conocido: si el recibo llega antes de que el relay guarde el `providerMessageId` (el mensaje sigue en `sending`), se responde `unknown_message` y el recibo se pierde. Pendiente de cerrar con reintento o reconciliación.
+- Los adaptadores reales (`packages/db`) deben implementar `MessageReceiptRepository` con CAS sobre el estado leído.
+
+**Verificación (mock).** Pruebas de core en `packages/core/test/ai-trigger.test.ts` y `packages/core/test/receipts.test.ts`. Pruebas de webhook en `apps/web/tests/e2e/webhook-whatsapp.spec.ts` (en proceso, sin servidor de Meta).

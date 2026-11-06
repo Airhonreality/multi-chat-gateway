@@ -86,7 +86,12 @@ Puntos cerrados:
 - **Secretos:** solo desde el entorno. Las claves están vacías en `.env.production.example`.
 - **Excepción de autenticación:** la ruta se autentica por firma o verify token, no por sesión.
 
+Cerrado después (ver `docs/decisions/e6-jobs-realtime.md`, §11):
+- **Estados de entrega:** `applyStatus` aplica `sent`, `delivered`, `read` y `failed` con `applyDeliveryStatus` (core), buscando el mensaje por `providerMessageId`. Un mensaje desconocido responde 200 y se registra.
+- **Disparo de IA:** un mensaje entrante con la conversación en `AI_ON` emite `ai.run.requested` una vez (id `ai-run:<messageId>`).
+
 Pendiente:
-- `applyStatus` (estados `sent`, `delivered`, `read`, `failed`) no aplica nada todavía; el webhook responde 200 para ellos. Hace falta buscar mensajes por `providerMessageId`.
-- Ningún mensaje entrante dispara `ai.run.requested`.
 - Sin verificar: Meta real, App Secret y verify token reales, ventana de reintentos de Meta y base de datos real.
+- Adaptador de base de datos: implementar `MessageReceiptRepository` con CAS.
+- Recibo que llega antes de que el relay guarde el `providerMessageId`: se pierde (ver §11 de e6).
+- Duplicación de la regla monótona: `packages/channel-cloud-api/src/status.ts` (`nextStatus`) y `messageCanTransition` en core. Deben unificarse.

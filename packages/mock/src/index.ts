@@ -35,7 +35,27 @@ export { bootMock, type BootMockOptions } from "./boot";
 export { MemoryQuoteRepository } from "./repos";
 export { SimulatedChannel, type ChannelOutcome } from "./channel";
 export { InProcessRealtime } from "./realtime";
-export { InProcessJobPort } from "./jobs";
+export {
+  InProcessJobPort,
+  JOB_NAMES,
+  JobFailedError,
+  NOT_IMPLEMENTED_STATUS,
+  aiPipelineJob,
+  attachMockJobHandlers,
+  buildSimulatedInbound,
+  conversationChannel,
+  conversationKeyOf,
+  inboundEventId,
+  inboundReconcileJob,
+  inboxChannel,
+  outboxRelayJob,
+  processInboundJob,
+  sourceSyncJob,
+  type InboundJobData,
+  type InboundJobResult,
+  type MockJobDeps,
+} from "./jobs";
+export { REALTIME_BUFFER_SIZE } from "./realtime";
 export { SimulatedLLM } from "./llm";
 export { SimulatedDataSource } from "./sources";
 export { DevSecretsPort } from "./secrets";

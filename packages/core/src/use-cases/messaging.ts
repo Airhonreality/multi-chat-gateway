@@ -19,6 +19,7 @@ import type {
 import type { ChannelPort, Clock, IdGenerator } from "../ports";
 import { err, ok } from "../ports";
 import { channelIdentityId } from "../identity";
+import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
   aiDraftCanTransition,
   isCustomerWindowOpen,
@@ -144,6 +145,14 @@ async function queueText(
 /*  Recibir mensaje entrante                                          */
 /* ------------------------------------------------------------------ */
 
+export interface IngestInboundOptions {
+  /**
+   * Lo activa el barrido de reconciliación para eventos crudos sin `processed_at`. Si el mensaje
+   * ya existe (clientRef = providerEventId) solo se marca el evento; si no, se completa la ingesta.
+   */
+  resumeUnprocessed?: boolean;
+}
+
 /**
  * Ingesta de un evento del canal. Idempotente por (canal, id externo): un reenvío del mismo
  * webhook no crea un segundo mensaje. Crea la conversación y el contacto si no existen.
@@ -152,6 +161,7 @@ export async function ingestInbound(
   input: IngestInboundInput,
   deps: Pick<ApplicationPorts, "conversations" | "messages" | "inboundEvents" | "contacts"> &
     RuntimeDeps,
+  options: IngestInboundOptions = {},
 ): Promise<UseCaseResult<IngestInboundOutput>> {
   const { event, organizationId, channelId } = input;
   if (event.organizationId !== organizationId || event.channelId !== channelId) {
@@ -172,15 +182,29 @@ export async function ingestInbound(
     signatureVerified: true,
     processedAt: null,
   });
-  if (!inserted.inserted) {
-    return ok({ conversationId: null, messageId: null, isDuplicate: true, routedToAi: false });
-  }
+  const duplicate: UseCaseResult<IngestInboundOutput> = ok({
+    conversationId: null,
+    messageId: null,
+    isDuplicate: true,
+    routedToAi: false,
+  });
+  if (!inserted.inserted && !options.resumeUnprocessed) return duplicate;
 
   const now = deps.clock.now();
   const occurredAt = new Date(event.occurredAt);
   const identityId = channelIdentityId(organizationId, event.externalContactId);
   let conversation = await deps.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
+
+  if (!inserted.inserted && conversation) {
+    const existing = (await deps.messages.findByConversation(conversation.id, organizationId)).find(
+      (m) => m.clientRef === event.providerEventId,
+    );
+    if (existing) {
+      await deps.inboundEvents.markProcessed(inserted.id);
+      return duplicate;
+    }
+  }
 
   if (!conversation) {
     const contactId = deps.ids.next();
@@ -432,15 +456,31 @@ export async function retryMessage(
 /*  Relay del outbox                                                  */
 /* ------------------------------------------------------------------ */
 
+/** Política de reintentos y fuente de azar del relay. Por defecto, la de docs/03 (8 intentos). */
+export interface RelayPolicyDeps {
+  retry?: RetryPolicy;
+  /** Devuelve un valor en [0, 1). Inyectable para que las pruebas sean deterministas. */
+  random?: () => number;
+}
+
 /**
- * Reclama elementos pendientes del outbox y los envía por el canal. El resultado se refleja
- * en el mensaje: `sent`, `unknown` (sin id de proveedor) o `failed`. Un fallo marca el
- * elemento como `dead`; el reintento lo decide el operador con `retryMessage`.
+ * Reclama elementos pendientes del outbox y los envía por el canal.
+ *
+ * - Éxito: mensaje `sent` (o `unknown` sin id de proveedor) y elemento `done`.
+ * - Error permanente, o transitorio agotados los intentos: mensaje `failed` y elemento `dead`.
+ * - Error transitorio con intentos restantes: el elemento vuelve a `retry` con
+ *   `nextAttemptAt = clock.now() + backoff`. El mensaje sigue en `sending` hasta el desenlace.
+ *
+ * Revalidación al reclamar: un mensaje en `queued`, o en `sending` con intentos previos (reintento
+ * propio tras un error transitorio), se envía. Cualquier otro estado cierra el elemento sin enviar.
  */
 export async function relayOutbox(
   input: RelayOutboxInput,
-  deps: MessagingPorts & RuntimeDeps & { channel: ChannelPort },
+  deps: MessagingPorts & RuntimeDeps & { channel: ChannelPort } & RelayPolicyDeps,
 ): Promise<UseCaseResult<RelayOutboxOutput>> {
+  const policy = deps.retry ?? DEFAULT_RETRY_POLICY;
+  const random = deps.random ?? Math.random;
+  const now = deps.clock.now();
   const items = await deps.outbox.claimPending(input.limit, input.workerId, OUTBOX_LEASE_SECONDS);
   const summary: RelayOutboxOutput = { claimed: items.length, sent: 0, unknown: 0, failed: 0 };
 
@@ -458,12 +498,16 @@ export async function relayOutbox(
       summary.failed += 1;
       continue;
     }
-    if (message.status !== "queued") {
+    const isOwnRetry = message.status === "sending" && item.attempts > 0;
+    if (message.status !== "queued" && !isOwnRetry) {
       await deps.outbox.markDone(item.id);
       continue;
     }
 
-    await deps.messages.updateStatus(message.id, item.organizationId, "sending");
+    const attempt = item.attempts + 1;
+    if (message.status !== "sending") {
+      await deps.messages.updateStatus(message.id, item.organizationId, "sending");
+    }
     const result = await deps.channel.send(item.payload as OutboundMessageV1, {
       organizationId: item.organizationId,
       conversationId: message.conversationId,
@@ -472,6 +516,11 @@ export async function relayOutbox(
     });
 
     if (!result.ok) {
+      if (shouldRetry(attempt, policy, result.error.retryable)) {
+        const delay = backoffDelayMs(attempt, policy, random);
+        await deps.outbox.markRetry(item.id, new Date(now.getTime() + delay), result.error);
+        continue;
+      }
       await deps.messages.updateStatus(message.id, item.organizationId, "failed", null, result.error);
       await deps.outbox.markDead(item.id, result.error);
       summary.failed += 1;

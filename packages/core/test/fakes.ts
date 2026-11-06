@@ -155,8 +155,11 @@ export class FakeOutbox {
   items = new Map<string, OutboxItem>();
   private n = 0;
 
+  /** El reloj inyectado decide qué elementos están vencidos (backoff simulable). */
+  constructor(private readonly now: () => Date = () => new Date()) {}
+
   async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<OutboxItem[]> {
-    const now = new Date();
+    const now = this.now();
     const due = [...this.items.values()]
       .filter((i) => (i.status === "pending" || i.status === "retry") && i.nextAttemptAt <= now)
       .slice(0, limit);
@@ -175,7 +178,15 @@ export class FakeOutbox {
     this.patch(id, { status: "done" });
   }
   async markRetry(id: string, nextAttemptAt: Date, error?: unknown | null): Promise<void> {
-    this.patch(id, { status: "retry", nextAttemptAt, lastError: error ?? null });
+    const item = this.items.get(id);
+    this.patch(id, {
+      status: "retry",
+      nextAttemptAt,
+      lastError: error ?? null,
+      attempts: (item?.attempts ?? 0) + 1,
+      claimedBy: null,
+      claimedUntil: null,
+    });
   }
   async markDead(id: string, error?: unknown | null): Promise<void> {
     this.patch(id, { status: "dead", lastError: error ?? null });

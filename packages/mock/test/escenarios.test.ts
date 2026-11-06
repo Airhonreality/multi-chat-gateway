@@ -95,14 +95,14 @@ describe("escenario cliente-enojado", () => {
 });
 
 describe("escenario envio-fallido", () => {
-  it("el canal falla primero con error transitorio, luego permanente, y después envía", async () => {
+  it("los dos primeros envíos fallan de forma permanente y el tercero sale", async () => {
     const container = new MockContainer({ scenario: "envio-fallido" });
     const first = await container.channel.send(textMessage(CONV_ID, "10000000-0000-4000-8000-000000000001"), CTX);
     const second = await container.channel.send(textMessage(CONV_ID, "10000000-0000-4000-8000-000000000002"), CTX);
     const third = await container.channel.send(textMessage(CONV_ID, "10000000-0000-4000-8000-000000000003"), CTX);
 
     expect(first.ok).toBe(false);
-    if (!first.ok) expect(first.error).toMatchObject({ code: "TRANSIENT", retryable: true });
+    if (!first.ok) expect(first.error).toMatchObject({ code: "PERMANENT", retryable: false });
     expect(second.ok).toBe(false);
     if (!second.ok) expect(second.error).toMatchObject({ code: "PERMANENT", retryable: false });
     expect(third.ok).toBe(true);

@@ -1,0 +1,18 @@
+import { attachMockJobHandlers, type InProcessJobPort, type MockContainer } from "@agency/mock";
+
+const attached = new WeakSet<MockContainer>();
+
+/**
+ * Conecta los manejadores de trabajos al JobPort en proceso del contenedor mock, una sola vez.
+ * En modo mock no hay servidor de Inngest: el mismo trabajo se ejecuta de forma síncrona.
+ */
+export function ensureMockJobs(container: MockContainer): void {
+  if (attached.has(container)) return;
+  // Comprobación por forma: ver realtimeBusOf sobre las copias del módulo por bundle.
+  const jobs = container.jobs as Partial<InProcessJobPort>;
+  if (typeof jobs.register !== "function") {
+    throw new Error("[jobs] el contenedor mock no expone el JobPort en proceso");
+  }
+  attachMockJobHandlers(container.jobs as InProcessJobPort, container);
+  attached.add(container);
+}

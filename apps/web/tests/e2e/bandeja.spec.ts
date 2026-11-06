@@ -46,7 +46,7 @@ test.describe("Envío y estados de entrega", () => {
   });
 
   test("fallo de envío muestra Fallido y Reintentar; cada reintento crea un intento nuevo", async ({ page }) => {
-    // envio-fallido: 1.er envío transitorio, 2.º permanente, 3.º correcto.
+    // envio-fallido: 1.er y 2.º envío permanentes, 3.º correcto (los transitorios se prueban en packages/mock).
     await page.goto(`${E2E_SERVERS.envioFallido}/inbox`);
     await composer(page).fill("Mensaje que fallará");
     await sendButton(page).click();

@@ -103,10 +103,15 @@ export class MockContainer implements ApplicationPorts {
     this.scenario = options.scenario ?? DEFAULT_MOCK_SCENARIO;
     const s = this.scenario;
 
+    // Reloj: parte del instante base de los fixtures. ventana-cerrada avanza 25 h
+    // para que los inbound de fixtures queden fuera de la ventana de 24 h.
+    this.clock = new ControllableClock(MOCK_BASE_TIME);
+    if (s === "ventana-cerrada") this.clock.advance(25 * HOUR_MS);
+    this.ids = { next: () => crypto.randomUUID() };
+
     // Repositorios (puertos de datos)
     this.conversations = new MemoryConversationRepository();
     this.messages = new MemoryMessageRepository();
-    this.outbox = new MemoryOutboxRepository();
     this.inboundEvents = new MemoryInboundEventRepository();
     this.contacts = new MemoryContactRepository();
     this.aiRuns = new MemoryAiRunRepository();
@@ -116,15 +121,13 @@ export class MockContainer implements ApplicationPorts {
     this.pipelineStages = new MemoryPipelineStageRepository();
     this.secrets = new MemorySecretRepository();
     this.quotes = new MemoryQuoteRepository();
-
-    // Reloj: parte del instante base de los fixtures. ventana-cerrada avanza 25 h
-    // para que los inbound de fixtures queden fuera de la ventana de 24 h.
-    this.clock = new ControllableClock(MOCK_BASE_TIME);
-    if (s === "ventana-cerrada") this.clock.advance(25 * HOUR_MS);
-    this.ids = { next: () => crypto.randomUUID() };
+    this.outbox = new MemoryOutboxRepository(this.clock);
 
     // Canal: el escenario fija la cola determinista o la tasa de unknown.
-    const outcomes: ChannelOutcome[] = s === "envio-fallido" ? ["transient", "permanent"] : [];
+    // envio-fallido: dos envíos permanentes; el operador reintenta dos veces y el tercero sale.
+    // Los transitorios no van aquí: con backoff, el reintento no ocurre en la misma petición
+    // (ver docs/decisions/e6-jobs-realtime.md y las pruebas de reintento en packages/mock).
+    const outcomes: ChannelOutcome[] = s === "envio-fallido" ? ["permanent", "permanent"] : [];
     this.channel = new SimulatedChannel({
       capabilities: options.channelCapabilities ?? CHANNELS[0]!.capabilities as ChannelCapabilities,
       sendDelayMs: 300,

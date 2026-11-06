@@ -9,6 +9,7 @@ import type {
 } from "@/components/inbox/three-column-inbox";
 import type { InboxView } from "@/lib/inbox-view";
 import type { UiState } from "@/lib/inbox-ui-states";
+import { useConversationStream } from "@/lib/use-conversation-stream";
 
 const UI_LOADING_MS = 800;
 
@@ -59,6 +60,11 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
     const timer = setTimeout(() => void reload(view.activeConversationId), UI_LOADING_MS);
     return () => clearTimeout(timer);
   }, [status, reload, view.activeConversationId]);
+
+  // Mensajes entrantes en vivo: cada evento nuevo de la conversación abierta repinta la vista.
+  useConversationStream(view.activeConversationId, () => {
+    void reload(view.activeConversationId);
+  });
 
   const mutate = async (path: string, body: unknown) => {
     const next = await fetchView(path, { method: "POST", body: JSON.stringify(body) });

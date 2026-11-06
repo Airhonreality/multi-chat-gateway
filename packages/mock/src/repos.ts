@@ -1,4 +1,5 @@
 import type {
+  Clock,
   ConversationRepository,
   MessageRepository,
   OutboxRepository,
@@ -155,12 +156,15 @@ export class MemoryMessageRepository implements MessageRepository {
 export class MemoryOutboxRepository implements OutboxRepository {
   private items = new Map<string, OutboxItem>();
 
+  /** El reloj del contenedor decide cuándo vence `nextAttemptAt` (backoff simulable). */
+  constructor(private readonly clock: Clock = { now: () => new Date() }) {}
+
   async claimPending(
     limit: number,
     claimedBy: string,
     ttlSeconds: number,
   ): Promise<OutboxItem[]> {
-    const now = new Date();
+    const now = this.clock.now();
     const candidates: OutboxItem[] = [];
     for (const item of this.items.values()) {
       if (

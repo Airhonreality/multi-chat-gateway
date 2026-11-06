@@ -239,11 +239,11 @@ describe("relayOutbox: estados de entrega", () => {
     expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "unknown", providerMessageId: null });
   });
 
-  it("un error del canal deja el mensaje en failed y el elemento del outbox en dead", async () => {
+  it("un error permanente deja el mensaje en failed y el elemento del outbox en dead sin reintentar", async () => {
     const { ports, deps, conv } = setup();
     const id = await queuedMessage(deps, conv.id);
     const channel = new ScriptedChannel();
-    channel.script = ["transient"];
+    channel.script = ["permanent"];
     const res = await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, channel: channel as never });
     expect(res.ok && res.value.failed).toBe(1);
     expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "failed" });

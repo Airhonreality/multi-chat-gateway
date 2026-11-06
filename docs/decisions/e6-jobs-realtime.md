@@ -6,7 +6,7 @@ Estado: aceptada (cierre de E6 en modo local). Ámbito: `packages/core/src/jobs`
 
 | Plan | Lo implementado | Motivo |
 |---|---|---|
-| Ably en cuenta de desarrollo (canales `org:{id}:inbox`, `conv:{id}`, token restringido) | **Fuera.** Realtime por SSE propio, en proceso, con buffer por canal. El endpoint `/api/realtime/token` sigue devolviendo un token simulado. | Decisión del proyecto (`estado.md`): realtime SSE local, sin cuentas externas. |
+| Ably en cuenta de desarrollo (canales `org:{id}:inbox`, `conv:{id}`, token restringido) | **Implementado con cliente simulado** (§13). Por defecto (`REALTIME_MODE=sse`) sigue el SSE propio en proceso, con buffer por canal, y `/api/realtime/token` devuelve el token simulado. Con `REALTIME_MODE=ably`, el adaptador de Ably y el token restringido. La validación con Ably real espera a la cuenta del titular. | Decisión del titular para este bloque (§9, punto c). |
 | Servidor de desarrollo de Inngest (`inngest dev`) | El cliente y las 5 funciones están registradas en `/api/inngest` (GET responde en modo dev). **El CLI no se ejecutó**: el paquete `inngest-cli` no descarga su binario en este entorno. | Sin sudo ni red para el binario. Pendiente de verificar con el CLI real. |
 | `source-sync` | Stub explícito: `sourceSyncJob` devuelve `NOT_IMPLEMENTED` y no sincroniza nada. Probado en `packages/mock/test/jobs.test.ts`. | Los conectores son E10. |
 | `ai-pipeline` | **Cerrado en E9** (§10): `aiPipelineJob` ejecuta el pipeline de core con LLM simulado y es idempotente por id de evento. | — |
@@ -84,7 +84,7 @@ Cada función envuelve el trabajo compartido de `@agency/mock` en `step.run`. El
 
 No hay transitorio en el escenario, así que el reintento automático no se activa. El texto de `SCENARIO_DESCRIPTIONS` (`packages/mock/src/scenarios.ts`) se corrigió para coincidir. Sin cambio de comportamiento.
 
-**(c) Ably: decisión pendiente para E12.** Realtime sigue en SSE propio (esta sección, §1). El titular ha decidido dejar la elección de Ably para el final de E12. Efectos mientras esté pendiente:
+**(c) Ably: decidido (ver §13).** El titular eligió Ably (opción 1). Lo que sigue es el texto original de la decisión pendiente, que se conserva como registro: Realtime sigue en SSE propio (esta sección, §1). El titular ha decidido dejar la elección de Ably para el final de E12. Efectos mientras esté pendiente:
 
 - `packages/core/src/env.ts` exige `ABLY_API_KEY`, `ABLY_PUBLIC_KEY` y `ABLY_SECRET` en `DATA_MODE=live`. Una instancia de producción no arranca sin ellas aunque no use Ably.
 - `.env.production.example` las lista vacías por esa razón.
@@ -174,3 +174,39 @@ Opciones para el titular: (1) adoptar Ably según doc 03 y implementar el endpoi
 **Pruebas live de web (Postgres 17 local, `DATABASE_URL`).** `auth-live-session.spec.ts` (4) y `webhook-live-pg.spec.ts` (6). Sin `DATABASE_URL` se saltan. Las pruebas de sesión no migran la base: la migra el servidor livePg al arrancar, porque migrar desde cada worker a la vez choca (`pg_type` duplicado). La prueba de bandeja usa una organización nueva y vacía: comprueba la carga desde Postgres y el estado vacío, no filas renderizadas.
 
 **Límites que quedan.** Neon no está verificado. `pending_receipts` no caduca. En live no se han probado en E2E el envío desde la UI, la aprobación de borradores ni el CRM.
+
+## 13. Adaptador de Ably detrás del puerto (cliente simulado)
+
+**Decisión.** Ably pasa de diferido a implementado (opción 1 de §9, punto c), con cliente simulado. Sin llamadas de red a Ably. La validación con Ably real queda pendiente de la cuenta del titular (`docs/deploy/checklist.md`, §5).
+
+**Dónde está y por qué.**
+
+- Paquete nuevo `packages/realtime-ably` (`@agency/realtime-ably`). No va en `apps/web` porque la regla `web-no-sdk-de-proveedor` de `.dependency-cruiser.cjs` prohíbe importar `ably` desde la presentación. El paquete sigue la plantilla de `packages/channel-cloud-api`.
+- Dependencia: `ably@2.30.0`, fijada exacta (`-E`). Es la última versión publicada según `npm view ably version` (publicada el 2026-10-22). Está en `packages/realtime-ably/package.json`; `apps/web` depende de `@agency/realtime-ably` con `workspace:*`.
+- Selección: `apps/web/src/lib/runtime.ts` con `apps/web/src/lib/realtime/mode.ts`. No se tocó `packages/db/src/live-container.ts`: el contenedor ya acepta `realtime` por opción, y `runtime.ts` es el único punto que lee el entorno (así lo dice su cabecera). Meter Ably en `packages/db` habría acoplado la persistencia a un proveedor.
+- `REALTIME_MODE`: `sse` (por defecto) o `ably`. Un valor desconocido impide arrancar. `ably` exige `DATA_MODE=live` y `ABLY_API_KEY`.
+
+**Qué hace.**
+
+- `AblyRealtimeAdapter.publish(channel, event)` (`packages/realtime-ably/src/adapter.ts`): valida el evento con `RealtimeEventV1`; el canal debe ser `org:{organizationId}:inbox` o `conv:{conversationId}` del propio evento; el nombre del mensaje Ably es el `type`; el tamaño máximo es 64 KB.
+- `createTokenRequest({ organizationId, conversationIds })`: capacidad `{"org:{id}:inbox":["subscribe"],"conv:{id}":["subscribe"]}`. Nunca `publish` ni `presence`: solo el servidor publica. TTL de 1 hora.
+- `GET /api/realtime/token` (en `ably`; `POST` también). Exige `inbox:read`: sin sesión 401, sin permiso 403. El parámetro `organizationId` distinto del de la sesión da 403. Cada `conversationId` (repetible, UUID, máximo 50) que no pertenezca a la organización da 403 con `CHANNEL_FORBIDDEN`, el mismo código que si no existe. La respuesta es `{ provider, tokenRequest, channels, expiresAt }` con `Cache-Control: no-store`. Un fallo del proveedor da 503 `REALTIME_UNAVAILABLE`.
+- En `sse`: el `POST` sigue igual (token simulado) y el `GET` responde 404.
+- Cliente: `createAblyRestClient(apiKey)` envuelve `Rest` del SDK. El adaptador recibe la interfaz `AblyClientLike` (`publish`, `createTokenRequest`), así que las pruebas inyectan un simulado.
+
+**Redacción de la clave.** El adaptador no escribe logs. Sus errores tienen mensaje fijo y un código, y no reenvían el mensaje del proveedor. La ruta registra solo el código. La respuesta contiene el TokenRequest firmado (`keyName`, `mac`, `nonce`), nunca la clave. Límite conocido: `apps/web/src/lib/log/redact.ts` redacta por nombre de campo (`ablyApiKey` se redacta) y por patrones de otros proveedores, pero no reconoce el formato de Ably (`appId.keyId:secret`). Por eso la clave no se registra en ningún punto, en lugar de confiar en el filtro.
+
+**Pruebas.**
+
+- `packages/realtime-ably/test` (20 pruebas, cliente simulado): (a) publicación en `org:{id}:inbox` y `conv:{id}` con `RealtimeEventV1`; (b) capacidades `subscribe` y ausencia de otras organizaciones; (e) la clave no aparece en resultados ni errores, ni siquiera si el proveedor la cita.
+- `apps/web/tests/e2e/realtime-ably-token.spec.ts` (13 pruebas, funciones puras): (d) `sse` sin adaptador y selección por modo; (b) ámbito del token (otra organización y conversaciones ajenas o malformadas); (c) sin sesión, 401; (e) redacción de la línea de log.
+- No hay prueba HTTP de la ruta en modo `ably`: exige `DATA_MODE=live` con Postgres y claves. Queda pendiente junto con la instalación real (§9).
+
+**Pendiente (no hecho en este bloque).**
+
+1. Validación con Ably real: falta la cuenta del titular. Nada de esto se ha probado en red.
+2. Cliente web: la bandeja sigue suscrita por SSE (`apps/web/src/lib/use-conversation-stream.ts`). Con `REALTIME_MODE=ably` el contenedor publica en Ably, así que `GET /api/realtime/stream` no recibe eventos y `realtimeBusOf` falla. Hace falta suscribirse a Ably con el TokenRequest. Mientras tanto, usar `sse`.
+3. Recuperación por `seq` en Ably: el historial de Ably y la reproducción de `since` no están portados. El corte de red con Ably no tiene la garantía de §6.3 de `docs/03-mensajeria.md` hasta que se haga el punto 2.
+4. `packages/core/src/env.ts` sigue exigiendo `ABLY_PUBLIC_KEY` y `ABLY_SECRET` en live, aunque el adaptador solo usa `ABLY_API_KEY`. Quitarlas toca core y queda fuera de este bloque.
+5. Presencia en `conv:{id}` y el canal `gateway:{channelId}` (doc 03, §6.1): no implementados.
+

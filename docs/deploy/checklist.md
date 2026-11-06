@@ -17,7 +17,7 @@ Fuentes: `docs/06-instalacion-y-secretos.md`, `docs/07-plan-maestro.md` (E12, §
 
 | Elemento | Quién | Estado |
 |---|---|---|
-| Realtime: Ably o SSE propio | Titular | **Pendiente.** `docs/decisions/e6-jobs-realtime.md` §9, punto c |
+| Realtime: Ably o SSE propio | Titular | **Decidido: Ably**, implementado con cliente simulado (`docs/decisions/e6-jobs-realtime.md` §13). Falta la cuenta y la validación con Ably real (§5) |
 | Jobs: Inngest o Trigger.dev (D1) | Titular | Recomendación: Inngest (`docs/05`, decisiones pendientes) |
 | Realtime (D2) | Titular | Ligado al punto de Ably |
 | Auth: Better Auth en E12 | Titular | **Parcial.** Cerrado: adaptador Drizzle de Better Auth, migración `0003_better_auth`, roles desde `memberships`, guardas de `/inbox`, `/api/inngest` y de las rutas de API (`docs/decisions/e12-seguridad.md`, E1 a E4). **Abierto: verificar el login live contra Neon** (en Postgres local con `DATABASE_URL` ya inicia sesión). Confirmar el mapa de roles (`inconsistencias.md`, I-04) |
@@ -90,14 +90,19 @@ Rollback de la aplicación: volver a la versión anterior desde el panel de Verc
 
 ---
 
-## 5. Ably (realtime) [T] · DECISIÓN PENDIENTE
+## 5. Ably (realtime) [T]
 
-No se configura nada hasta decidir (`docs/decisions/e6-jobs-realtime.md` §9, punto c). Mientras tanto:
+**Estado:** el adaptador (`packages/realtime-ably`) y el token con capacidades restringidas están implementados y probados con un cliente simulado (`docs/decisions/e6-jobs-realtime.md` §13). **Nada de esta sección se ha verificado con Ably real.** Sin cuenta, la instancia sigue en `REALTIME_MODE=sse`.
 
-- `env.ts` exige `ABLY_API_KEY`, `ABLY_PUBLIC_KEY` y `ABLY_SECRET` en `live`. Hay que cargarlas aunque no se use Ably, o cambiar `env.ts` tras la decisión.
-- Si se adopta Ably: crear la aplicación en la cuenta del cliente, cargar las claves y **implementar el endpoint de token con capacidades restringidas** (hoy `/api/realtime/token` devuelve un token simulado). [X]
-
----
+1. [T] Crear la cuenta de Ably a nombre del titular, con una cuenta de desarrollo para las pruebas. [V] Comprobar límites y términos del plan vigente.
+2. [T] Crear una aplicación de desarrollo separada de la de producción. [V] Nombres de pantallas y pasos en el panel vigente.
+3. [T] Crear una API key de desarrollo. Debe poder publicar y suscribirse en `org:*` y `conv:*`, y firmar TokenRequest. [V] Qué capacidades exige la firma de TokenRequest en el panel vigente. No reutilizar la clave de producción.
+4. [T] Guardar la clave en el gestor de variables del titular (Vercel, marcada como sensible, en el entorno que corresponda) y en un gestor de contraseñas. **Nunca** en el repositorio, en `.env.example`, en capturas ni en un chat.
+5. [T] Para pruebas locales, en `.env.local` (fuera de Git): `DATA_MODE=live`, `REALTIME_MODE=ably` y `ABLY_API_KEY=<valor del gestor>`. Hace falta también Postgres (`DATABASE_URL`) y el resto del nivel 0.
+6. [X] `env.ts` exige además `ABLY_PUBLIC_KEY` y `ABLY_SECRET`, que el adaptador no usa. Cargarlas hasta que se quite el requisito.
+7. [V] Comprobación pendiente con la cuenta real: con una sesión válida, `GET /api/realtime/token` devuelve `tokenRequest` con `capability` solo para `org:{id}:inbox` y las conversaciones pedidas; una sesión de otra organización recibe 403; sin sesión, 401. Publicar un `message.created` y verlo en el canal `conv:{id}` del panel.
+8. [X] La bandeja todavía no se suscribe a Ably: usa SSE. Con `REALTIME_MODE=ably`, el stream SSE no recibe eventos. Mientras tanto, usar `sse`.
+9. [T] Rotar o revocar la clave en el panel de Ably si se expone, y actualizar el gestor de variables.
 
 ## 6. Meta for Developers (WhatsApp Cloud API) [T]
 
@@ -133,7 +138,9 @@ Lista completa en `.env.production.example`. Resumen:
 | `AUTH_SECRET` | `openssl rand -base64 32` | Nivel 0, validada. Better Auth la usa en el login live |
 | `APP_URL` | Dominio del cliente | Nivel 0, validada |
 | `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | Inngest | Nivel 0, validadas. La clave de firma es obligatoria para `/api/inngest` en live |
-| `ABLY_API_KEY`, `ABLY_PUBLIC_KEY`, `ABLY_SECRET` | Ably | Validadas en live; **sujetas a la decisión** |
+| `ABLY_API_KEY` | Ably (cuenta de desarrollo, §5) | Nivel 0 en live. La usa el adaptador con `REALTIME_MODE=ably` |
+| `ABLY_PUBLIC_KEY`, `ABLY_SECRET` | Ably | Nivel 0 en live por `env.ts`, aunque el adaptador no las usa [X] |
+| `REALTIME_MODE` | Fijo | `sse` (por defecto) o `ably` (requiere `DATA_MODE=live`) |
 | `SETUP_TOKEN` | `openssl rand -hex 32` | Doc 06, no validada. Retirar tras la instalación |
 | `AI_BUDGET_USD_DAILY` | Cliente | Doc 06, no validada ni persistida |
 | `LOG_LEVEL`, `SENTRY_DSN`, `LANGFUSE_*` | Opcionales | Nivel 2 |

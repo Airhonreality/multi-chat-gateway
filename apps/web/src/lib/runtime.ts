@@ -1,6 +1,7 @@
 import { loadEnv } from "@agency/core";
 import { createLiveContainer, type LiveContainer } from "@agency/db";
 import { bootMock, DevSecretsPort, type MockContainer } from "@agency/mock";
+import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
 
 /**
  * Punto de entrada de la aplicación para el contenedor. Es el único lugar que lee DATA_MODE,
@@ -42,15 +43,20 @@ export function getRuntime(): Promise<AppRuntime> {
 
 async function buildRuntime(): Promise<AppRuntime> {
   const env = loadEnv(process.env);
+  // REALTIME_MODE se valida siempre: un valor mal escrito falla al arrancar en cualquier modo.
+  const realtimeMode = parseRealtimeMode(process.env.REALTIME_MODE);
   if (env.mode === "live") {
     const container = await createLiveContainer({
       databaseUrl: env.data.DATABASE_URL,
       // Secretos de desarrollo en memoria: el puerto definitivo (cifrado con ENCRYPTION_MASTER_KEY
       // persistido) es parte de E12 (ver docs/decisions/e6-jobs-realtime.md).
       secrets: new DevSecretsPort(),
+      // sse: el contenedor usa su bus en proceso. ably: adaptador de Ably (docs/03-mensajeria.md §6).
+      realtime: realtimeFromEnv(realtimeMode, { DATA_MODE: env.data.DATA_MODE, ABLY_API_KEY: env.data.ABLY_API_KEY }),
     });
     return { mode: "live", container };
   }
+  if (realtimeMode === "ably") throw new Error("[realtime] REALTIME_MODE=ably requiere DATA_MODE=live");
   const container = await bootMock({ env: process.env, scenario: process.env.MOCK_SCENARIO });
   return { mode: "mock", container };
 }

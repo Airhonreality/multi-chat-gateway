@@ -1,0 +1,27 @@
+{
+  "name": "@agency/realtime-ably",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "build": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@agency/contracts": "workspace:*",
+    "@agency/core": "workspace:*",
+    "ably": "2.30.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "catalog:",
+    "eslint": "10.14.0",
+    "typescript": "catalog:",
+    "typescript-eslint": "8.72.1",
+    "vitest": "catalog:"
+  }
+}

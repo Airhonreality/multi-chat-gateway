@@ -87,14 +87,21 @@ Ver `docs/decisions/inconsistencias.md` (I-01 a I-05).
 
 ## Pendiente
 
+Esta sección reemplaza el estado anterior (que estaba desfasado). Lo vigente es la tabla de arriba.
+
 | Etapa | Qué falta | Motivo |
 |-------|-----------|--------|
-| E5 | Migraciones drizzle-kit, RLS policies, pruebas de aislamiento, seed de fixtures | Requiere tiempo adicional |
-| E6 | Pruebas de reenvío por red, corte de conexión (requieren navegadores Playwright instalados con `sudo npx playwright install-deps`) | No se pueden instalar dependencias del sistema sin sudo |
-| E7 | Canal cloud-api simulado | No iniciado |
-| E9 | Motor de IA con proveedor real | Parcialmente en mock |
-| E10/E11 | Fuentes de datos y CRM completos | Parcialmente en mock |
-| E12 | `docs/deploy/checklist.md`, `.env.production.example`, lista de variables | No iniciado |
+| E1 | gitleaks ejecutado; CI corrido en GitHub | Binario ausente y sin sudo; el repo se publicó después |
+| E4 | Firma del equipo de usabilidad | Decisión humana, no delegable |
+| E5 | Verificar contra Neon; limpieza de `pending_receipts` huérfanos | Requiere cuenta de Neon |
+| E6 | Inngest CLI real; Ably validado con cuenta real (`REALTIME_MODE=ably` aún no recibe eventos en el stream) | Requiere cuenta de Ably y de Inngest |
+| E7 | Meta real (número de prueba, App Secret, webhook público) | Requiere cuenta de Meta |
+| E8 | Experimento Baileys (opcional) | Requiere número desechable y aceptación de riesgo del titular |
+| E9 | Proveedor de LLM real, evals con modelo y Langfuse | Requiere clave de proveedor |
+| E10/E11 | Fuentes reales; CRM en modo live (notas, etiquetas, operador en UI) | Pendiente de implementación y de cuentas |
+| E12 | Instalación real en Vercel y Neon; asistente `/setup` completo | Requiere cuentas del titular |
+
+**Cambios de dependencias relevantes:** `ably@2.30.0` en `packages/realtime-ably`. Lockfile corregido para `workspace:*` de `@agency/realtime-ably`.
 
 ## Comandos para el titular
 

@@ -2,7 +2,7 @@ import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { moveStage } from "@agency/core";
 import { getRuntime } from "@/lib/runtime";
-import { DEMO_MEMBERSHIP_ID, DEMO_ORG_ID } from "@/lib/inbox-view";
+import { requireSession } from "@/lib/auth/guard";
 import { readBody, useCaseError } from "@/lib/api";
 import { NextResponse } from "next/server";
 
@@ -14,6 +14,9 @@ const Body = z.object({
 
 /** POST /api/crm/contacts/:id/stage : mueve el contacto a otra etapa (transición validada y auditada). */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const guard = await requireSession(request, "inbox:operate");
+  if (!guard.ok) return guard.response;
+  const { session } = guard;
   const { id } = await params;
   const body = await readBody(request, Body);
   if (!body.ok) return body.response;
@@ -21,11 +24,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const result = await moveStage(
     {
-      organizationId: DEMO_ORG_ID,
+      organizationId: session.organizationId,
       target: { kind: "contact", contactId: id },
       toStageId: body.data.toStageId,
       expectedStageId: body.data.expectedStageId,
-      actorMembershipId: DEMO_MEMBERSHIP_ID,
+      actorMembershipId: session.membershipId,
     },
     container,
   );

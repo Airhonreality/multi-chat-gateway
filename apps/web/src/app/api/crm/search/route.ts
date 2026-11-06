@@ -1,17 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { allowedStageTargets, searchContacts, type PipelineStageKind } from "@agency/core";
 import { getRuntime } from "@/lib/runtime";
-import { DEMO_ORG_ID } from "@/lib/inbox-view";
+import { requireSession } from "@/lib/auth/guard";
 import type { ContactSearchResult } from "@/components/inbox/crm-types";
 
 /** GET /api/crm/search?q=…&limit=… : búsqueda global de contactos (Cmd+K) con etapas válidas. */
 export async function GET(request: NextRequest) {
+  const guard = await requireSession(request, "inbox:read");
+  if (!guard.ok) return guard.response;
+  const { session } = guard;
   const { container } = await getRuntime();
   const params = request.nextUrl.searchParams;
   const limit = Number(params.get("limit") ?? "");
   const out = await searchContacts(
     {
-      organizationId: DEMO_ORG_ID,
+      organizationId: session.organizationId,
       query: params.get("q") ?? "",
       limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
     },

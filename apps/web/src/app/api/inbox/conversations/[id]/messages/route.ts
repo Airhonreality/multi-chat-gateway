@@ -2,7 +2,7 @@ import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { dispatchMessage, relayOutbox } from "@agency/core";
 import { getRuntime } from "@/lib/runtime";
-import { DEMO_MEMBERSHIP_ID, DEMO_ORG_ID } from "@/lib/inbox-view";
+import { requireSession } from "@/lib/auth/guard";
 import { readBody, useCaseError, viewAfter } from "@/lib/api";
 
 const Body = z.object({
@@ -16,6 +16,9 @@ const Body = z.object({
  * que la respuesta ya trae el estado de entrega (sent, unknown o failed).
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const guard = await requireSession(request, "inbox:operate");
+  if (!guard.ok) return guard.response;
+  const { session } = guard;
   const { id } = await params;
   const body = await readBody(request, Body);
   if (!body.ok) return body.response;
@@ -23,17 +26,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const result = await dispatchMessage(
     {
-      organizationId: DEMO_ORG_ID,
+      organizationId: session.organizationId,
       conversationId: id,
       intent: { kind: "text", text: body.data.text },
       actor: "human",
       expectedVersion: body.data.expectedVersion ?? null,
-      actorMembershipId: DEMO_MEMBERSHIP_ID,
+      actorMembershipId: session.membershipId,
     },
     container,
   );
   if (!result.ok) return useCaseError(result.error);
 
   await relayOutbox({ workerId: "web", limit: 20 }, container);
-  return viewAfter(container, id);
+  return viewAfter(container, id, session.organizationId);
 }

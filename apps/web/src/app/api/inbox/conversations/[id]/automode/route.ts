@@ -2,7 +2,7 @@ import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { setAutomode } from "@agency/core";
 import { getRuntime } from "@/lib/runtime";
-import { DEMO_MEMBERSHIP_ID, DEMO_ORG_ID } from "@/lib/inbox-view";
+import { requireSession } from "@/lib/auth/guard";
 import { readBody, useCaseError, viewAfter } from "@/lib/api";
 
 const Body = z.object({
@@ -12,6 +12,9 @@ const Body = z.object({
 
 /** POST /api/inbox/conversations/:id/automode : activar o desactivar la IA. */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const guard = await requireSession(request, "inbox:operate");
+  if (!guard.ok) return guard.response;
+  const { session } = guard;
   const { id } = await params;
   const body = await readBody(request, Body);
   if (!body.ok) return body.response;
@@ -19,15 +22,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const result = await setAutomode(
     {
-      organizationId: DEMO_ORG_ID,
+      organizationId: session.organizationId,
       conversationId: id,
       automode: body.data.automode,
       reason: null,
-      actorMembershipId: DEMO_MEMBERSHIP_ID,
+      actorMembershipId: session.membershipId,
       expectedVersion: body.data.expectedVersion ?? null,
     },
     container,
   );
   if (!result.ok) return useCaseError(result.error);
-  return viewAfter(container, id);
+  return viewAfter(container, id, session.organizationId);
 }

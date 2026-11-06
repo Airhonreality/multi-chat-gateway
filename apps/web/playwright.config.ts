@@ -11,7 +11,7 @@ const DATA_MODE_ENV = {
   APP_URL: "http://localhost:3000",
 };
 
-const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | null }> = [
+const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | null; env?: Record<string, string> }> = [
   { key: "base", scenario: null },
   { key: "inboxVacia", scenario: "inbox-vacia" },
   { key: "envioFallido", scenario: "envio-fallido" },
@@ -20,6 +20,22 @@ const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | nul
   { key: "ventanaCerrada", scenario: "ventana-cerrada" },
   { key: "capturaEnvioFallido", scenario: "envio-fallido" },
   { key: "capturaEnvioDesconocido", scenario: "envio-desconocido" },
+  { key: "operador", scenario: null, env: { MOCK_SESSION_ROLE: "operador" } },
+  {
+    key: "live",
+    scenario: null,
+    env: {
+      DATA_MODE: "live",
+      DATABASE_URL: "postgres://prueba-no-real/prueba",
+      ENCRYPTION_MASTER_KEY: "prueba-no-real-prueba-no-real-prueba=",
+      AUTH_SECRET: "prueba-no-real-prueba-no-real-prueba",
+      INNGEST_SIGNING_KEY: "prueba-no-real",
+      INNGEST_EVENT_KEY: "prueba-no-real",
+      ABLY_API_KEY: "prueba-no-real",
+      ABLY_PUBLIC_KEY: "prueba-no-real",
+      ABLY_SECRET: "prueba-no-real",
+    },
+  },
 ];
 
 export default defineConfig({
@@ -39,15 +55,17 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
   ],
-  webServer: SERVER_ENVS.map(({ key, scenario }) => {
+  webServer: SERVER_ENVS.map(({ key, scenario, env }) => {
     const port = new URL(E2E_SERVERS[key]).port;
     return {
       command: `pnpm exec next dev --port ${port}`,
-      url: E2E_SERVERS[key],
+      // El servidor live no tiene adaptadores: su raíz respondería 500. /api/inbox responde 401 (aceptado por Playwright).
+      url: E2E_SERVERS[key] + (env?.DATA_MODE === "live" ? "/api/inbox" : ""),
       env: {
         ...DATA_MODE_ENV,
         NEXT_DIST_DIR: `.next/e2e-${port}`,
         ...(scenario ? { MOCK_SCENARIO: scenario } : { MOCK_SCENARIO: "" }),
+        ...env,
       },
       reuseExistingServer: false,
       timeout: 120 * 1000,

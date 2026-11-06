@@ -53,6 +53,10 @@ export async function readBody<T extends z.ZodType>(
 }
 
 /** Vista de la bandeja tras una mutación; el cliente la usa para repintar. */
-export async function viewAfter(container: MockContainer, conversationId: string | null): Promise<NextResponse> {
-  return NextResponse.json({ view: await buildInboxView(container, conversationId) });
+export async function viewAfter(
+  container: MockContainer,
+  conversationId: string | null,
+  organizationId: string,
+): Promise<NextResponse> {
+  return NextResponse.json({ view: await buildInboxView(container, conversationId, organizationId) });
 }

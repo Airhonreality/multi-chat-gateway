@@ -8,7 +8,7 @@ import {
 } from "@agency/mock";
 import { getRuntime } from "@/lib/runtime";
 import { ensureMockJobs } from "@/lib/inngest/mock-jobs";
-import { DEMO_ORG_ID } from "@/lib/inbox-view";
+import { requireSession } from "@/lib/auth/guard";
 import { readBody } from "@/lib/api";
 import { simulateInboundEnabled } from "./gate";
 
@@ -25,6 +25,9 @@ const BodySchema = z.object({
  * producción; en cualquier otro caso responde 404.
  */
 export async function POST(request: NextRequest) {
+  const guard = await requireSession(request, "admin:manage");
+  if (!guard.ok) return guard.response;
+  const { session } = guard;
   // Solo DATA_MODE=mock y fuera de producción. Antes de tocar el runtime: en live no hay adaptadores.
   if (!simulateInboundEnabled(process.env)) {
     return NextResponse.json({ error: { code: "NOT_FOUND", message: "Recurso no encontrado" } }, { status: 404 });
@@ -34,11 +37,11 @@ export async function POST(request: NextRequest) {
   const body = await readBody(request, BodySchema);
   if (!body.ok) return body.response;
 
-  const conversation = await container.conversations.findById(body.data.conversationId, DEMO_ORG_ID);
+  const conversation = await container.conversations.findById(body.data.conversationId, session.organizationId);
   if (!conversation) return NextResponse.json({ error: { code: "NOT_FOUND", message: "Conversación no encontrada" } }, { status: 404 });
 
   const contact = conversation.contactId
-    ? await container.contacts.findById(conversation.contactId, DEMO_ORG_ID)
+    ? await container.contacts.findById(conversation.contactId, session.organizationId)
     : null;
   if (!contact?.phoneE164) {
     return NextResponse.json(
@@ -65,7 +68,7 @@ export async function POST(request: NextRequest) {
   const processingMs = Math.round(performance.now() - started);
 
   // El procesamiento no devuelve el resultado por el JobPort: se localiza el mensaje por su clientRef.
-  const stored = (await container.messages.findByConversation(conversation.id, DEMO_ORG_ID)).find(
+  const stored = (await container.messages.findByConversation(conversation.id, session.organizationId)).find(
     (m) => m.clientRef === providerEventId,
   );
   return NextResponse.json({

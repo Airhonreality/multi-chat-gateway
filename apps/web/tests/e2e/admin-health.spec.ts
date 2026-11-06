@@ -21,7 +21,7 @@ test.describe("E12 · /admin/health", () => {
     ]) {
       expect(html, heading).toContain(heading);
     }
-    expect(html).toContain("Pantalla sin autenticación hasta E12");
+    expect(html).not.toContain("Pantalla sin autenticación hasta E12");
   });
 
   test("muestra conteos numéricos de pendientes y dead", async ({ page }) => {

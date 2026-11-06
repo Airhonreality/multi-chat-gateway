@@ -67,9 +67,10 @@ function previewOf(messages: Message[]): string {
 export async function buildInboxView(
   container: MockContainer,
   conversationId: string | null,
+  organizationId: string = DEMO_ORG_ID,
 ): Promise<InboxView> {
   const now = container.clock.now();
-  const conversations = (await container.conversations.listByOrganization(DEMO_ORG_ID)).sort(
+  const conversations = (await container.conversations.listByOrganization(organizationId)).sort(
     (a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0),
   );
   const conflicts = new Set((await container.findAutomodeConflicts()).map((c) => c.conversationId));
@@ -77,8 +78,8 @@ export async function buildInboxView(
   const items: ConversationItem[] = [];
   const versions: Record<string, number> = {};
   for (const conv of conversations) {
-    const contact = conv.contactId ? await container.contacts.findById(conv.contactId, DEMO_ORG_ID) : null;
-    const msgs = await container.messages.findByConversation(conv.id, DEMO_ORG_ID);
+    const contact = conv.contactId ? await container.contacts.findById(conv.contactId, organizationId) : null;
+    const msgs = await container.messages.findByConversation(conv.id, organizationId);
     versions[conv.id] = conv.version;
     items.push({
       id: conv.id,
@@ -101,8 +102,8 @@ export async function buildInboxView(
   const active = conversations.find((c) => c.id === activeId) ?? null;
   if (!active) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null };
 
-  const messages = (await container.messages.findByConversation(active.id, DEMO_ORG_ID)).map(toMessageItem);
-  const drafts = await container.aiDrafts.listByConversation(active.id, DEMO_ORG_ID);
+  const messages = (await container.messages.findByConversation(active.id, organizationId)).map(toMessageItem);
+  const drafts = await container.aiDrafts.listByConversation(active.id, organizationId);
   for (const draft of drafts.filter((d) => d.status === "pending")) {
     messages.push({
       id: draft.id,
@@ -118,19 +119,23 @@ export async function buildInboxView(
     versions,
     activeConversationId: active.id,
     messages,
-    contact: await contactContext(container, active),
+    contact: await contactContext(container, active, organizationId),
   };
 }
 
-async function contactContext(container: MockContainer, conv: Conversation): Promise<ContactContext | null> {
+async function contactContext(
+  container: MockContainer,
+  conv: Conversation,
+  organizationId: string,
+): Promise<ContactContext | null> {
   if (!conv.contactId) return null;
-  const contact: Contact | null = await container.contacts.findById(conv.contactId, DEMO_ORG_ID);
+  const contact: Contact | null = await container.contacts.findById(conv.contactId, organizationId);
   if (!contact) return null;
   const stage = contact.stageId
-    ? (await container.pipelineStages.listByOrganization(DEMO_ORG_ID)).find((s) => s.id === contact.stageId)
+    ? (await container.pipelineStages.listByOrganization(organizationId)).find((s) => s.id === contact.stageId)
     : undefined;
   const project = contact.projectId
-    ? (await container.projects.listByOrganization(DEMO_ORG_ID)).find((p) => p.id === contact.projectId)
+    ? (await container.projects.listByOrganization(organizationId)).find((p) => p.id === contact.projectId)
     : undefined;
   return {
     id: contact.id,

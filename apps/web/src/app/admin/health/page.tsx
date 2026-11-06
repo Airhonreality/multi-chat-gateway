@@ -1,11 +1,15 @@
+import { headers } from "next/headers";
+import { notFound } from "next/navigation";
 import { loadEnv } from "@agency/core";
+import { decideAccess } from "@/lib/auth/guard";
+import { resolveSession } from "@/lib/auth/session";
+import { logger } from "@/lib/log/logger";
 import { getRuntime } from "@/lib/runtime";
 import { buildHealthReport, type HealthReport, type HealthState } from "./health-report";
 
 /**
  * /admin/health: estado operativo de la instancia (doc 05, F0.16 y F6). Solo muestra estados y
- * conteos. AVISO: no tiene autenticación hasta que E12 incorpore Better Auth (inconsistencias.md,
- * I-04). No exponer la URL públicamente antes de eso.
+ * conteos. Acceso: solo administradores (E12, hallazgo B).
  */
 export const dynamic = "force-dynamic";
 
@@ -30,8 +34,9 @@ async function currentReport(): Promise<HealthReport> {
       return buildHealthReport({ dataMode: "mock", configError: null, container, now, dailyLimitMicroUsd: limitMicro });
     }
     return buildHealthReport({ dataMode: "live", configError: null, container: null, now, dailyLimitMicroUsd: limitMicro });
-  } catch {
-    // El mensaje de loadEnv lista nombres de variables; se omite para no mostrar nada de configuración.
+  } catch (error) {
+    // El mensaje de loadEnv lista nombres de variables: se registra redactado y no se muestra en la página.
+    logger.error("admin.health.config_invalid", { message: error instanceof Error ? error.message : String(error) });
     return buildHealthReport({
       dataMode: null,
       configError: "Configuración de nivel 0 no válida: revisar el registro del servidor",
@@ -47,14 +52,13 @@ function Badge({ state }: { state: HealthState }) {
 }
 
 export default async function AdminHealthPage() {
+  const session = await resolveSession(process.env, await headers());
+  if (!decideAccess(session, "admin:manage").allowed) notFound();
   const r = await currentReport();
   return (
     <main style={{ padding: "24px", fontFamily: "system-ui, sans-serif", maxWidth: 880 }}>
       <h1>Salud de la instancia</h1>
       <p>Comprobado: <time dateTime={r.checkedAt}>{r.checkedAt}</time></p>
-      <p role="note">
-        Pantalla sin autenticación hasta E12 (Better Auth). No exponer públicamente.
-      </p>
 
       <section aria-labelledby="h-modo">
         <h2 id="h-modo">Modo de datos</h2>

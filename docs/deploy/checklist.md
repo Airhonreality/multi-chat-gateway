@@ -20,7 +20,7 @@ Fuentes: `docs/06-instalacion-y-secretos.md`, `docs/07-plan-maestro.md` (E12, §
 | Realtime: Ably o SSE propio | Titular | **Pendiente.** `docs/decisions/e6-jobs-realtime.md` §9, punto c |
 | Jobs: Inngest o Trigger.dev (D1) | Titular | Recomendación: Inngest (`docs/05`, decisiones pendientes) |
 | Realtime (D2) | Titular | Ligado al punto de Ably |
-| Auth: Better Auth en E12 | Titular | Diferido a E12 (`docs/decisions/inconsistencias.md`, I-04). **No implementado** |
+| Auth: Better Auth en E12 | Titular | Parcial. RBAC (admin, operador) y guardias por ruta implementados (`docs/decisions/e12-seguridad.md`). **Falta el adaptador de base de Better Auth para live** (tablas `user`, `session`, `account`, `verification`; hoy live responde 401). Decidir el modelo de roles (`inconsistencias.md`, I-04) |
 | Límite diario de IA (`AI_BUDGET_USD_DAILY`) | Cliente | Por definir. **No validado por `env.ts`** |
 | Cuenta de Vercel (plan de pago para uso comercial) | Titular | Verificar términos vigentes |
 | Cuenta de Neon, Inngest, Ably, Meta for Developers | Titular | Crear a nombre de quien opera la instancia |
@@ -35,7 +35,7 @@ Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no si
 
 1. Hacer fork del repositorio y clonarlo. [T]
 2. `pnpm install --frozen-lockfile` y, en orden: `pnpm typecheck`, `pnpm test`, `pnpm lint`, `pnpm depcruise`. [R]
-3. **No usar `pnpm setup:keys` para una instancia real.** `scripts/setup-keys.ts` genera valores fijos y predecibles (`ENCRYPTION_MASTER_KEY` derivada de una cadena literal, `AUTH_SECRET` y `SETUP_TOKEN` constantes). Hallazgo S-1 de `docs/decisions/e12-endurecimiento.md`. Generar cada valor con aleatoriedad:
+3. **Cerrado (S-1, `docs/decisions/e12-seguridad.md`):** `pnpm setup:keys` genera claves aleatorias y no sobrescribe `.env.local` sin `--force` y confirmación. Para una instancia real, preferir el comando de `openssl` (sigue siendo válido):
 
    ```bash
    openssl rand -base64 32   # ENCRYPTION_MASTER_KEY (32 bytes en base64, como exige el módulo de cifrado)
@@ -69,7 +69,7 @@ Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no si
 6. Desplegar. Confirmar en el registro de build que el paso de migración no falla (ver punto 2.4: hoy no existe; [X]).
 7. Abrir `/setup` con `SETUP_TOKEN`. **[X] El asistente `/setup` no existe en el repositorio** (`docs/06`, sección 3). No hay ruta `apps/web/src/app/setup`.
 8. Retirar `SETUP_TOKEN` de Vercel cuando el asistente esté completo. [T]
-9. `/admin/health`: existe, pero **no tiene autenticación** hasta que E12 incorpore Better Auth [X]. No compartir la URL públicamente antes de eso.
+9. `/admin/health`: solo administradores (E12, hallazgo B); sin sesión de admin responde 404. Sigue sin funcionar en live hasta el adaptador de base de Better Auth [X].
 
 Rollback de la aplicación: volver a la versión anterior desde el panel de Vercel [V]. No revertir migraciones de base: son hacia adelante (`docs/06`, sección 7).
 

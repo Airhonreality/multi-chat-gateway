@@ -2,13 +2,16 @@ import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { assignConversation } from "@agency/core";
 import { getRuntime } from "@/lib/runtime";
-import { DEMO_MEMBERSHIP_ID, DEMO_ORG_ID } from "@/lib/inbox-view";
+import { requireSession } from "@/lib/auth/guard";
 import { readBody, useCaseError, viewAfter } from "@/lib/api";
 
 const Body = z.object({ assigned: z.boolean() });
 
 /** POST /api/inbox/conversations/:id/assign : asignar o quitar la conversación al operador. */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const guard = await requireSession(request, "inbox:operate");
+  if (!guard.ok) return guard.response;
+  const { session } = guard;
   const { id } = await params;
   const body = await readBody(request, Body);
   if (!body.ok) return body.response;
@@ -16,12 +19,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const result = await assignConversation(
     {
-      organizationId: DEMO_ORG_ID,
+      organizationId: session.organizationId,
       conversationId: id,
-      membershipId: body.data.assigned ? DEMO_MEMBERSHIP_ID : null,
+      membershipId: body.data.assigned ? session.membershipId : null,
     },
     container,
   );
   if (!result.ok) return useCaseError(result.error);
-  return viewAfter(container, id);
+  return viewAfter(container, id, session.organizationId);
 }

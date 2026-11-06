@@ -13,6 +13,7 @@
   "dependencies": {
     "@agency/contracts": "workspace:*",
     "@agency/core": "workspace:*",
+    "@agency/sources": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {

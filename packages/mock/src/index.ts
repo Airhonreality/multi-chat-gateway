@@ -57,5 +57,18 @@ export {
 } from "./jobs";
 export { REALTIME_BUFFER_SIZE } from "./realtime";
 export { SimulatedLLM } from "./llm";
-export { SimulatedDataSource } from "./sources";
+export {
+  SimulatedDataSource,
+  MemorySourceStore,
+  MockSourceCatalog,
+  MOCK_REST_BASE_URL,
+  SOURCE_IDS,
+  reindexMockCatalog,
+  runMockSourceSync,
+  searchMockCatalog,
+  sourceRuntimeOf,
+  type MockSourceRuntime,
+  type RunMockSourceSyncInput,
+  type SourceHost,
+} from "./sources";
 export { DevSecretsPort } from "./secrets";

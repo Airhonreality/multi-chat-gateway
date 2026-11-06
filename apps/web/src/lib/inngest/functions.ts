@@ -4,7 +4,7 @@ import {
   inboundReconcileJob,
   outboxRelayJob,
   processInboundJob,
-  sourceSyncJob,
+  runMockSourceSync,
   type InboundJobData,
 } from "@agency/mock";
 import { getRuntime } from "@/lib/runtime";
@@ -16,7 +16,8 @@ import { getRuntime } from "@/lib/runtime";
  *  - process-inbound: ingestInbound deduplica por (canal, providerEventId).
  *  - outbox-relay: reclama con lease; un elemento ya cerrado no se envía de nuevo.
  *  - inbound-reconcile: reprocesa solo eventos sin processed_at, sin duplicar mensajes.
- *  - source-sync y ai-pipeline: stubs explícitos (NOT_IMPLEMENTED), ver docs/decisions/e6.
+ *  - source-sync: caso de uso de E10 (lotes reanudables, filas inválidas por fila).
+ *  - ai-pipeline: stub explícito (NOT_IMPLEMENTED), ver docs/decisions/e6.
  */
 
 /**
@@ -63,8 +64,12 @@ export const inboundReconcile = inngest.createFunction(
 export const sourceSync = inngest.createFunction(
   { id: "source-sync", triggers: [{ event: "source.sync" }] },
   async ({ event, step }) => {
-    const sourceId = String((event.data as { sourceId?: unknown }).sourceId ?? "");
-    return step.run("sync", () => sourceSyncJob(sourceId));
+    const data = event.data as { sourceId?: unknown; forceFull?: unknown };
+    const sourceId = String(data.sourceId ?? "");
+    const forceFull = data.forceFull === true;
+    const { container } = await getRuntime();
+    // Caso de uso de core (E10): filas inválidas por fila, la pasada continúa; el resumen cuenta ok/inválidas/omitidas.
+    return step.run("sync", () => runMockSourceSync(container, { sourceId, forceFull }));
   },
 );
 

@@ -116,7 +116,9 @@ Orden: `channel-cloud-api` e `instagram-graph` son el camino principal y se impl
 
 ---
 
-## F3 · Fuentes de datos y catálogo
+## F3 · Fuentes de datos y catálogo (FUERA DE ALCANCE ACTUAL, 2026-11-06)
+
+Retirado del producto actual. El conector `rest_api` queda diferido. Ver `docs/decisions/e13-alcance.md`. El contenido siguiente es el plan histórico.
 
 **Entregables**
 
@@ -162,7 +164,9 @@ Alcance acotado (2026-11-06): el único conector es `rest_api`. Se retiran los c
 
 ---
 
-## F5 · CRM comercial
+## F5 · CRM comercial (FUERA DE ALCANCE, 2026-11-06)
+
+Retirado del producto: el sistema es mensajería + IA. Ver `docs/decisions/e13-alcance.md`. Se conserva el texto como registro histórico.
 
 **Entregables**
 

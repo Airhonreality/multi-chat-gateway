@@ -271,17 +271,21 @@ Cada etapa tiene: objetivo, entregables, puerta de salida y responsable de la pu
 
 ---
 
-### E10 · Fuentes de datos y catálogo
+### E10 · Fuentes de datos y catálogo (FUERA DE ALCANCE ACTUAL)
+
+Retirada del producto actual; el conector `rest_api` queda diferido. Ver `docs/decisions/e13-alcance.md`. El texto siguiente es el plan histórico.
 
 **Objetivo:** conectar catálogos y precios de la agencia.
 
-**Entregables:** conector `rest_api` de doc 04 (único conector en alcance), motor `source-sync`, flujo de mapeo con vista previa, búsqueda estructurada y vectorial, motor de precios con pruebas de tabla, cotizaciones con líneas congeladas. Alcance según `docs/decisions/e13-alcance.md`.
+**Entregables:** conector `rest_api` de doc 04, motor `source-sync`, flujo de mapeo con vista previa, búsqueda estructurada y vectorial, motor de precios con pruebas de tabla, cotizaciones con líneas congeladas.
 
 **Puerta:** sincronizaciones completas e incrementales con fixtures del conector `rest_api`. Una fila inválida no detiene la sincronización. Cambiar un precio en la fuente no altera cotizaciones emitidas.
 
 ---
 
-### E11 · CRM comercial
+### E11 · CRM comercial (FUERA DE ALCANCE, 2026-11-06)
+
+Retirado del producto: el sistema es mensajería + IA. Ver `docs/decisions/e13-alcance.md`. El texto siguiente es el plan histórico.
 
 **Objetivo:** pipeline, proyectos, segmentos, notas, etiquetas, asignación y búsqueda global.
 

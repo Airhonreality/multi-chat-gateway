@@ -1,75 +1,55 @@
-import type { Meta, StoryObj } from "@storybook/react";
-import { ThreeColumnInbox } from "@/components/inbox/three-column-inbox";
-import type { ConversationItem, MessageItem, ContactContext } from "@/components/inbox/three-column-inbox";
+import type { Meta, StoryObj } from "@storybook/nextjs-vite";
+import { ThreeColumnInbox } from "./three-column-inbox";
+import type { ThreeColumnInboxProps } from "./three-column-inbox";
+import { storyContact, storyContactMessage, storyConversation, storyConversationList } from "./story-fixtures";
+
+const handlers = {
+  onSelectConversation: () => {},
+  onSendMessage: () => {},
+  onRetryMessage: () => {},
+  onDraftDecision: () => {},
+  onToggleAutomode: () => {},
+  onAssign: () => {},
+  onDismissConflict: () => {},
+  onReload: () => {},
+};
 
 const meta: Meta<typeof ThreeColumnInbox> = {
   title: "Inbox/ThreeColumnInbox",
   component: ThreeColumnInbox,
   tags: ["autodocs"],
+  args: { ...handlers, contact: storyContact, messages: [storyContactMessage] },
 };
 
 export default meta;
 type Story = StoryObj<typeof ThreeColumnInbox>;
 
-const conversations: ConversationItem[] = [
-  {
-    id: "conv-1",
-    contactName: "Lucía Martínez",
-    contactSegment: "lead",
-    preview: "Sí, por favor envíeme el presupuesto",
-    time: "10:30",
-    unreadCount: 1,
-    automode: "AI_ON",
-    status: "open",
-    windowStatus: "open",
-  },
-];
-
-const messages: MessageItem[] = [
-  {
-    id: "msg-1",
-    author: "contact",
-    text: "Hola, ¿cuánto cuesta una mesa de roble?",
-    time: "10:00",
-  },
-];
-
-const contact: ContactContext = {
-  id: "c-1",
-  name: "Lucía Martínez",
-  phone: "+34600000001",
-  email: "lucia@example.com",
-  segment: "lead",
-  stage: "Lead",
-  project: null,
-  tags: ["lead", "muebles"],
-  notes: null,
+const base: Pick<ThreeColumnInboxProps, "conversations" | "activeConversationId"> = {
+  conversations: storyConversationList,
+  activeConversationId: storyConversation.id,
 };
 
+/** Estado vacío: sin conversaciones en la organización. */
+export const Vacio: Story = {
+  args: { conversations: [], activeConversationId: null, messages: [], contact: null, status: "idle" },
+};
+
+/** Cargando la lista de conversaciones. */
+export const Cargando: Story = {
+  args: { ...base, status: "loading" },
+};
+
+/** Error al cargar, con acción de reintento. */
+export const Error: Story = {
+  args: { conversations: [], activeConversationId: null, messages: [], contact: null, status: "error" },
+};
+
+/** Sin conexión con el servidor de mensajería. */
 export const Desconectado: Story = {
-  args: {
-    conversations,
-    activeConversationId: "conv-1",
-    messages,
-    contact,
-    onSelectConversation: () => {},
-    onSendMessage: () => {},
-    onToggleAutomode: () => {},
-    onAssign: () => {},
-    status: "disconnected",
-  },
+  args: { ...base, status: "disconnected" },
 };
 
-export const ErrorEstado: Story = {
-  args: {
-    conversations,
-    activeConversationId: null,
-    messages: [],
-    contact: null,
-    onSelectConversation: () => {},
-    onSendMessage: () => {},
-    onToggleAutomode: () => {},
-    onAssign: () => {},
-    status: "error",
-  },
+/** Bandeja normal (referencia). */
+export const Conectado: Story = {
+  args: { ...base, status: "idle" },
 };

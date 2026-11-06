@@ -1,0 +1,195 @@
+import { test, expect, type Page } from "@playwright/test";
+import { conversationRowMatcher } from "./helpers";
+
+/** Pruebas de la bandeja en DATA_MODE=mock. El escenario se pasa con ?escenario=. */
+
+const conversationList = (page: Page) => page.getByTestId("conversation-list");
+const conversationRow = (page: Page, name: string) =>
+  conversationList(page).getByRole("button", { name: conversationRowMatcher(name) });
+const conversationHeading = (page: Page, name: string) =>
+  page.getByRole("heading", { level: 2, name, exact: true });
+const composer = (page: Page) => page.getByRole("textbox", { name: "Escribe un mensaje…" });
+const sendButton = (page: Page) => page.getByRole("button", { name: "Enviar", exact: true });
+const messageWith = (page: Page, text: string) => page.getByTestId("message").filter({ hasText: text });
+
+test.describe("Carga y selección", () => {
+  test("carga la bandeja con las conversaciones y abre la primera", async ({ page }) => {
+    await page.goto("/inbox");
+    await expect(conversationList(page).locator("[data-conversation-id]")).toHaveCount(4);
+    await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
+  });
+
+  test("seleccionar una conversación muestra su hilo", async ({ page }) => {
+    await page.goto("/inbox");
+    await conversationRow(page, "Carlos Ruiz").click();
+    await expect(conversationHeading(page, "Carlos Ruiz")).toBeVisible();
+    await expect(messageWith(page, "Estoy muy enojado")).toBeVisible();
+  });
+});
+
+test.describe("Envío y estados de entrega", () => {
+  test("enviar un mensaje muestra Enviando y luego Enviado", async ({ page }) => {
+    await page.goto("/inbox");
+    await composer(page).fill("Gracias por su consulta");
+    await sendButton(page).click();
+
+    const sent = messageWith(page, "Gracias por su consulta");
+    await expect(sent).toHaveAttribute("data-status", "sent");
+    await expect(sent.getByText("Enviado", { exact: true })).toBeVisible();
+    await expect(composer(page)).toHaveValue("");
+  });
+
+  test("fallo de envío muestra Fallido con Reintentar visible y el reintento lo deja Enviado", async ({
+    page,
+  }) => {
+    await page.goto("/inbox?escenario=envio-fallido");
+    await composer(page).fill("Mensaje que fallará");
+    await sendButton(page).click();
+
+    const msg = messageWith(page, "Mensaje que fallará");
+    await expect(msg).toHaveAttribute("data-status", "failed");
+    await expect(msg.getByText("Fallido", { exact: true })).toBeVisible();
+    const retry = msg.getByRole("button", { name: "Reintentar", exact: true });
+    await expect(retry).toBeVisible();
+
+    await retry.click();
+    await expect(msg).toHaveAttribute("data-status", "sent");
+    await expect(msg.getByText("Enviado", { exact: true })).toBeVisible();
+  });
+
+  test("resultado desconocido ofrece comprobar el estado antes de reenviar", async ({ page }) => {
+    await page.goto("/inbox?escenario=envio-desconocido");
+    await composer(page).fill("Mensaje sin confirmar");
+    await sendButton(page).click();
+
+    const msg = messageWith(page, "Mensaje sin confirmar");
+    await expect(msg).toHaveAttribute("data-status", "unknown");
+    await msg.getByRole("button", { name: "Comprobar estado", exact: true }).click();
+    await expect(msg).toHaveAttribute("data-status", "sent");
+  });
+});
+
+test.describe("Acciones de conversación", () => {
+  test("cambiar a modo humano actualiza el botón de modo", async ({ page }) => {
+    await page.goto("/inbox");
+    await page.getByRole("button", { name: "Pasar a humano", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Activar IA", exact: true })).toBeVisible();
+  });
+
+  test("un borrador pendiente de la IA se puede aprobar", async ({ page }) => {
+    await page.goto("/inbox");
+    await conversationRow(page, "Miguel Torres").click();
+    await expect(page.getByText("Borrador pendiente de aprobación", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Aprobar", exact: true }).click();
+    await expect(page.getByText("Borrador aprobado", { exact: true })).toBeVisible();
+    await expect(page.getByText("Borrador pendiente de aprobación", { exact: true })).toHaveCount(0);
+  });
+
+  test("ventana cerrada deshabilita el composer y explica por qué", async ({ page }) => {
+    await page.goto("/inbox");
+    await conversationRow(page, "Elena Gómez").click();
+    await expect(composer(page)).toBeDisabled();
+    await expect(page.getByText("Solo plantillas disponibles", { exact: true })).toBeVisible();
+  });
+
+  test("la IA escribiendo muestra el paso en curso", async ({ page }) => {
+    await page.goto("/inbox?escenario=ia-escribiendo");
+    const status = page.getByRole("status").filter({ hasText: "La IA está escribiendo" });
+    await expect(status).toContainText("Redactando la respuesta");
+  });
+
+  test("un conflicto de automode se muestra y se puede descartar", async ({ page }) => {
+    await page.goto("/inbox?escenario=conflicto-automode");
+    const alert = page.getByRole("alert").filter({ hasText: "Conflicto de modo automático" });
+    await expect(alert).toBeVisible();
+    await alert.getByRole("button", { name: "Entendido", exact: true }).click();
+    await expect(alert).toHaveCount(0);
+  });
+});
+
+test.describe("Estados de la bandeja", () => {
+  test("bandeja vacía muestra el mensaje y ninguna conversación", async ({ page }) => {
+    await page.goto("/inbox?escenario=inbox-vacia");
+    await expect(page.getByText("No hay conversaciones.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Selecciona una conversación para verla.", { exact: true })).toBeVisible();
+    await expect(conversationList(page).locator("[data-conversation-id]")).toHaveCount(0);
+  });
+
+  test("carga muestra el estado de carga y después la lista", async ({ page }) => {
+    await page.goto("/inbox?escenario=ui-cargando");
+    await expect(page.getByRole("status").filter({ hasText: "Cargando conversaciones" })).toBeVisible();
+    await expect(conversationList(page).locator("[data-conversation-id]")).toHaveCount(4, { timeout: 5000 });
+  });
+
+  test("error de carga ofrece reintentar", async ({ page }) => {
+    await page.goto("/inbox?escenario=ui-error");
+    await expect(page.getByRole("alert").filter({ hasText: "No se pudieron cargar las conversaciones." })).toBeVisible();
+    await page.getByRole("button", { name: "Reintentar", exact: true }).click();
+    await expect(conversationList(page).locator("[data-conversation-id]")).toHaveCount(4);
+  });
+
+  test("desconectado muestra el aviso de conexión", async ({ page }) => {
+    await page.goto("/inbox?escenario=ui-desconectado");
+    await expect(page.getByRole("alert").filter({ hasText: "No hay conexión con el servidor" })).toBeVisible();
+  });
+
+  test("lista virtualizada solo monta las filas visibles de 500 conversaciones", async ({ page }) => {
+    await page.goto("/inbox?escenario=ui-volumen");
+    const rows = conversationList(page).locator("[data-conversation-id]");
+    await expect(rows.first()).toBeVisible();
+    const mounted = await rows.count();
+    expect(mounted).toBeGreaterThan(0);
+    expect(mounted).toBeLessThan(60);
+
+    await conversationList(page).evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(conversationRow(page, "Pablo Gómez 500")).toBeVisible();
+  });
+});
+
+test.describe("Cmd+K", () => {
+  test("Ctrl/Cmd+K abre la paleta y navega a una conversación", async ({ page }) => {
+    await page.goto("/inbox");
+    await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+k");
+
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await page.getByRole("combobox").fill("Carlos");
+    await page.getByRole("option", { name: /Carlos Ruiz/ }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(conversationHeading(page, "Carlos Ruiz")).toBeVisible();
+  });
+
+  test("Escape cierra la paleta sin cambiar de conversación", async ({ page }) => {
+    await page.goto("/inbox");
+    await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
+  });
+});
+
+test.describe("Responsive tableta", () => {
+  test.use({ viewport: { width: 900, height: 1000 } });
+
+  test("en tableta se ven la lista y la conversación, sin panel de contexto", async ({ page }) => {
+    await page.goto("/inbox");
+    await expect(page.getByRole("complementary", { name: "Lista de conversaciones" })).toBeVisible();
+    await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Ficha del contacto" })).toBeHidden();
+  });
+});
+
+test.describe("Responsive escritorio", () => {
+  test("en escritorio se ven las tres columnas", async ({ page }) => {
+    await page.goto("/inbox");
+    await expect(page.getByRole("complementary", { name: "Lista de conversaciones" })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Ficha del contacto" })).toBeVisible();
+  });
+});

@@ -46,6 +46,9 @@ export default tseslint.config(
         global: "readonly",
         globalThis: "readonly",
         console: "readonly",
+        window: "readonly",
+        document: "readonly",
+        process: "readonly",
       },
     },
     plugins: {

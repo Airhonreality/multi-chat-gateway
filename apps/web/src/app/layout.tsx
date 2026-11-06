@@ -1,10 +1,11 @@
 import React from "react";
 import type { Metadata } from "next";
 import "./globals.css";
+import { strings } from "@/lib/strings";
 
 export const metadata: Metadata = {
-  title: "Agency Core — Bandeja de mensajería",
-  description: "Bandeja unificada de conversaciones multicanal",
+  title: `${strings.app.title} — ${strings.app.subtitle}`,
+  description: strings.app.metaDescription,
 };
 
 export default function RootLayout({

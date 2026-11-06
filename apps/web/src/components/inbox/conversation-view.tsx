@@ -1,128 +1,169 @@
 "use client";
 
-import React from "react";
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { cn } from "@/lib/utils";
 import { strings } from "@/lib/strings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import type { MessageItem, ConversationItem, ContactContext, Automode } from "./three-column-inbox";
+import type { ConversationItem, MessageItem, Automode } from "./three-column-inbox";
 
 interface ConversationViewProps {
   conversation: ConversationItem;
   messages: MessageItem[];
-  contact: ContactContext | null;
+  contactName: string;
+  contactPhone: string | null;
+  contactSegment: string;
   onSendMessage: (text: string) => void;
+  onRetryMessage: (messageId: string) => void;
+  onDraftDecision: (messageId: string, decision: "approve" | "reject") => void;
   onToggleAutomode: (id: string, automode: Automode) => void;
   onAssign: (id: string) => void;
+  onDismissConflict: (id: string) => void;
 }
 
 export function ConversationView({
   conversation,
   messages,
-  contact,
+  contactName,
+  contactPhone,
+  contactSegment,
   onSendMessage,
+  onRetryMessage,
+  onDraftDecision,
   onToggleAutomode,
   onAssign,
+  onDismissConflict,
 }: ConversationViewProps) {
   const [inputValue, setInputValue] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const windowClosed = conversation.windowStatus === "closed";
+  const aiStepMessage = [...messages].reverse().find((m) => m.aiStep);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [messages]);
 
-  const handleSend = (e: React.FormEvent) => {
+  const handleSend = (e: FormEvent) => {
     e.preventDefault();
-    if (!inputValue.trim()) return;
-    onSendMessage(inputValue);
+    if (!inputValue.trim() || windowClosed) return;
+    onSendMessage(inputValue.trim());
     setInputValue("");
   };
 
+  const nextAutomode: Automode = conversation.automode === "AI_ON" ? "HUMAN" : "AI_ON";
+
   return (
-    <div className="flex flex-col h-full bg-background">
-      <div className="flex items-center justify-between border-b border-border bg-background p-4">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-full bg-secondary/50 flex items-center justify-center text-sm font-medium text-secondary-foreground">
-            {contact?.name.charAt(0).toUpperCase() || "?"}
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <div
+            aria-hidden="true"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary/50 text-sm font-medium text-secondary-foreground"
+          >
+            {contactName.charAt(0).toUpperCase()}
           </div>
-          <div>
-            <h3 className="text-sm font-semibold">{contact?.name || conversation.contactName}</h3>
-            <p className="text-xs text-muted-foreground">
-              {contact?.phone || ""} · {contact?.segment || ""}
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold">{contactName}</h2>
+            <p className="truncate text-xs text-muted-foreground">
+              {[contactPhone, contactSegment].filter(Boolean).join(" · ")}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className="text-[10px] px-2">
-            {conversation.windowStatus === "closed"
-              ? strings.inbox.windowClosed
-              : strings.inbox.windowOpen}
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="px-2 text-[10px]">
+            {windowClosed ? strings.inbox.windowClosed : strings.inbox.windowOpen}
           </Badge>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => onToggleAutomode(conversation.id, conversation.automode === "AI_ON" ? "HUMAN" : "AI_ON")}
-          >
-            {conversation.automode === "AI_ON" ? "IA" : "H"}
+          <Badge variant={conversation.automode === "AI_ON" ? "secondary" : "outline"} className="px-2 text-[10px]">
+            {conversation.automode === "AI_ON" ? strings.inbox.aiOn : strings.inbox.human}
+          </Badge>
+          <Button variant="outline" size="sm" onClick={() => onToggleAutomode(conversation.id, nextAutomode)}>
+            {conversation.automode === "AI_ON" ? strings.inbox.switchToHuman : strings.inbox.switchToAi}
           </Button>
-          {contact && (
-            <Button variant="outline" size="sm" onClick={() => onAssign(conversation.id)}>
-              {strings.inbox.assign}
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onAssign(conversation.id)}
+          >
+            {conversation.assignedToMe ? strings.inbox.unassign : strings.inbox.assign}
+          </Button>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
-        <ScrollArea className="h-full">
-          <div className="flex flex-col gap-4">
-            {messages.map((msg) => (
-              <MessageBubble
-                key={msg.id}
-                message={msg}
-                isOwn={msg.author === "human" || msg.author === "ai"}
-              />
-            ))}
-            <div ref={messagesEndRef} />
+      {conversation.automodeConflict && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <div>
+            <p className="font-medium">{strings.conversation.automodeConflictTitle}</p>
+            <p className="text-xs">{strings.conversation.automodeConflict}</p>
           </div>
-        </ScrollArea>
+          <Button variant="outline" size="sm" onClick={() => onDismissConflict(conversation.id)}>
+            {strings.conversation.dismiss}
+          </Button>
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4" data-testid="message-list">
+        <div className="flex flex-col gap-4">
+          {messages
+            .filter((m) => !(m.aiStep && !m.text))
+            .map((msg) => (
+            <MessageBubble
+              key={msg.id}
+              message={msg}
+              onRetry={() => onRetryMessage(msg.id)}
+              onDraftDecision={(decision) => onDraftDecision(msg.id, decision)}
+            />
+          ))}
+          <div ref={messagesEndRef} />
+        </div>
       </div>
 
-      {messages.some((m) => m.aiStep) && (
-        <div className="border-t border-border bg-background p-3">
+      {aiStepMessage?.aiStep && (
+        <div role="status" className="border-t border-border bg-background px-4 py-2">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="animate-pulse">●</span>
-            {messages.find((m) => m.aiStep)?.aiStep === "context" && strings.ai.title}
-            {messages.find((m) => m.aiStep)?.aiStep === "analyzer" && "Analizando mensaje…"}
-            {messages.find((m) => m.aiStep)?.aiStep === "generator" && strings.conversation.aiWriting}
-            {messages.find((m) => m.aiStep)?.aiStep === "validator" && strings.conversation.aiValidating}
+            <span aria-hidden="true" className="animate-pulse">●</span>
+            <span>{strings.conversation.aiTyping}</span>
+            <span>· {strings.conversation.aiStep[aiStepMessage.aiStep]}</span>
           </div>
         </div>
       )}
 
       <form onSubmit={handleSend} className="border-t border-border bg-background p-3">
-        <div className="relative">
+        {windowClosed && (
+          <p className="mb-2 text-xs text-muted-foreground">{strings.inbox.windowClosedHint}</p>
+        )}
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setNotice(strings.conversation.attachNotice)}
+            aria-label={strings.conversation.attach}
+            title={strings.conversation.attach}
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </Button>
           <Input
+            aria-label={strings.conversation.placeholder}
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
-            placeholder={strings.conversation.placeholder}
-            disabled={conversation.windowStatus === "closed"}
-            className="pl-10 pr-10"
+            placeholder={windowClosed ? strings.conversation.placeholderClosed : strings.conversation.placeholder}
+            disabled={windowClosed}
+            className="flex-1"
           />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            className="absolute right-2 top-1/2 -translate-y-1/2"
-            disabled={!inputValue.trim() || conversation.windowStatus === "closed"}
-          >
+          <Button type="submit" variant="outline" size="sm" disabled={!inputValue.trim() || windowClosed}>
             {strings.conversation.send}
           </Button>
         </div>
+        {notice && (
+          <p role="status" className="mt-2 text-xs text-muted-foreground">
+            {notice}
+          </p>
+        )}
       </form>
     </div>
   );
@@ -130,11 +171,20 @@ export function ConversationView({
 
 function MessageBubble({
   message,
-  isOwn,
+  onRetry,
+  onDraftDecision,
 }: {
   message: MessageItem;
-  isOwn: boolean;
+  onRetry: () => void;
+  onDraftDecision: (decision: "approve" | "reject") => void;
 }) {
+  const isOwn = message.author === "human" || message.author === "ai";
+  const avatarLabel = isOwn
+    ? message.author === "ai"
+      ? strings.message.authorShort.ai
+      : strings.message.authorShort.me
+    : strings.message.authorShort[message.author];
+
   const statusColors: Record<string, string> = {
     queued: "text-muted-foreground",
     sending: "text-muted-foreground animate-pulse",
@@ -142,35 +192,79 @@ function MessageBubble({
     delivered: "text-muted-foreground",
     read: "text-primary",
     failed: "text-destructive",
-    unknown: "text-amber-500",
+    unknown: "text-amber-600",
   };
 
   return (
-    <div className={cn("flex gap-3 max-w-[80%]", isOwn ? "flex-row-reverse" : "")}>
-      {isOwn ? null : (
-        <div className="h-8 w-8 rounded-full bg-secondary/50 flex items-center justify-center text-xs font-medium">
-          {message.author === "contact" ? "C" : message.author === "ai" ? "IA" : "A"}
-        </div>
-      )}
-
-      <div className={cn(
-        "rounded-lg px-4 py-2 text-sm break-words shadow-sm",
-        isOwn ? "bg-primary text-primary-foreground rounded-tr-none" : "bg-secondary text-secondary-foreground rounded-tl-none",
-      )}>
-        <p>{message.text}</p>
-        {message.status && (
-          <span className={cn("text-[10px] mt-1 block", statusColors[message.status] || "")}>
-            {message.status}
-          </span>
-        )}
-        <span className="text-[10px] text-muted-foreground block mt-0.5">{message.time}</span>
+    <div
+      data-testid="message"
+      data-message-id={message.id}
+      data-status={message.status ?? ""}
+      className={cn("flex max-w-[80%] gap-3", isOwn ? "ml-auto flex-row-reverse" : "")}
+    >
+      <div
+        aria-hidden="true"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary/50 text-xs font-medium"
+      >
+        {avatarLabel}
       </div>
 
-      {!isOwn ? null : (
-        <div className="h-8 w-8 rounded-full bg-secondary/50 flex items-center justify-center text-xs font-medium">
-          {message.author === "ai" ? "IA" : "Tú"}
-        </div>
-      )}
+      <div
+        className={cn(
+          "min-w-0 rounded-lg px-4 py-2 text-sm shadow-sm break-words",
+          isOwn && message.draftStatus !== "pending"
+            ? "rounded-tr-none bg-primary text-primary-foreground"
+            : "rounded-tl-none bg-secondary text-secondary-foreground",
+        )}
+      >
+        <p>{message.text}</p>
+
+        {message.draftStatus === "pending" && (
+          <div className="mt-2 space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900">
+            <p className="text-xs font-medium">{strings.conversation.draftPending}</p>
+            <p className="text-xs">{strings.conversation.draftPendingHint}</p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="default" onClick={() => onDraftDecision("approve")}>
+                {strings.conversation.draftApprove}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => onDraftDecision("reject")}>
+                {strings.conversation.draftReject}
+              </Button>
+            </div>
+          </div>
+        )}
+        {message.draftStatus === "approved" && (
+          <p className="mt-1 text-xs">{strings.conversation.draftApproved}</p>
+        )}
+        {message.draftStatus === "rejected" && (
+          <p className="mt-1 text-xs">{strings.conversation.draftRejected}</p>
+        )}
+
+        {message.status && (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span className={cn("text-[10px]", statusColors[message.status] ?? "")}>
+              {strings.message.status[message.status]}
+            </span>
+            {message.status === "failed" && (
+              <>
+                <span className="text-[10px] text-destructive">{strings.conversation.sendFailedHint}</span>
+                <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onRetry}>
+                  {strings.conversation.retry}
+                </Button>
+              </>
+            )}
+            {message.status === "unknown" && (
+              <>
+                <span className="text-[10px] text-amber-600">{strings.conversation.sendUnknownHint}</span>
+                <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onRetry}>
+                  {strings.conversation.checkStatus}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+        <span className="mt-0.5 block text-[10px] text-muted-foreground">{message.time}</span>
+      </div>
     </div>
   );
 }

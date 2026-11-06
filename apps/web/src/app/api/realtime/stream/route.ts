@@ -4,11 +4,9 @@ import { NextResponse } from "next/server";
 /  Endpoint SSE para realtime                                          */
 /* ------------------------------------------------------------------ */
 
-export async function GET(
-  _request: Request,
-  { params }: { params: { channel: string } },
-) {
-  const { channel } = params;
+export async function GET(_request: Request) {
+  // Sin segmento dinámico: el canal llega en la conexión, no en la ruta.
+  const channel = "default";
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

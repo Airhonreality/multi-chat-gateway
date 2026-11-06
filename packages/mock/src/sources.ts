@@ -1,16 +1,31 @@
-import type { DataSourcePort } from "@agency/core";
-import { ok, Result } from "@agency/core";
+import type { Clock, DataSourcePort, Result } from "@agency/core";
+import { ok } from "@agency/core";
 import type { SourceRecord, SourceSchema } from "@agency/contracts";
 import { CATALOG } from "./fixtures";
+import { ControllableClock } from "./clock";
+import { STALE_SOURCE_AGE_DAYS } from "./scenarios";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface SimulatedDataSourceOptions {
+  clock?: Clock;
+  /** Si true, cada registro lleva sourceUpdatedAt de hace STALE_SOURCE_AGE_DAYS días. */
+  stale?: boolean;
+}
 
 /**
  * DataSourcePort simulado para modo mock.
  * Devuelve productos del catálogo de fixtures como registros de fuente.
+ * La marca de antigüedad es `sourceUpdatedAt`; los consumidores comparan con
+ * `isStaleSource` (scenarios.ts) usando el mismo reloj.
  */
 export class SimulatedDataSource implements DataSourcePort {
-  private records: SourceRecord[] = [];
+  private records: SourceRecord[];
 
-  constructor() {
+  constructor(options: SimulatedDataSourceOptions = {}) {
+    const clock = options.clock ?? new ControllableClock();
+    const staleAt = new Date(clock.now().getTime() - STALE_SOURCE_AGE_DAYS * DAY_MS);
+
     this.records = CATALOG.map((item) => ({
       externalId: item.externalId,
       fields: {
@@ -23,7 +38,9 @@ export class SimulatedDataSource implements DataSourcePort {
         currency: item.currency,
         status: item.status,
       },
-      sourceUpdatedAt: item.sourceUpdatedAt ? item.sourceUpdatedAt.toISOString() : new Date().toISOString(),
+      sourceUpdatedAt: options.stale
+        ? staleAt.toISOString()
+        : (item.sourceUpdatedAt ?? clock.now()).toISOString(),
     }));
   }
 

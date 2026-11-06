@@ -55,6 +55,13 @@ export class MemoryConversationRepository implements ConversationRepository {
     this.items.set(conversation.id, { ...conversation });
   }
 
+  /** Helper de mock (no es parte del puerto): lista las conversaciones de una organización. */
+  async listByOrganization(organizationId: string): Promise<Conversation[]> {
+    return [...this.items.values()]
+      .filter((c) => c.organizationId === organizationId)
+      .map((c) => ({ ...c }));
+  }
+
   async incrementSeqAndVersion(
     id: string,
     organizationId: string,
@@ -302,6 +309,13 @@ export class MemoryAiRunRepository implements AiRunRepository {
     if (patch.status) run.finishedAt = new Date();
     this.items.set(id, { ...run });
   }
+
+  /** Helper de mock: ejecuciones en curso de una organización. */
+  async listRunning(organizationId: string): Promise<AiRun[]> {
+    return [...this.items.values()]
+      .filter((r) => r.organizationId === organizationId && r.status === "running")
+      .map((r) => ({ ...r }));
+  }
 }
 
 // Repositorio de AI drafts en memoria
@@ -387,6 +401,11 @@ export class MemoryPipelineStageRepository implements PipelineStageRepository {
     return [...this.items.values()].filter(
       (s) => s.organizationId === organizationId,
     );
+  }
+
+  /** Helper de mock para sembrar etapas. */
+  async upsert(stage: PipelineStage): Promise<void> {
+    this.items.set(stage.id, { ...stage });
   }
 }
 

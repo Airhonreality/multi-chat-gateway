@@ -12,6 +12,7 @@ import type {
   ProjectKind,
   ProjectStatus,
 } from "@agency/contracts";
+import { MOCK_BASE_TIME } from "./scenarios";
 
 // Tipos de fixture
 
@@ -86,7 +87,7 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000001",
     email: "lucia@example.com",
     tags: ["lead", "muebles"],
-    stageId: "s0000001-0001-4001-8001-s00000000001",
+    stageId: "50000000-0001-4000-8000-000000000001",
     projectId: null as string | null,
     segment: "lead",
     notesPinned: null,
@@ -98,8 +99,8 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000002",
     email: "carlos@example.com",
     tags: ["in_progress"],
-    stageId: "s0000002-0002-4002-8002-s00000000002",
-    projectId: "p0000001-0001-4001-8001-p00000000001",
+    stageId: "50000000-0002-4000-8000-000000000002",
+    projectId: "90000000-0001-4000-8000-000000000001",
     segment: "in_progress",
     notesPinned: "Presupuesto de cocina enviado",
   },
@@ -110,8 +111,8 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000003",
     email: "elena@example.com",
     tags: ["after_sale"],
-    stageId: "s0000004-0004-4004-8004-s00000000004",
-    projectId: "p0000002-0002-4002-8002-p00000000002",
+    stageId: "50000000-0004-4000-8000-000000000004",
+    projectId: "90000000-0002-4000-8000-000000000002",
     segment: "after_sale",
     notesPinned: null,
   },
@@ -146,7 +147,7 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000006",
     email: "raquel@example.com",
     tags: ["lead"],
-    stageId: "s0000001-0001-4001-8001-s00000000001",
+    stageId: "50000000-0001-4000-8000-000000000001",
     projectId: null as string | null,
     segment: "lead",
     notesPinned: null,
@@ -158,8 +159,8 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000007",
     email: "pablo@example.com",
     tags: ["in_progress"],
-    stageId: "s0000003-0003-4003-8003-s00000000003",
-    projectId: "p0000003-0003-4003-8003-p00000000003",
+    stageId: "50000000-0003-4000-8000-000000000003",
+    projectId: "90000000-0003-4000-8000-000000000003",
     segment: "in_progress",
     notesPinned: null,
   },
@@ -170,7 +171,7 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000008",
     email: "sofia@example.com",
     tags: ["after_sale"],
-    stageId: "s0000004-0004-4004-8004-s00000000004",
+    stageId: "50000000-0004-4000-8000-000000000004",
     projectId: null as string | null,
     segment: "after_sale",
     notesPinned: null,
@@ -194,7 +195,7 @@ const baseContacts: Omit<ContactFixture, "createdAt" | "updatedAt">[] = [
     phoneE164: "+34600000010",
     email: "carmen@example.com",
     tags: ["in_progress"],
-    stageId: "s0000002-0002-4002-8002-s00000000002",
+    stageId: "50000000-0002-4000-8000-000000000002",
     projectId: null as string | null,
     segment: "in_progress",
     notesPinned: null,
@@ -211,7 +212,7 @@ const segments: ContactSegment[] = ["lead", "in_progress", "after_sale", "suppli
 for (let i = 11; i <= 25; i++) {
   const org = i % 2 === 1 ? ORG_CARPINTERIA : ORG_FUNDACION;
   CONTACTS.push({
-    id: `c${String(i).padStart(8, "0")}-00${i}-40${i}-80${i}-c000000000${i}`,
+    id: `c0000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
     organizationId: org.id,
     displayName: `Contacto ${i}`,
     phoneE164: `+346000000${i}`,
@@ -236,7 +237,7 @@ for (let i = 1; i <= 100; i++) {
   const cat = categories[(i - 1) % categories.length]!;
   const priceMinor = BigInt(500 + (i * 37) % 49500);
   CATALOG.push({
-    id: `cat-${String(i).padStart(4, "0")}-0000-4000-8000-000000000000`,
+    id: `ca000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
     organizationId: ORG_CARPINTERIA.id,
     dataSourceId: null,
     externalId: `EXT-${String(i).padStart(4, "0")}`,
@@ -259,28 +260,28 @@ for (let i = 1; i <= 100; i++) {
 
 export const PIPELINE_STAGES: PipelineStageFixture[] = [
   {
-    id: "s0000001-0001-4001-8001-s00000000001",
+    id: "50000000-0001-4000-8000-000000000001",
     organizationId: ORG_CARPINTERIA.id,
     name: "Lead",
     position: 1,
     kind: "lead",
   },
   {
-    id: "s0000002-0002-4002-8002-s00000000002",
+    id: "50000000-0002-4000-8000-000000000002",
     organizationId: ORG_CARPINTERIA.id,
     name: "Presupuesto",
     position: 2,
     kind: "quote",
   },
   {
-    id: "s0000003-0003-4003-8003-s00000000003",
+    id: "50000000-0003-4000-8000-000000000003",
     organizationId: ORG_CARPINTERIA.id,
     name: "En produccion",
     position: 3,
     kind: "in_production",
   },
   {
-    id: "s0000004-0004-4004-8004-s00000000004",
+    id: "50000000-0004-4000-8000-000000000004",
     organizationId: ORG_CARPINTERIA.id,
     name: "Entregado",
     position: 4,
@@ -290,7 +291,7 @@ export const PIPELINE_STAGES: PipelineStageFixture[] = [
 
 export const PROJECTS: ProjectFixture[] = [
   {
-    id: "p0000001-0001-4001-8001-p00000000001",
+    id: "90000000-0001-4000-8000-000000000001",
     organizationId: ORG_CARPINTERIA.id,
     name: "Cocina roble casa Lopez",
     kind: "carpinteria",
@@ -300,7 +301,7 @@ export const PROJECTS: ProjectFixture[] = [
     updatedAt: new Date("2024-01-15T00:00:00Z"),
   },
   {
-    id: "p0000002-0002-4002-8002-p00000000002",
+    id: "90000000-0002-4000-8000-000000000002",
     organizationId: ORG_CARPINTERIA.id,
     name: "Puertas chalet Garcia",
     kind: "carpinteria",
@@ -310,7 +311,7 @@ export const PROJECTS: ProjectFixture[] = [
     updatedAt: new Date("2024-01-16T00:00:00Z"),
   },
   {
-    id: "p0000003-0003-4003-8003-p00000000003",
+    id: "90000000-0003-4000-8000-000000000003",
     organizationId: ORG_CARPINTERIA.id,
     name: "Tarima salon Perez",
     kind: "carpinteria",
@@ -361,3 +362,38 @@ export const CHANNELS: ChannelFixture[] = [
     },
   },
 ];
+
+// Conversaciones de la organización de carpintería (canal cloud-api, ventana 24 h).
+// Último inbound: 2, 4, 6... horas antes del instante base. Con el reloj en el
+// instante base todas están dentro de ventana; el escenario ventana-cerrada avanza 25 h.
+
+const HOUR_MS = 60 * 60 * 1000;
+
+export const CONVERSATIONS: ConversationFixture[] = CONTACTS.filter(
+  (c) => c.organizationId === ORG_CARPINTERIA.id,
+)
+  .slice(0, 6)
+  .map((c, i) => {
+    const inboundAt = new Date(MOCK_BASE_TIME.getTime() - (i + 1) * 2 * HOUR_MS);
+    const aiOn = i % 2 === 0;
+    return {
+      id: `e0000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      organizationId: ORG_CARPINTERIA.id,
+      channelId: CHANNELS[0]!.id,
+      contactId: c.id,
+      identityId: c.phoneE164,
+      automode: aiOn ? "AI_ON" : "HUMAN",
+      automodeReason: aiOn ? null : "El operador tomó el hilo",
+      version: 1,
+      lastSeq: 2,
+      lastMessageAt: inboundAt,
+      lastInboundAt: inboundAt,
+      assigneeMembershipId: null,
+      status: "open",
+      unreadCount: i % 3,
+      createdAt: MOCK_BASE_TIME,
+      updatedAt: inboundAt,
+      contactName: c.displayName,
+      channelDisplayName: CHANNELS[0]!.displayName,
+    };
+  });

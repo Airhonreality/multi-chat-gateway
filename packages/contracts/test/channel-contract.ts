@@ -26,11 +26,11 @@ export interface ChannelAdapter<Secrets = unknown> {
   } | { ok: false; errors: z.ZodIssue[] };
   send(msg: z.infer<typeof OutboundMessageV1>, ctx: unknown): Promise<{
     ok: true;
-    receipt: { providerMessageId: string | null };
+    value: { providerMessageId: string | null };
   } | { ok: false; error: { code: string; message: string; retryable: boolean } }>;
   fetchStatus?(
     providerMessageId: string,
-  ): Promise<{ ok: true; status: string } | { ok: false; error: string }>;
+  ): Promise<{ ok: true; value: string } | { ok: false; error: string }>;
 }
 
 export function channelContract<TSecrets>(

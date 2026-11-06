@@ -6,6 +6,7 @@ export {
   ORGS,
   CONTACTS,
   CATALOG,
+  CONVERSATIONS,
   PIPELINE_STAGES,
   PROJECTS,
   CHANNELS,
@@ -18,8 +19,18 @@ export {
   type PipelineStageFixture,
   type ChannelFixture,
 } from "./fixtures";
-export { MockContainer } from "./container";
-export { SimulatedChannel } from "./channel";
+export {
+  MOCK_SCENARIOS,
+  MOCK_SCENARIO_ENV,
+  MOCK_BASE_TIME,
+  SCENARIO_DESCRIPTIONS,
+  isMockScenario,
+  isStaleSource,
+  parseMockScenario,
+  type MockScenario,
+} from "./scenarios";
+export { MockContainer, type MockContainerOptions, type AutomodeConflict } from "./container";
+export { SimulatedChannel, type ChannelOutcome } from "./channel";
 export { InProcessRealtime } from "./realtime";
 export { InProcessJobPort } from "./jobs";
 export { SimulatedLLM } from "./llm";

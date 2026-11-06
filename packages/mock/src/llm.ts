@@ -28,7 +28,7 @@ export class SimulatedLLM implements LLMPort {
     role: string;
     schema: z.ZodType<T>;
     messages: Array<{ role: string; content: string }>;
-    tools?: Array<{ name: string; parameters: z.ZodType<any> }>;
+    tools?: Array<{ name: string; parameters: z.ZodType<unknown> }>;
   }): Promise<Result<T, { code: string; message: string }>> {
     if (this.slowMs > 0) {
       await new Promise((r) => setTimeout(r, this.slowMs));

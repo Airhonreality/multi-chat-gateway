@@ -5,8 +5,8 @@ import { CONTACTS, CATALOG, ORG_CARPINTERIA } from "../src/fixtures";
 describe("mock: container with fixtures", () => {
   it("seed contactos y catálogo", () => {
     const container = new MockContainer();
-    container.seedContacts(CONTACTS as any);
-    container.seedCatalog(CATALOG as any);
+    container.seedContacts(CONTACTS);
+    container.seedCatalog(CATALOG);
 
     expect(container.contacts).toBeDefined();
     expect(container.catalog).toBeDefined();
@@ -14,8 +14,8 @@ describe("mock: container with fixtures", () => {
 
   it("tiene 25 contactos y 100 productos", () => {
     const container = new MockContainer();
-    container.seedContacts(CONTACTS as any);
-    container.seedCatalog(CATALOG as any);
+    container.seedContacts(CONTACTS);
+    container.seedCatalog(CATALOG);
 
     expect(CONTACTS.length).toBe(25);
     expect(CATALOG.length).toBe(100);

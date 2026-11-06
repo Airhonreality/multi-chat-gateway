@@ -10,20 +10,22 @@ import { InboxMockPage } from "./inbox-mock-page";
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 /**
- * Bandeja en modo mock. Los datos salen del contenedor de packages/mock, cuyo escenario fija
- * MOCK_SCENARIO al arrancar. ?ui=<valor> solo cambia la interfaz (carga, error, etc.).
+ * Bandeja. Los datos salen del contenedor del modo activo (mock: packages/mock; live: Postgres real
+ * por DATABASE_URL, packages/db). En mock, MOCK_SCENARIO fija el escenario al arrancar.
+ * ?ui=<valor> solo cambia la interfaz (carga, error, etc.).
  *
  * Guarda (E12, hallazgo B): sin sesión de aplicación con `inbox:read` se redirige a /acceso. En mock
  * la sesión es el usuario fijo (solo DATA_MODE=mock y NODE_ENV!=production); en live, Better Auth.
- * La redirección ocurre antes de tocar el runtime, así que en live no se intenta cargar el contenedor.
+ * La redirección ocurre antes de tocar el runtime: sin sesión no se abre la base.
  */
 export default async function Page({ searchParams }: { searchParams: SearchParams }) {
   const session = await resolveSession(process.env, await headers());
-  if (!decideAccess(session, "inbox:read").allowed) redirect("/acceso?next=/inbox");
+  if (!session || !decideAccess(session, "inbox:read").allowed) redirect("/acceso?next=/inbox");
 
   const params = await searchParams;
   const ui = parseUiState(params.ui);
   const { container } = await getRuntime();
-  const view = applyUiState(await buildInboxView(container, null), ui);
+  // La organización es la de la sesión: en mock es la demo; en live, la de la membresía del usuario.
+  const view = applyUiState(await buildInboxView(container, null, session.organizationId), ui);
   return <InboxMockPage initial={view} ui={ui} />;
 }

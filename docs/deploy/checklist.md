@@ -20,7 +20,7 @@ Fuentes: `docs/06-instalacion-y-secretos.md`, `docs/07-plan-maestro.md` (E12, §
 | Realtime: Ably o SSE propio | Titular | **Pendiente.** `docs/decisions/e6-jobs-realtime.md` §9, punto c |
 | Jobs: Inngest o Trigger.dev (D1) | Titular | Recomendación: Inngest (`docs/05`, decisiones pendientes) |
 | Realtime (D2) | Titular | Ligado al punto de Ably |
-| Auth: Better Auth en E12 | Titular | **Parcial.** Cerrado: adaptador Drizzle de Better Auth, migración `0003_better_auth`, roles desde `memberships`, guardas de `/inbox`, `/api/inngest` y de las rutas de API (`docs/decisions/e12-seguridad.md`, E1 a E4). **Abierto: driver de base de Neon para live** (hoy live responde 401). Confirmar el mapa de roles (`inconsistencias.md`, I-04) |
+| Auth: Better Auth en E12 | Titular | **Parcial.** Cerrado: adaptador Drizzle de Better Auth, migración `0003_better_auth`, roles desde `memberships`, guardas de `/inbox`, `/api/inngest` y de las rutas de API (`docs/decisions/e12-seguridad.md`, E1 a E4). **Abierto: verificar el login live contra Neon** (en Postgres local con `DATABASE_URL` ya inicia sesión). Confirmar el mapa de roles (`inconsistencias.md`, I-04) |
 | Alta de usuarios y membresías | Titular | **Pendiente.** No hay pantalla ni comando de alta; el registro público está deshabilitado. Sin alta nadie puede entrar en live. Decidir invitación, alta manual o enlace mágico |
 | Límite diario de IA (`AI_BUDGET_USD_DAILY`) | Cliente | Por definir. **No validado por `env.ts`** |
 | Cuenta de Vercel (plan de pago para uso comercial) | Titular | Verificar términos vigentes |
@@ -71,7 +71,7 @@ Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no si
 7. **Asistente (parcial, `docs/decisions/e12-setup.md`).** En la terminal, `pnpm setup:instance` verifica node y pnpm, genera las claves que faltan, pide DATABASE_URL y APP_URL (se guardan en `.env.local`, fuera de Git) y lista lo que falta para live. Con `--check` solo valida. Después, en el navegador, `/setup` (en producción, `/setup?token=<SETUP_TOKEN>`) muestra la misma comprobación y los pasos del titular; es de solo lectura. **[X] Falta:** el estado de instalación (`installation`, sin driver de Neon), la creación del propietario y la pantalla de datos de la instancia (`docs/06`, sección 3.2, pasos 3 a 7).
 8. Retirar `SETUP_TOKEN` de Vercel cuando el asistente esté completo. [T]
 9. `/admin/health`: solo administradores (E12, hallazgo B); sin sesión de admin responde 404. Sigue sin funcionar en live hasta el driver de base de Neon [X].
-10. `/inbox`: sin sesión redirige a `/acceso` en live (cerrado, E12 E3). El formulario de `/acceso` responde 503 mientras no haya driver de base [X].
+10. `/inbox`: sin sesión redirige a `/acceso` en live (cerrado, E12 E3). El formulario de `/acceso` inicia sesión con `DATABASE_URL` (probado en Postgres local; Neon pendiente [X]).
 
 Rollback de la aplicación: volver a la versión anterior desde el panel de Vercel [V]. No revertir migraciones de base: son hacia adelante (`docs/06`, sección 7).
 
@@ -130,7 +130,7 @@ Lista completa en `.env.production.example`. Resumen:
 | `NODE_ENV=production`, `DATA_MODE=live`, `CHANNEL_MODE=real` | Fijas | Siempre |
 | `DATABASE_URL` | Neon | Nivel 0, validada |
 | `ENCRYPTION_MASTER_KEY` | `openssl rand -base64 32` | Nivel 0, validada |
-| `AUTH_SECRET` | `openssl rand -base64 32` | Nivel 0, validada. Better Auth la usa; el login live espera al driver de base |
+| `AUTH_SECRET` | `openssl rand -base64 32` | Nivel 0, validada. Better Auth la usa en el login live |
 | `APP_URL` | Dominio del cliente | Nivel 0, validada |
 | `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | Inngest | Nivel 0, validadas. La clave de firma es obligatoria para `/api/inngest` en live |
 | `ABLY_API_KEY`, `ABLY_PUBLIC_KEY`, `ABLY_SECRET` | Ably | Validadas en live; **sujetas a la decisión** |

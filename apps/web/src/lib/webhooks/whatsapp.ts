@@ -12,9 +12,9 @@ import {
   conversationKeyOf,
   processInboundJob,
   type ChannelFixture,
-  type MockContainer,
 } from "@agency/mock";
 import { ensureMockJobs } from "@/lib/inngest/mock-jobs";
+import type { AppContainer } from "@/lib/runtime";
 import { logger } from "@/lib/log/logger";
 
 /**
@@ -71,7 +71,7 @@ function webhookConfigOf(channel: ChannelFixture): CloudApiConfig {
  * busca el mensaje saliente por su id de proveedor y aplica la transición válida (docs/03, 7.2).
  * Si la persistencia lanza, el handler responde 503 y Meta reintenta.
  */
-function sinkFor(container: MockContainer): WebhookSink {
+function sinkFor(container: AppContainer): WebhookSink {
   // El pipeline de IA lo ejecuta el JobPort en proceso del contenedor mock (ver ensureMockJobs).
   ensureMockJobs(container);
   const channel = whatsappChannelOf();
@@ -89,12 +89,18 @@ function sinkFor(container: MockContainer): WebhookSink {
           occurredAt: new Date(update.occurredAt),
           errorCode: update.errorCode ?? null,
         },
-        { receipts: container.messages },
+        { uow: container.uow },
       );
       if (!result.ok) throw new Error(result.error.message);
       const out = result.value;
+      if (out.outcome === "pending") {
+        // Llegó antes de que el relay guardara el wamid: el recibo queda guardado y el relay lo aplica
+        // al guardar el id (drainPendingReceipts). No es un fallo del webhook: se responde 200.
+        logger.info("recibo pendiente del relay", { status: update.status });
+        return;
+      }
       if (out.outcome === "unknown_message") {
-        // Un estado de un mensaje que no está en nuestra base no es un fallo del webhook: se registra y se responde 200.
+        // Compatibilidad con la unión del puerto: el caso de uso actual no lo produce.
         logger.warn("estado de entrega sin mensaje local", { status: update.status });
         return;
       }
@@ -129,7 +135,7 @@ export function whatsappVerify(url: URL, secrets: CloudApiSecrets): Response {
  */
 export async function whatsappReceive(
   request: Request,
-  container: MockContainer,
+  container: AppContainer,
   secrets: CloudApiSecrets,
 ): Promise<Response> {
   const declared = Number(request.headers.get("content-length") ?? "0");

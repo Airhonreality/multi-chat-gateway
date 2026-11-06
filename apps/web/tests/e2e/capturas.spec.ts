@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
-import { conversationRowMatcher, E2E_SERVERS } from "./helpers";
+import { conversationRowMatcher, E2E_SERVERS, sendResponse } from "./helpers";
 
 /**
  * Genera las capturas de referencia de cada estado de E3 en docs/ux-review/capturas/.
@@ -87,7 +87,9 @@ test("captura 06 y 07: envío en curso y enviado", async ({ page }) => {
 test("captura 08: envío fallido con reintento", async ({ page }) => {
   await page.goto(`${E2E_SERVERS.capturaEnvioFallido}/inbox`);
   await composer(page).fill("Mensaje que fallará");
+  const posted = sendResponse(page);
   await sendButton(page).click();
+  await posted;
   const msg = messageWith(page, "Mensaje que fallará");
   await expect(msg).toHaveAttribute("data-status", "failed");
   await capture(page, "08-fallido.png");
@@ -96,7 +98,9 @@ test("captura 08: envío fallido con reintento", async ({ page }) => {
 test("captura 09: resultado desconocido", async ({ page }) => {
   await page.goto(`${E2E_SERVERS.capturaEnvioDesconocido}/inbox`);
   await composer(page).fill("Mensaje sin confirmar");
+  const posted = sendResponse(page);
   await sendButton(page).click();
+  await posted;
   const msg = messageWith(page, "Mensaje sin confirmar");
   await expect(msg).toHaveAttribute("data-status", "unknown");
   await capture(page, "09-desconocido.png");

@@ -16,7 +16,7 @@ interface SimulateResponse {
 async function inboxView(request: import("@playwright/test").APIRequestContext) {
   const res = await request.get(`${BASE}/api/inbox`);
   const json = (await res.json()) as {
-    view: { activeConversationId: string | null; conversations: Array<{ id: string }> };
+    view: { activeConversationId: string | null; conversations: Array<{ id: string; contactName: string }> };
   };
   return json.view;
 }
@@ -132,8 +132,12 @@ test.describe("E6 · realtime y jobs", () => {
   });
 
   test("un corte del stream se recupera por seq: sin huecos ni duplicados", async ({ request }) => {
+    // Carlos Ruiz está en modo humano y no lo usa ninguna otra prueba del servidor base. Así el stream
+    // solo trae los mensajes de esta prueba (sin respuestas de la IA). La lista se ordena por actividad,
+    // por eso no se elige por índice.
     const view = await inboxView(request);
-    const conversationId = view.conversations[1]?.id ?? view.activeConversationId!;
+    const conversationId = view.conversations.find((c) => c.contactName === "Carlos Ruiz")?.id;
+    if (!conversationId) throw new Error("no hay conversación de Carlos Ruiz en la bandeja de prueba");
     const channel = `conv:${conversationId}`;
 
     // A se publica antes de conectar: la primera conexión lo recibe por replay (since = seq - 1).

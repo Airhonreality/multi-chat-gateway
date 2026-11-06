@@ -1,3 +1,5 @@
+import type { Page } from "@playwright/test";
+
 /**
  * Fila de conversación: su nombre accesible empieza por el nombre del contacto y sigue la hora.
  * Así "Ana García 1" no coincide con "Ana García 17".
@@ -5,6 +7,20 @@
 export function conversationRowMatcher(name: string): RegExp {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`^${escaped}\\s\\d{2}:\\d{2}`);
+}
+
+/**
+ * Respuesta del envío de un mensaje del operador (POST de mensajes). El estado final del mensaje
+ * depende de ella: la prueba espera la respuesta y después el estado, en lugar de confiar en el
+ * plazo de `expect` (la primera petición a una ruta de `next dev` la compila, y bajo carga eso
+ * puede tardar más que el plazo por defecto).
+ */
+export function sendResponse(page: Page) {
+  return page.waitForResponse(
+    (res) =>
+      res.request().method() === "POST" && /\/api\/inbox\/conversations\/[^/]+\/messages$/.test(new URL(res.url()).pathname),
+    { timeout: 60_000 },
+  );
 }
 
 /**
@@ -26,4 +42,6 @@ export const E2E_SERVERS = {
   operador: "http://localhost:3008",
   // DATA_MODE=live con variables ficticias: sin adaptador de sesion, toda ruta protegida responde 401.
   live: "http://localhost:3009",
+  // DATA_MODE=live sobre Postgres real (DATABASE_URL). Solo existe si DATABASE_URL está definida.
+  livePg: "http://localhost:3010",
 } as const;

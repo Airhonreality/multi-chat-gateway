@@ -30,7 +30,8 @@ async function currentReport(): Promise<HealthReport> {
   try {
     const env = loadEnv(process.env);
     if (env.mode === "mock") {
-      const { container } = await getRuntime();
+      const runtime = await getRuntime();
+      const container = runtime.mode === "mock" ? runtime.container : null;
       return buildHealthReport({ dataMode: "mock", configError: null, container, now, dailyLimitMicroUsd: limitMicro });
     }
     return buildHealthReport({ dataMode: "live", configError: null, container: null, now, dailyLimitMicroUsd: limitMicro });

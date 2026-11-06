@@ -97,7 +97,25 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
     };
     setView((prev) => ({ ...prev, messages: [...prev.messages, pending] }));
     // El envío del operador no exige versión: un inbound ajeno no debe hacer perder el texto.
-    void mutate(`/api/inbox/conversations/${convId}/messages`, { text });
+    void sendAndSync(`/api/inbox/conversations/${convId}/messages`, { text }, pending.id);
+  };
+
+  /**
+   * Envía y sincroniza. Si la petición no obtiene respuesta válida, el servidor pudo o no registrar
+   * el envío: el mensaje pasa a "Desconocido" en vez de quedarse en "Enviando" sin salida. Después se
+   * recarga la bandeja, que trae el estado real del servidor.
+   */
+  const sendAndSync = async (path: string, body: unknown, pendingId: string) => {
+    const next = await fetchView(path, { method: "POST", body: JSON.stringify(body) }).catch(() => null);
+    if (next) {
+      setView(next);
+      return;
+    }
+    setView((prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) => (m.id === pendingId ? { ...m, status: "unknown" } : m)),
+    }));
+    await reload(view.activeConversationId);
   };
 
   const handleRetryMessage = (messageId: string) => {

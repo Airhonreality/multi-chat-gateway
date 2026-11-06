@@ -1,12 +1,13 @@
-import { attachAiRunHandler, attachMockJobHandlers, type InProcessJobPort, type MockContainer } from "@agency/mock";
+import { attachAiRunHandler, attachMockJobHandlers, type InProcessJobPort } from "@agency/mock";
+import type { AppContainer } from "@/lib/runtime";
 
-const attached = new WeakSet<MockContainer>();
+const attached = new WeakSet<AppContainer>();
 
 /**
  * Conecta los manejadores de trabajos al JobPort en proceso del contenedor mock, una sola vez.
  * En modo mock no hay servidor de Inngest: el mismo trabajo se ejecuta de forma síncrona.
  */
-export function ensureMockJobs(container: MockContainer): void {
+export function ensureMockJobs(container: AppContainer): void {
   if (attached.has(container)) return;
   // Comprobación por forma: ver realtimeBusOf sobre las copias del módulo por bundle.
   const jobs = container.jobs as Partial<InProcessJobPort>;

@@ -16,10 +16,14 @@ const LEAD_STAGE_ID = "50000000-0001-4000-8000-000000000001";
 const palette = (page: import("@playwright/test").Page) => page.getByRole("dialog");
 const panel = (page: import("@playwright/test").Page) => page.getByRole("complementary", { name: "Ficha del contacto" });
 
-/** Espera a que la bandeja esté hidratada antes de pulsar atajos (evita la carrera de la primera carga). */
+/**
+ * Espera a que la bandeja esté hidratada antes de pulsar atajos (evita la carrera de la primera carga).
+ * La señal es la fila de una conversación de la lista, no el encabezado: la conversación activa al
+ * cargar depende del orden por última actividad y no se fija aquí.
+ */
 async function openPalette(page: import("@playwright/test").Page) {
   await page.goto("/inbox");
-  await expect(page.getByRole("heading", { level: 2, name: "Lucía Martínez", exact: true })).toBeVisible();
+  await expect(page.getByTestId("conversation-list").getByRole("button", { name: conversationRowMatcher("Lucía Martínez") })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
   await expect(palette(page)).toBeVisible();
 }

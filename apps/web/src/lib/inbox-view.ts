@@ -1,4 +1,5 @@
-import { ORG_CARPINTERIA, type MockContainer } from "@agency/mock";
+import { ORG_CARPINTERIA } from "@agency/mock";
+import type { AppContainer } from "@/lib/runtime";
 import { isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
 import type {
   Automode,
@@ -65,7 +66,7 @@ function previewOf(messages: Message[]): string {
  * Los borradores pendientes de la IA se muestran como mensajes con `draftStatus`.
  */
 export async function buildInboxView(
-  container: MockContainer,
+  container: AppContainer,
   conversationId: string | null,
   organizationId: string = DEMO_ORG_ID,
 ): Promise<InboxView> {
@@ -124,7 +125,7 @@ export async function buildInboxView(
 }
 
 async function contactContext(
-  container: MockContainer,
+  container: AppContainer,
   conv: Conversation,
   organizationId: string,
 ): Promise<ContactContext | null> {

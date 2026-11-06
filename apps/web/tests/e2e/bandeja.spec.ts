@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { conversationRowMatcher, E2E_SERVERS } from "./helpers";
+import { conversationRowMatcher, E2E_SERVERS, sendResponse } from "./helpers";
 
 /**
  * Pruebas de la bandeja en DATA_MODE=mock. Los escenarios de datos llegan con su propio
@@ -37,7 +37,9 @@ test.describe("Envío y estados de entrega", () => {
   test("enviar un mensaje lo deja en Enviado tras el relay del outbox", async ({ page }) => {
     await page.goto("/inbox");
     await composer(page).fill("Gracias por su consulta");
+    const posted = sendResponse(page);
     await sendButton(page).click();
+    await posted;
 
     const sent = messageWith(page, "Gracias por su consulta");
     await expect(sent).toHaveAttribute("data-status", "sent");
@@ -49,7 +51,9 @@ test.describe("Envío y estados de entrega", () => {
     // envio-fallido: 1.er y 2.º envío permanentes, 3.º correcto (los transitorios se prueban en packages/mock).
     await page.goto(`${E2E_SERVERS.envioFallido}/inbox`);
     await composer(page).fill("Mensaje que fallará");
+    const posted = sendResponse(page);
     await sendButton(page).click();
+    await posted;
 
     const attempts = messageWith(page, "Mensaje que fallará");
     await expect(attempts).toHaveCount(1);
@@ -68,7 +72,9 @@ test.describe("Envío y estados de entrega", () => {
   test("resultado desconocido no se reenvía: Comprobar estado deja el mensaje en Desconocido", async ({ page }) => {
     await page.goto(`${E2E_SERVERS.envioDesconocido}/inbox`);
     await composer(page).fill("Mensaje sin confirmar");
+    const posted = sendResponse(page);
     await sendButton(page).click();
+    await posted;
 
     const msg = messageWith(page, "Mensaje sin confirmar");
     await expect(msg).toHaveAttribute("data-status", "unknown");
@@ -162,6 +168,8 @@ test.describe("Estados de la bandeja", () => {
 test.describe("Cmd+K", () => {
   test("Ctrl/Cmd+K abre la paleta y navega a una conversación", async ({ page }) => {
     await page.goto("/inbox");
+    // Precondición explícita: la conversación activa al cargar depende del orden, así que se elige Lucía.
+    await conversationRow(page, "Lucía Martínez").click();
     await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
     await page.keyboard.press("ControlOrMeta+k");
 
@@ -177,6 +185,8 @@ test.describe("Cmd+K", () => {
 
   test("Escape cierra la paleta sin cambiar de conversación", async ({ page }) => {
     await page.goto("/inbox");
+    // Precondición explícita: la conversación activa al cargar depende del orden, así que se elige Lucía.
+    await conversationRow(page, "Lucía Martínez").click();
     await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
     await page.keyboard.press("ControlOrMeta+k");
     await expect(page.getByRole("dialog")).toBeVisible();
@@ -192,6 +202,7 @@ test.describe("Responsive tableta", () => {
   test("en tableta se ven la lista y la conversación, sin panel de contexto", async ({ page }) => {
     await page.goto("/inbox");
     await expect(page.getByRole("complementary", { name: "Lista de conversaciones" })).toBeVisible();
+    await conversationRow(page, "Lucía Martínez").click();
     await expect(conversationHeading(page, "Lucía Martínez")).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Ficha del contacto" })).toBeHidden();
   });

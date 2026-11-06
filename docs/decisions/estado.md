@@ -1,6 +1,6 @@
 # Estado del proyecto — Agency Core (modo local)
 
-Última actualización: 2026-11-06, HEAD `fe9660d`. Verificado: typecheck, test, lint y depcruise en verde.
+Última actualización: 2026-11-06 (tras la entrega E5/E7/E12 de web en live). Verificado: typecheck, test, lint y depcruise en verde; pruebas Postgres con `DATABASE_URL` (ver e6 §12).
 
 ## Estado real por etapa (corregido el 2026-11-06)
 
@@ -12,18 +12,18 @@ Las etapas E1 a E12 tienen código y pruebas, pero **no todas las puertas se cum
 | E2 | Arranque mock, casos de uso, contrato | **Cumplida.** |
 | E3 | E2E y Storybook en mock | **Cumplida** en mock. UI sin aprobación de E4. |
 | E4 | Firma del equipo de usabilidad | **Pendiente humano.** Ningún agente puede firmarla. |
-| E5 | UI funciona con `DATA_MODE=live` sin cambios | **Parcial.** Postgres real validado por `DATABASE_URL` (docker-compose, Postgres 17): RLS, CAS de despacho y automode, idempotencia de ingesta, atomicidad de casos de uso multi-paso y flujo live completo (`*.pg.test.ts`, 19 pruebas). Neon real no verificado. **Pendiente:** `apps/web` aún no usa el contenedor live (`runtime.ts`), y `pnpm typecheck` falla en 2 líneas de web que dependen de la nueva firma (ver `docs/decisions/e5-base-de-datos.md`, §12). |
+| E5 | UI funciona con `DATA_MODE=live` sin cambios | **Parcial, avanzada.** Postgres real por `DATABASE_URL` (docker-compose, Postgres 17): RLS, CAS de despacho, idempotencia, atomicidad, contratos de repositorio y carrera de recibos (`*.pg.test.ts`). Listados de bandeja (`listByOrganization`, `listByConversation`), recibos pendientes y migraciones bundle-safe resueltos (`docs/decisions/e5-base-de-datos.md`, §13). `apps/web` en live usa `createLiveContainer`; probados en Postgres local el sign-in, la lectura de sesión, la guarda de `/inbox` y la carga de la bandeja. **No probado en live:** envío desde la UI, aprobación de borradores y CRM. Neon real no verificado. |
 | E6 | Jobs y realtime | Cumplida en dev con SSE local. **Ably diferido a E12** (decisión del titular). Inngest CLI real no ejecutado. |
-| E7 | Canal cloud-api | Adaptador y webhook con fixtures. **Sin Meta real.** Estados de entrega aplicados por `providerMessageId`, pero sin persistencia real. Un recibo que llega antes de guardar el wamid se pierde. |
+| E7 | Canal cloud-api | Adaptador y webhook con fixtures. **Sin Meta real.** Estados de entrega aplicados por `providerMessageId` con persistencia Postgres real. Un recibo que llega antes de guardar el wamid queda en `pending_receipts` y el relay lo aplica al guardar el id (`docs/decisions/e5-base-de-datos.md`, §13; prueba en `apps/web/tests/e2e/webhook-live-pg.spec.ts`). Pendiente: limpieza de recibos de wamids que nunca se guardan. |
 | E8 | Baileys (opcional) | **No iniciado.** Requiere número desechable y aceptación de riesgo del titular. |
 | E9 | Motor de IA | Pipeline y `ai-pipeline` conectados con LLM simulado. Proveedor real sin ejecutar. Evals con modelo real y Langfuse pendientes. |
 | E10 | Fuentes y precios | Conectores de fixture, `source-sync` real y cotizaciones congeladas. Fuentes reales pendientes. |
 | E11 | CRM | Dominio, migración y búsqueda probados en mock y db. **Modo live no conectado.** UI de notas, etiquetas y operador pendiente. |
-| E12 | Despliegue y endurecimiento | Checklist, `/admin/health`, runbooks, seguridad (setup-keys, guardas, aislamiento). **Better Auth sin driver de Neon: live responde 401.** Asistente `/setup` pendiente. Instalación real no ejecutada. |
+| E12 | Despliegue y endurecimiento | Checklist, `/admin/health`, runbooks, seguridad (setup-keys, guardas, aislamiento). **Better Auth en live funciona sobre Postgres local** (`DATABASE_URL`): sign-in, sesión y guarda de `/inbox` probados (`auth-live-session.spec.ts`). **Neon sin verificar.** Asistente `/setup` parcial. Instalación real no ejecutada. |
 
-**Lo que el titular debe hacer:** cuentas (Vercel, Neon, Inngest, Meta, LLM), `DATABASE_URL` y driver de Neon, alta de usuarios, confirmar mapa de roles, claves reales (`INNGEST_SIGNING_KEY`, `WHATSAPP_APP_SECRET`), firma de E4, decidir E8 y Ably.
+**Lo que el titular debe hacer:** cuentas (Vercel, Neon, Inngest, Meta, LLM), `DATABASE_URL` de Neon, alta de usuarios, confirmar mapa de roles, claves reales (`INNGEST_SIGNING_KEY`, `WHATSAPP_APP_SECRET`), firma de E4, decidir E8 y Ably.
 
-**Para tener un producto usable con datos reales falta:** cablear el contenedor `live` a las repos de `packages/db`, implementar `MessageReceiptRepository`, y el driver de Neon. Esto es el siguiente bloque de trabajo.
+**Para live con datos reales falta:** verificar contra Neon, probar en live el envío desde la UI, la aprobación de borradores y el CRM, y limpiar `pending_receipts` de wamids huérfanos.
 
 ## Capas completadas (en verde)
 

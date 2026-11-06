@@ -143,3 +143,34 @@ Opciones para el titular: (1) adoptar Ably según doc 03 y implementar el endpoi
 - Los adaptadores reales (`packages/db`) deben implementar `MessageReceiptRepository` con CAS sobre el estado leído.
 
 **Verificación (mock).** Pruebas de core en `packages/core/test/ai-trigger.test.ts` y `packages/core/test/receipts.test.ts`. Pruebas de webhook en `apps/web/tests/e2e/webhook-whatsapp.spec.ts` (en proceso, sin servidor de Meta).
+
+## 12. Cableado live en apps/web, estabilidad de E2E y bloqueos (2026-11-06)
+
+**Qué se cableó en apps/web.**
+
+- `lib/runtime.ts`: en `DATA_MODE=live` el contenedor es `createLiveContainer` (Postgres por `DATABASE_URL`). `loadEnv` exige las variables de nivel 0 de live y falla con la lista de nombres que faltan. Un arranque fallido no queda cacheado. Mock sin cambios.
+- `instrumentation.ts`: al arrancar, comprueba el entorno y registra `runtime.config_invalid` con los nombres de variables (sin valores). No aborta el arranque, para que `/setup` siga disponible.
+- Better Auth en live (`lib/auth/better-auth.ts`): adaptador Drizzle sobre la conexión del contenedor (tablas `user`, `session`, `account`, `verification` de la migración 0003). Sin cookie de sesión no se abre la base.
+- Fallo cerrado: una lectura de sesión que falla (configuración incompleta o base no disponible) responde sin sesión (401 o redirección a `/acceso`) y registra `auth.live_session_failed` a nivel error, con el motivo. Sign-in responde 503 con `auth.route_unavailable` en el registro. No hay 401 silencioso: el motivo siempre queda en el registro.
+- `inbox/page.tsx`: la bandeja usa la organización de la sesión (en mock sigue siendo la demo).
+- `webhooks/whatsapp.ts`: `applyDeliveryStatus` recibe `{ uow: container.uow }` (corrige el typecheck de E5).
+- Tipos: `AppContainer = MockContainer | LiveContainer` en `lib/runtime.ts`.
+
+**Estabilidad de las capturas 08/09 y de bandeja.spec (causa y corrección).**
+
+- Síntoma: el mensaje del operador queda en `data-status="sending"` con `data-message-id="pending-…"` y `expect` agota su plazo de 5 s. El POST de envío no había terminado (o había fallado sin respuesta).
+- Causa de la espera: la primera petición a una ruta de `next dev` la compila. Con 11 servidores de desarrollo y 8 workers en paralelo, la compilación de la ruta de envío supera el plazo de `expect`. Las pruebas esperaban el estado final con un plazo fijo, no con la respuesta del envío.
+- Causa de la falta de salida: si el `fetch` del envío lanzaba excepción, `handleSendMessage` dejaba el mensaje `pending-*` en `sending` para siempre. Eso sí es defecto de la aplicación.
+- Corrección en la aplicación: `sendAndSync` (`app/inbox/inbox-mock-page.tsx`) marca el mensaje como `unknown` si no hay respuesta válida y después recarga la bandeja.
+- Corrección en las pruebas: `sendResponse(page)` (`tests/e2e/helpers.ts`) espera la respuesta del POST antes de comprobar el estado final. Se usa en capturas 08/09 y en bandeja (envío, fallo, desconocido).
+- Verificación: dos ejecuciones seguidas de `pnpm test` del monorepo en verde sin `DATABASE_URL` (web: 172 pasan, 10 se saltan por requerir Postgres). Con `DATABASE_URL` y el contenedor local, `test:pg` de db pasa 19 de 19 y las pruebas Postgres de web pasan salvo las marcadas `fixme`.
+
+**Bloqueos (resueltos el mismo día, ver `docs/decisions/e5-base-de-datos.md`, §13).**
+
+1. **Bandeja live.** `conversations.listByOrganization` y `aiDrafts.listByConversation` están en los puertos de core y en los repositorios de db con paginación keyset. `inbox-view.ts` compila y `pnpm typecheck` de web pasa.
+2. **Migraciones en el bundle de Next.** `packages/db/src/migrate.ts` ya no usa `__dirname`. `resolveMigrationsFolder()` resuelve la carpeta (`MIGRATIONS_DIR`, `require.resolve` del paquete o búsqueda hacia arriba). El sign-in live funciona contra Postgres local.
+3. **Carrera de recibos.** Tabla `pending_receipts` (migración 0005) y `drainPendingReceipts` en el relay. `webhook-live-pg.spec.ts` prueba la carrera a través de `relayOutbox`: el canal entrega `delivered` durante `send`, antes de que el relay guarde el wamid.
+
+**Pruebas live de web (Postgres 17 local, `DATABASE_URL`).** `auth-live-session.spec.ts` (4) y `webhook-live-pg.spec.ts` (6). Sin `DATABASE_URL` se saltan. Las pruebas de sesión no migran la base: la migra el servidor livePg al arrancar, porque migrar desde cada worker a la vez choca (`pg_type` duplicado). La prueba de bandeja usa una organización nueva y vacía: comprueba la carga desde Postgres y el estado vacío, no filas renderizadas.
+
+**Límites que quedan.** Neon no está verificado. `pending_receipts` no caduca. En live no se han probado en E2E el envío desde la UI, la aprobación de borradores ni el CRM.

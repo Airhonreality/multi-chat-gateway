@@ -14,6 +14,26 @@ const DATA_MODE_ENV = {
   WHATSAPP_VERIFY_TOKEN: "e2e-verify-token",
 };
 
+/**
+ * Postgres real para las pruebas live con sesión (auth-live-session.spec.ts). Solo si DATABASE_URL
+ * está definida (p. ej. `docker compose up -d postgres`). El servidor usa la misma base; cada prueba
+ * crea sus propios usuarios y organizaciones.
+ */
+const PG_URL = process.env.DATABASE_URL?.trim() || undefined;
+
+const LIVE_PG_ENV = {
+  DATA_MODE: "live",
+  APP_URL: E2E_SERVERS.livePg,
+  DATABASE_URL: PG_URL ?? "",
+  ENCRYPTION_MASTER_KEY: "prueba-no-real-prueba-no-real-prueba=",
+  AUTH_SECRET: "prueba-no-real-prueba-no-real-prueba",
+  INNGEST_SIGNING_KEY: "prueba-no-real",
+  INNGEST_EVENT_KEY: "prueba-no-real",
+  ABLY_API_KEY: "prueba-no-real",
+  ABLY_PUBLIC_KEY: "prueba-no-real",
+  ABLY_SECRET: "prueba-no-real",
+};
+
 const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | null; env?: Record<string, string> }> = [
   { key: "base", scenario: null },
   { key: "inboxVacia", scenario: "inbox-vacia" },
@@ -24,6 +44,7 @@ const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | nul
   { key: "capturaEnvioFallido", scenario: "envio-fallido" },
   { key: "capturaEnvioDesconocido", scenario: "envio-desconocido" },
   { key: "operador", scenario: null, env: { MOCK_SESSION_ROLE: "operador" } },
+  { key: "livePg", scenario: null, env: LIVE_PG_ENV },
   {
     key: "live",
     scenario: null,
@@ -58,7 +79,7 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
   ],
-  webServer: SERVER_ENVS.map(({ key, scenario, env }) => {
+  webServer: SERVER_ENVS.filter(({ key }) => key !== "livePg" || PG_URL !== undefined).map(({ key, scenario, env }) => {
     const port = new URL(E2E_SERVERS[key]).port;
     return {
       command: `pnpm exec next dev --port ${port}`,

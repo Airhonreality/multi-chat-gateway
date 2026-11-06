@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { UseCaseError, UseCaseErrorCode } from "@agency/core";
-import type { MockContainer } from "@agency/mock";
+import type { AppContainer } from "@/lib/runtime";
 import { buildInboxView } from "@/lib/inbox-view";
 
 const STATUS_BY_CODE: Record<UseCaseErrorCode, number> = {
@@ -54,7 +54,7 @@ export async function readBody<T extends z.ZodType>(
 
 /** Vista de la bandeja tras una mutación; el cliente la usa para repintar. */
 export async function viewAfter(
-  container: MockContainer,
+  container: AppContainer,
   conversationId: string | null,
   organizationId: string,
 ): Promise<NextResponse> {

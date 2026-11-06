@@ -1,4 +1,5 @@
-import type { InProcessRealtime, MockContainer } from "@agency/mock";
+import type { InProcessRealtime } from "@agency/mock";
+import type { AppContainer } from "@/lib/runtime";
 import type { RealtimeEventV1 } from "@agency/contracts";
 
 /** Intervalo de los comentarios de keep-alive; evita que los proxies cierren la conexión. */
@@ -25,7 +26,7 @@ export function parseSince(sinceParam: string | null, lastEventId: string | null
  * Bus de realtime del contenedor mock. Se comprueba por forma y no con `instanceof`: Next crea
  * una copia del módulo @agency/mock por bundle de ruta, y la clase no coincide entre ellas.
  */
-export function realtimeBusOf(container: MockContainer): InProcessRealtime {
+export function realtimeBusOf(container: AppContainer): InProcessRealtime {
   const bus = container.realtime as Partial<InProcessRealtime>;
   if (typeof bus.replaySince !== "function" || typeof bus.subscribe !== "function") {
     throw new Error("[realtime] el contenedor no expone el bus en proceso");

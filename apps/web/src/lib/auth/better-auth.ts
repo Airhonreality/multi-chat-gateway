@@ -3,6 +3,8 @@ import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { authSchema } from "@agency/db/auth-schema";
 import { findActiveMembershipsForUser } from "@agency/db/auth-membership";
+import type { LiveContainer } from "@agency/db";
+import { getRuntime } from "@/lib/runtime";
 import { logger } from "@/lib/log/logger";
 import { MEMBERSHIP_ROLE_MAP } from "./policy";
 import type { Session } from "./types";
@@ -17,9 +19,8 @@ import type { Session } from "./types";
  * `memberships` (`app_membership_for_user`): una sola membresía activa con rol mapeado
  * (`MEMBERSHIP_ROLE_MAP`). Sin membresía, con varias, o con `viewer`, no hay sesión de aplicación.
  *
- * Live: el adaptador necesita una conexión de base. Hasta que la instancia live tenga driver de
- * base (Neon, pendiente: requiere la dependencia y `DATABASE_URL` del titular), `LIVE_STORE` es
- * `undefined` y la lectura de sesión falla cerrada (401). Ver docs/decisions/e12-seguridad.md.
+ * Live: el adaptador usa la conexión Postgres del contenedor live (`DATABASE_URL`). Sin cookie de
+ * sesión la lectura responde sin sesión; con cookie y sin configuración, falla con error.
  */
 
 export class AuthNotConfiguredError extends Error {
@@ -83,33 +84,6 @@ export function authStoreFor(db: AuthDb): AuthStore {
   };
 }
 
-/** Almacén de la instancia live. `undefined` mientras no haya driver de base configurado. */
-let LIVE_STORE: AuthStore | undefined;
-
-/** Solo para el arranque live cuando exista driver de base. Las pruebas no lo usan. */
-export function setLiveAuthStore(store: AuthStore | undefined): void {
-  LIVE_STORE = store;
-  liveAuth = null;
-}
-
-let liveAuth: AppAuth | null = null;
-
-export function getLiveAuth(env: { AUTH_SECRET?: string | undefined; APP_URL?: string | undefined }): AppAuth {
-  if (!LIVE_STORE) {
-    throw new AuthNotConfiguredError("Better Auth sin adaptador de base de datos (pendiente en live)");
-  }
-  if (!env.AUTH_SECRET || !env.APP_URL) {
-    throw new AuthNotConfiguredError("Better Auth requiere AUTH_SECRET y APP_URL");
-  }
-  liveAuth ??= createAuth({ secret: env.AUTH_SECRET, baseURL: env.APP_URL, database: LIVE_STORE.database });
-  return liveAuth;
-}
-
-export function getLiveLookup(): MembershipLookup {
-  if (!LIVE_STORE) throw new AuthNotConfiguredError("Better Auth sin adaptador de base de datos (pendiente en live)");
-  return LIVE_STORE.lookupMemberships;
-}
-
 /**
  * Sesión de aplicación para un usuario autenticado. Devuelve null si el usuario no tiene exactamente
  * una membresía activa con un rol de aplicación. Varias membresías se rechazan hasta que exista un
@@ -137,14 +111,67 @@ export async function readSession(auth: AppAuth, headers: Headers, lookup: Membe
   return result ? toAppSession(result.user.id, lookup) : null;
 }
 
-/** Lectura de la sesión live desde las cabeceras. Cualquier error equivale a "sin sesión". */
+/** Better Auth y búsqueda de membresías de una instancia live, ligados a su contenedor (una vez). */
+interface LiveAuthentication {
+  auth: AppAuth;
+  lookup: MembershipLookup;
+}
+
+const LIVE_AUTH = new WeakMap<LiveContainer, LiveAuthentication>();
+
+/**
+ * Better Auth sobre la conexión Postgres del contenedor live (tablas user, session, account y
+ * verification de la migración 0003). Sin AUTH_SECRET o APP_URL no hay autenticación: lanza.
+ */
+export function liveAuthFor(
+  container: LiveContainer,
+  env: { AUTH_SECRET?: string | undefined; APP_URL?: string | undefined },
+): LiveAuthentication {
+  if (!env.AUTH_SECRET || !env.APP_URL) {
+    throw new AuthNotConfiguredError("Better Auth requiere AUTH_SECRET y APP_URL");
+  }
+  let entry = LIVE_AUTH.get(container);
+  if (!entry) {
+    const store = authStoreFor(container.client.db);
+    entry = {
+      auth: createAuth({ secret: env.AUTH_SECRET, baseURL: env.APP_URL, database: store.database }),
+      lookup: store.lookupMemberships,
+    };
+    LIVE_AUTH.set(container, entry);
+  }
+  return entry;
+}
+
+/** Autenticación de la instancia live. En mock no existe: lanza AuthNotConfiguredError. */
+export async function liveAuthentication(): Promise<LiveAuthentication> {
+  const runtime = await getRuntime();
+  if (runtime.mode !== "live") throw new AuthNotConfiguredError("Better Auth solo existe con DATA_MODE=live");
+  return liveAuthFor(runtime.container, { AUTH_SECRET: process.env.AUTH_SECRET, APP_URL: process.env.APP_URL });
+}
+
+/** Cookie de sesión de Better Auth presente en la petición. Sin ella no hay nada que leer. */
+function hasSessionCookie(headers: Headers): boolean {
+  return (headers.get("cookie") ?? "").includes("session_token=");
+}
+
+/**
+ * Lectura de la sesión live desde las cabeceras. Sin cookie de sesión responde null sin tocar la
+ * base. Cualquier fallo (configuración incompleta, base no disponible) responde null, es decir, sin
+ * acceso (fail-closed), y el motivo queda en el registro de error con los nombres de variables, sin
+ * valores. Las rutas de la guarda responden 401 o redirigen a /acceso.
+ */
 export async function betterAuthSession(headers: Headers): Promise<Session | null> {
+  if (!hasSessionCookie(headers)) return null;
   try {
-    const auth = getLiveAuth({ AUTH_SECRET: process.env.AUTH_SECRET, APP_URL: process.env.APP_URL });
-    return await readSession(auth, headers, getLiveLookup());
+    const runtime = await getRuntime();
+    if (runtime.mode !== "live") return null;
+    const { auth, lookup } = liveAuthFor(runtime.container, {
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      APP_URL: process.env.APP_URL,
+    });
+    return await readSession(auth, headers, lookup);
   } catch (error) {
-    const logLevel = error instanceof AuthNotConfiguredError ? "warn" : "error";
-    logger[logLevel]("auth.live_session_failed", {
+    logger.error("auth.live_session_failed", {
       reason: error instanceof AuthNotConfiguredError ? "not_configured" : "error",
       message: error instanceof Error ? error.message : String(error),
     });

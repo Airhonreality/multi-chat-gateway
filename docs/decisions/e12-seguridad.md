@@ -1,6 +1,6 @@
 # E12: cierre de hallazgos de seguridad (A a D y autenticación)
 
-Estado: **cerrados los hallazgos A a D y los huecos de autenticación 1 a 4 (adaptador de Better Auth, roles desde membresías, guarda de `/inbox` y guarda de `/api/inngest`) en código y pruebas. E12 sigue abierto**: su puerta exige una instalación real por una persona ajena al desarrollo (`docs/07-plan-maestro.md`, E12), y eso requiere cuentas, valores del titular y un driver de base para live que no se ha podido instalar sin red.
+Estado: **cerrados los hallazgos A a D y los huecos de autenticación 1 a 4 (adaptador de Better Auth, roles desde membresías, guarda de `/inbox` y guarda de `/api/inngest`) en código y pruebas. Live sobre Postgres local (`DATABASE_URL`) probado de punta a punta para sign-in, sesión y bandeja. E12 sigue abierto**: su puerta exige una instalación real por una persona ajena al desarrollo (`docs/07-plan-maestro.md`, E12), y eso requiere cuentas y valores del titular. Neon no está verificado.
 
 Complementa a `docs/decisions/e12-endurecimiento.md` (hallazgos S-1 a S-8). Este documento registra qué se cerró de los hallazgos que el paso E12 dejó abiertos, con su prueba, y qué sigue abierto.
 
@@ -21,7 +21,7 @@ Complementa a `docs/decisions/e12-endurecimiento.md` (hallazgos S-1 a S-8). Este
 
 | Elemento | Estado | Motivo |
 |---|---|---|
-| Driver de base para live (Neon) | **Abierto.** Hoy live responde 401 a todo (fallo cerrado). | El adaptador existe y se prueba sobre PGlite. Falta conectarlo a `DATABASE_URL` con el driver de Postgres de Neon, que es una dependencia nueva que no se puede instalar sin red. El punto de conexión es `setLiveAuthStore` (`lib/auth/better-auth.ts`). |
+| Driver de base para live | **Parcial.** Live usa `DATABASE_URL` con el driver postgres.js del contenedor live. Probado contra Postgres 17 local; Neon sin verificar. | `auth-live-session.spec.ts`: sin sesión, `/inbox` redirige a `/acceso`; contraseña incorrecta sin cookie; alta, sign-in por formulario y lectura de sesión; `/inbox` carga desde Postgres. Requiere `DATABASE_URL` y se salta sin ella. |
 | Función `app_membership_for_user` en Neon | **Abierto, no verificado.** | Es `SECURITY DEFINER` y lee `memberships`, que tiene RLS. En PGlite (superusuario) funciona. En Neon, si el propietario de la función no puede saltarse RLS, devuelve cero filas y la sesión falla cerrada (401): no abre acceso, pero bloquea el login. Comprobar antes de activar live. |
 | Alta de usuarios y membresías | Abierto (titular) | No hay pantalla ni comando de alta. El registro público está deshabilitado. |
 | Confirmación del mapa de roles | Abierto (titular) | `owner` -> admin, `agent` -> operador, `viewer` sin acceso (`lib/auth/policy.ts`, `inconsistencias.md` I-04). |
@@ -39,7 +39,7 @@ Complementa a `docs/decisions/e12-endurecimiento.md` (hallazgos S-1 a S-8). Este
 ## 3. Lo que requiere al titular
 
 1. Confirmar el mapa de roles desde `memberships` (`owner` -> admin, `agent` -> operador, `viewer` sin acceso).
-2. Elegir el driver de base de Better Auth para live (Neon), autorizar la dependencia y cargar `DATABASE_URL`. Aprobar la migración `0003_better_auth` en la base de la instancia. Sin esto, live no tiene login.
+2. Verificar el login live contra Neon con `DATABASE_URL` de la instancia. Aprobar la migración `0003_better_auth` en la base de la instancia. Sin esto, live no tiene login en producción.
 3. Decidir cómo se dan de alta las personas: invitación, alta manual o enlace mágico. Hasta entonces, nadie puede entrar en live.
 4. Cargar `INNGEST_SIGNING_KEY` real (la de Inngest, no un valor de ejemplo). Sin ella, `/api/inngest` responde 401 en live.
 5. Generar las claves de la instancia real con `openssl` o `pnpm setup:keys`, y guardar `ENCRYPTION_MASTER_KEY` en un gestor de contraseñas (`docs/deploy/checklist.md`, sección 1).

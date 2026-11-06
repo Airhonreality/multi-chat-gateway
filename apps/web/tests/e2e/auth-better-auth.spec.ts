@@ -9,7 +9,7 @@ import {
   authStoreFor,
   betterAuthSession,
   createAuth,
-  getLiveAuth,
+  liveAuthFor,
   readSession,
   toAppSession,
   type AppAuth,
@@ -126,7 +126,9 @@ test.describe("E12 · Better Auth: esquema, alta y sesión", () => {
     const f = await getFixture();
     const acc = await createAccount(f, { membership: [{ role: "agent" }] });
     await signIn(f.auth, acc.email, PASSWORD);
-    const res = await f.db.pg.query<{ password: string }>("select password from account where user_id = $1", [acc.userId]);
+    const pg = f.db.pg;
+    if (!pg) throw new Error("la prueba de sesiones necesita la base PGlite");
+    const res = await pg.query<{ password: string }>("select password from account where user_id = $1", [acc.userId]);
     expect(res.rows[0]?.password).not.toBe(PASSWORD);
     expect(res.rows[0]?.password?.length ?? 0).toBeGreaterThan(40);
   });
@@ -225,12 +227,12 @@ test.describe("E12 · roles desde membresías", () => {
 });
 
 test.describe("E12 · lectura de sesión live falla cerrada", () => {
-  test("sin almacén de base, getLiveAuth lanza AuthNotConfiguredError", () => {
-    expect(() => getLiveAuth({ AUTH_SECRET: SECRET, APP_URL: BASE_URL })).toThrow(AuthNotConfiguredError);
+  test("sin AUTH_SECRET, liveAuthFor lanza AuthNotConfiguredError antes de tocar la base", () => {
+    expect(() => liveAuthFor({} as never, { AUTH_SECRET: undefined, APP_URL: BASE_URL })).toThrow(AuthNotConfiguredError);
   });
 
-  test("betterAuthSession devuelve null (sin sesión) cuando no hay almacén de base", async () => {
-    expect(await betterAuthSession(new Headers({ cookie: "better-auth.session_token=x" }))).toBeNull();
+  test("sin cookie de sesión, betterAuthSession responde sin sesión sin abrir la base", async () => {
+    expect(await betterAuthSession(new Headers())).toBeNull();
   });
 
   test("una sesión de aplicación nunca concede acceso sin los tres campos de autorización", async () => {

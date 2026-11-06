@@ -1,0 +1,35 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "100000000000000",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "5550000000",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {
+                "profile": { "name": "Cliente Ficticio" },
+                "wa_id": "5550000001"
+              }
+            ],
+            "messages": [
+              {
+                "from": "5550000001",
+                "id": "wamid.FICTICIO_TEXTO_0001",
+                "timestamp": "1767225600",
+                "type": "text",
+                "text": { "body": "Hola, quisiera una cotización de 10 puertas" }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

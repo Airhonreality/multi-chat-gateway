@@ -78,7 +78,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/mock
       '@agency/realtime-ably':
-        specifier: workspace:^
+        specifier: workspace:*
         version: link:../../packages/realtime-ably
       '@tailwindcss/postcss':
         specifier: 4.3.4

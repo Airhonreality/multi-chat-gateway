@@ -1,0 +1,12 @@
+title = "Agency Core: detección de secretos (gitleaks)"
+
+# Reglas por defecto de gitleaks, más la allowlist mínima de abajo.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist mínima: solo plantilla sin valores y datos de prueba sintéticos del mock."
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''packages/mock/src/fixtures\.ts$''',
+]

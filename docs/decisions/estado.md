@@ -39,6 +39,14 @@
 | react | 19.3.1 | UI para E3 |
 | storybook | 10.6.5 | Catálogo de estados para E3 |
 | playwright | 1.64.1 | Pruebas E2E para E3 |
+| dependency-cruiser | 18.7.2 | Reglas de capas en CI (E1, ver `e1-capas-dependency-cruiser.md`) |
+
+## E1 · Fundaciones (estado)
+
+- CI en `.github/workflows/ci.yml` (install, typecheck, lint, test, depcruise, gitleaks). Validado solo como YAML; **no ejecutado en GitHub** (sin remoto).
+- Reglas de capas: `.dependency-cruiser.cjs`, con excepciones E1-01 a E1-04 documentadas.
+- gitleaks: **no instalado** en este entorno; configuración lista en `.gitleaks.toml`; instrucciones en `e1-capas-dependency-cruiser.md`.
+- `.nvmrc`: 26.13.0 (LTS). `engines.node`: `>=22`.
 
 ## Herramientas locales
 

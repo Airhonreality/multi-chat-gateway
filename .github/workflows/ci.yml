@@ -81,7 +81,28 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      # El E2E de web (Playwright) tiene su propio job, con el navegador instalado.
+      - run: pnpm exec turbo run test --filter='!web'
+
+  e2e:
+    name: E2E de web (Playwright, Chromium)
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Instalar Chromium para Playwright
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Ejecutar pruebas E2E de web
+        run: pnpm --filter web test
 
   depcruise:
     name: reglas de capas (dependency-cruiser)

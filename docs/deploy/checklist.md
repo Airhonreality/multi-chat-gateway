@@ -68,7 +68,7 @@ Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no si
 4. **No definir `DATA_MODE=mock` en Production.** `env.ts` impide el arranque (`packages/core/test/env-production-example.test.ts` lo comprueba).
 5. Dominio propio con HTTPS. `APP_URL` debe coincidir con él (`env.ts` exige una URL válida). [T]
 6. Desplegar. Confirmar en el registro de build que el paso de migración no falla (ver punto 2.4: hoy no existe; [X]).
-7. Abrir `/setup` con `SETUP_TOKEN`. **[X] El asistente `/setup` no existe en el repositorio** (`docs/06`, sección 3). No hay ruta `apps/web/src/app/setup`.
+7. **Asistente (parcial, `docs/decisions/e12-setup.md`).** En la terminal, `pnpm setup:instance` verifica node y pnpm, genera las claves que faltan, pide DATABASE_URL y APP_URL (se guardan en `.env.local`, fuera de Git) y lista lo que falta para live. Con `--check` solo valida. Después, en el navegador, `/setup` (en producción, `/setup?token=<SETUP_TOKEN>`) muestra la misma comprobación y los pasos del titular; es de solo lectura. **[X] Falta:** el estado de instalación (`installation`, sin driver de Neon), la creación del propietario y la pantalla de datos de la instancia (`docs/06`, sección 3.2, pasos 3 a 7).
 8. Retirar `SETUP_TOKEN` de Vercel cuando el asistente esté completo. [T]
 9. `/admin/health`: solo administradores (E12, hallazgo B); sin sesión de admin responde 404. Sigue sin funcionar en live hasta el driver de base de Neon [X].
 10. `/inbox`: sin sesión redirige a `/acceso` en live (cerrado, E12 E3). El formulario de `/acceso` responde 503 mientras no haya driver de base [X].
@@ -149,7 +149,7 @@ Puerta de E12 (`docs/07`): una persona que no participó en el desarrollo comple
 
 - [ ] Instalación en un proyecto de Vercel y una base de Neon nuevos, siguiendo solo este documento y `docs/06`.
 - [ ] Alta de la primera cuenta de administrador y inicio de sesión real en `/acceso` (pendiente de driver de base y de alta).
-- [ ] Asistente `/setup` completo (no existe).
+- [ ] Asistente `/setup` completo: existen la comprobación de nivel 0, la guía y `pnpm setup:instance`; faltan el estado de instalación y la creación del propietario (`docs/decisions/e12-setup.md`).
 - [ ] Prueba de restauración de backup (cronometrada).
 - [ ] Carga con k6 contra una instancia de pruebas (`docs/runbooks/carga.md`).
 - [ ] Caos en el entorno de pruebas (`docs/runbooks/caos.md`, escenarios C5 a C9 pendientes).

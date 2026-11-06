@@ -10,6 +10,7 @@
   },
   "scripts": {
     "setup:keys": "tsx scripts/setup-keys.ts",
+    "setup:instance": "tsx scripts/setup-instance.ts",
     "dev": "pnpm --filter web dev",
     "build": "turbo run build",
     "test": "turbo run test",

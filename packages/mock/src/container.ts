@@ -253,73 +253,22 @@ export class MockContainer implements ApplicationPorts {
   }
 
   /**
-   * Un inbound del contacto (seq 1) y una respuesta (seq 2) por conversación. La autoría de la
-   * respuesta sigue al modo: IA si AI_ON, operador si HUMAN.
+   * Un inbound del contacto (seq 1) y una respuesta (seq 2) por conversación. La construcción de
+   * las filas está en `fixtureMessagesFor`, compartida con el contenedor live (packages/db).
    */
   private async seedMessages(): Promise<void> {
     for (const [index, conv] of CONVERSATIONS.entries()) {
-      const at = conv.lastInboundAt ?? conv.createdAt;
-      const inbound: Message = {
-        id: fixtureMessageId(index, 1),
-        organizationId: conv.organizationId,
-        conversationId: conv.id,
-        seq: 1,
-        direction: "inbound",
-        authorType: "contact",
-        authorMembershipId: null,
-        aiRunId: null,
-        contentType: "text",
-        body: `Hola, quisiera información sobre ${conv.contactName.split(" ")[0]}`,
-        content: { type: "text", text: `Hola, quisiera información sobre ${conv.contactName.split(" ")[0]}` },
-        status: "received",
-        providerMessageId: `wamid.seed.${index}.1`,
-        clientRef: `seed-${index}-1`,
-        error: null,
-        sentAt: null,
-        deliveredAt: null,
-        readAt: null,
-        createdAt: at,
-      };
-      const reply = "Le atendemos en breve.";
-      const outbound: Message = {
-        ...inbound,
-        id: fixtureMessageId(index, 2),
-        seq: 2,
-        direction: "outbound",
-        authorType: conv.automode === "AI_ON" ? "ai" : "human",
-        contentType: "text",
-        body: reply,
-        content: { type: "text", text: reply },
-        status: "sent",
-        providerMessageId: `wamid.seed.${index}.2`,
-        clientRef: `seed-${index}-2`,
-        sentAt: at,
-        deliveredAt: at,
-        createdAt: at,
-      };
-      await this.messages.save(inbound);
-      await this.messages.save(outbound);
+      for (const message of fixtureMessagesFor(conv, index)) {
+        await this.messages.save(message);
+      }
     }
   }
 
   /**
-   * Borradores pendientes de la IA: uno en José Sánchez (IA activa) y otro en Raquel Fernández
-   * (atendida por humano). Cada prueba E2E usa uno distinto para no pisarse.
+   * Borradores pendientes de la IA (`SEED_DRAFTS`): cada prueba E2E usa uno distinto para no pisarse.
    */
   private async seedDrafts(): Promise<void> {
-    const drafts: Array<{ conversationIndex: number; body: string; reason: string }> = [
-      {
-        conversationIndex: 4,
-        body: "Su proyecto estará listo en tres semanas. ¿Le envío el calendario de entrega?",
-        reason: "Consulta de plazo de entrega",
-      },
-      {
-        conversationIndex: 5,
-        body: "Le confirmo la fecha de entrega del pedido para la próxima semana.",
-        reason: "Confirmación de fecha",
-      },
-    ];
-    for (const draft of drafts) {
+    for (const draft of SEED_DRAFTS) {
       const target = CONVERSATIONS[draft.conversationIndex];
       if (!target) continue;
       await this.aiDrafts.create({
@@ -363,7 +312,68 @@ export class MockContainer implements ApplicationPorts {
 }
 
 /** Id determinista de un mensaje sembrado: índice de conversación y seq. */
-function fixtureMessageId(conversationIndex: number, seq: number): string {
+export function fixtureMessageId(conversationIndex: number, seq: number): string {
   const n = conversationIndex * 10 + seq;
   return `f0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+}
+
+/** Borradores pendientes de la IA sembrados: uno en José Sánchez y otro en Raquel Fernández. */
+export const SEED_DRAFTS: ReadonlyArray<{ conversationIndex: number; body: string; reason: string }> = [
+  {
+    conversationIndex: 4,
+    body: "Su proyecto estará listo en tres semanas. ¿Le envío el calendario de entrega?",
+    reason: "Consulta de plazo de entrega",
+  },
+  {
+    conversationIndex: 5,
+    body: "Le confirmo la fecha de entrega del pedido para la próxima semana.",
+    reason: "Confirmación de fecha",
+  },
+];
+
+/**
+ * Mensajes sembrados de una conversación: un inbound del contacto (seq 1) y una respuesta (seq 2).
+ * La autoría de la respuesta sigue al modo: IA si AI_ON, operador si HUMAN.
+ */
+export function fixtureMessagesFor(conv: ConversationFixture, index: number): Message[] {
+  const at = conv.lastInboundAt ?? conv.createdAt;
+  const inbound: Message = {
+    id: fixtureMessageId(index, 1),
+    organizationId: conv.organizationId,
+    conversationId: conv.id,
+    seq: 1,
+    direction: "inbound",
+    authorType: "contact",
+    authorMembershipId: null,
+    aiRunId: null,
+    contentType: "text",
+    body: `Hola, quisiera información sobre ${conv.contactName.split(" ")[0]}`,
+    content: { type: "text", text: `Hola, quisiera información sobre ${conv.contactName.split(" ")[0]}` },
+    status: "received",
+    providerMessageId: `wamid.seed.${index}.1`,
+    clientRef: `seed-${index}-1`,
+    error: null,
+    sentAt: null,
+    deliveredAt: null,
+    readAt: null,
+    createdAt: at,
+  };
+  const reply = "Le atendemos en breve.";
+  const outbound: Message = {
+    ...inbound,
+    id: fixtureMessageId(index, 2),
+    seq: 2,
+    direction: "outbound",
+    authorType: conv.automode === "AI_ON" ? "ai" : "human",
+    contentType: "text",
+    body: reply,
+    content: { type: "text", text: reply },
+    status: "sent",
+    providerMessageId: `wamid.seed.${index}.2`,
+    clientRef: `seed-${index}-2`,
+    sentAt: at,
+    deliveredAt: at,
+    createdAt: at,
+  };
+  return [inbound, outbound];
 }

@@ -983,6 +983,37 @@ export const secrets = pgTable(
 /*  Exportaciones                                                     */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/*  E5 live: presupuesto de IA y deduplicación de ai.run (migración 0004) */
+/* ------------------------------------------------------------------ */
+
+/** Consumo diario de IA por organización (micro-USD). Es el puerto AiBudgetPort. */
+export const aiBudgetUsage = pgTable(
+  "ai_budget_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    spentMicroUsd: bigint("spent_micro_usd", { mode: "number" }).notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("ai_budget_usage_org_day_unique").on(t.organizationId, t.day),
+  ],
+);
+
+/**
+ * Reservas de ejecución de `ai.run.requested` (AiRunDedupePort). Tabla de sistema sin
+ * `organization_id`: la clave es el id del evento, único en la instancia. Solo la usa la
+ * conexión de servicio; no tiene RLS porque no contiene datos de negocio.
+ */
+export const aiRunClaims = pgTable("ai_run_claims", {
+  eventKey: text("event_key").primaryKey(),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const schema = {
   installation,
   appSettings,
@@ -1018,6 +1049,8 @@ export const schema = {
   segments,
   auditLog,
   secrets,
+  aiBudgetUsage,
+  aiRunClaims,
 } as const;
 
 /* Better Auth (E12): tablas de identidad, sin organization_id. Ver auth-schema.ts. */

@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import type {
   ApplicationPorts,
+  MessageReceiptRepository,
   AiRun,
   AiDraft,
   CatalogItem,
@@ -38,6 +39,8 @@ export interface ContractWorld {
 
 export interface RepositoryHarness {
   readonly repos: ApplicationPorts;
+  /** Conciliación de recibos (MessageReceiptRepository); en mock y live comparte almacén con messages. */
+  readonly receipts: MessageReceiptRepository;
   /** Crea organizaciones y canales referenciados por las pruebas. */
   prepare(world: ContractWorld): Promise<void>;
   /** Carga etapas de pipeline (no forman parte del puerto de lectura). */
@@ -419,6 +422,42 @@ export function repositoryContract(name: string, makeHarness: () => Promise<Repo
         await r.messages.updateStatus(m.id, w.orgB, "failed");
         expect((await r.messages.findById(m.id, w.orgA))?.status).toBe("queued");
         expect(await r.messages.findById(m.id, w.orgB)).toBeNull();
+      });
+    });
+
+    describe("recibos de entrega (MessageReceiptRepository)", () => {
+      it("findByProviderMessageId localiza el mensaje por id de proveedor dentro de la organización", async () => {
+        const c = conversation(w);
+        await r.conversations.save(c);
+        const m = message(c.id, w, { seq: 1, status: "sent", providerMessageId: "wamid-r1" });
+        await r.messages.save(m);
+        expect((await h.receipts.findByProviderMessageId("wamid-r1", w.orgA))?.id).toBe(m.id);
+        expect(await h.receipts.findByProviderMessageId("wamid-r1", w.orgB)).toBeNull();
+        expect(await h.receipts.findByProviderMessageId("wamid-no-existe", w.orgA)).toBeNull();
+      });
+
+      it("applyReceipt escribe estado y marcas de tiempo; la lectura posterior lo refleja", async () => {
+        const c = conversation(w);
+        await r.conversations.save(c);
+        const m = message(c.id, w, { seq: 1, status: "sent", providerMessageId: "wamid-r2" });
+        await r.messages.save(m);
+        const at = new Date("2030-01-01T10:00:00Z");
+        await h.receipts.applyReceipt(m.id, w.orgA, { status: "read", deliveredAt: at, readAt: at, error: null });
+        const found = await r.messages.findById(m.id, w.orgA);
+        expect(found?.status).toBe("read");
+        expect(found?.deliveredAt?.getTime()).toBe(at.getTime());
+        expect(found?.readAt?.getTime()).toBe(at.getTime());
+      });
+
+      it("applyReceipt con otra organización no modifica el mensaje ni lanza", async () => {
+        const c = conversation(w);
+        await r.conversations.save(c);
+        const m = message(c.id, w, { seq: 1, status: "sent", providerMessageId: "wamid-r3" });
+        await r.messages.save(m);
+        await expect(
+          h.receipts.applyReceipt(m.id, w.orgB, { status: "failed", deliveredAt: null, readAt: null, error: null }),
+        ).resolves.toBeUndefined();
+        expect((await r.messages.findById(m.id, w.orgA))?.status).toBe("sent");
       });
     });
 

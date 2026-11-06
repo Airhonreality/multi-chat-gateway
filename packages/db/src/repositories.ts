@@ -2,14 +2,18 @@ import { eq, and, sql, ilike, or, asc, desc } from "drizzle-orm";
 import type {
   ConversationRepository,
   MessageRepository,
+  MessageReceiptRepository,
   OutboxRepository,
   InboundEventRepository,
   ContactRepository,
   AiRunRepository,
   AiDraftRepository,
+  AiBudgetPort,
+  AiRunDedupePort,
   CatalogRepository,
   ProjectRepository,
   PipelineStageRepository,
+  QuoteRepository,
   SecretRepository,
   Conversation,
   Message,
@@ -21,6 +25,8 @@ import type {
   CatalogItem,
   Project,
   PipelineStage,
+  Quote,
+  QuoteLine,
   Secret,
 } from "@agency/core";
 import type { MessageStatus } from "@agency/contracts";
@@ -636,6 +642,41 @@ export class DrizzleAiRunRepository implements AiRunRepository {
     set.finishedAt = patch.finishedAt ?? (patch.status ? new Date() : undefined);
     await this.db.update(schema.aiRuns).set(set).where(eq(schema.aiRuns.id, id));
   }
+
+  /** Ejecuciones en curso de una organización (lo usa findAutomodeConflicts del contenedor). */
+  async listRunning(organizationId: string): Promise<AiRun[]> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(schema.aiRuns)
+        .where(eq(schema.aiRuns.status, "running"));
+      return rows.map(mapAiRun);
+    });
+  }
+}
+
+function mapAiRun(row: AiRunRow): AiRun {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    // La clave foránea admite null tras borrar la conversación; el dominio lo trata como texto presente.
+    conversationId: row.conversationId ?? "",
+    triggeringMessageId: row.triggeringMessageId,
+    stage: row.stage,
+    promptVersionId: row.promptVersionId,
+    modelProfileId: row.modelProfileId,
+    inputHash: row.inputHash,
+    input: row.input,
+    output: row.output,
+    status: row.status,
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    costMicroUsd: row.costMicroUsd === null ? null : BigInt(row.costMicroUsd),
+    latencyMs: row.latencyMs,
+    error: row.error,
+    finishedAt: row.finishedAt,
+    createdAt: row.createdAt,
+  };
 }
 
 export class DrizzleAiDraftRepository implements AiDraftRepository {
@@ -652,7 +693,7 @@ export class DrizzleAiDraftRepository implements AiDraftRepository {
           aiRunId: draft.aiRunId,
           reason: draft.reason,
           body: draft.body,
-          actions: draft.actions,
+          actions: draft.actions ?? {},
           status: draft.status as AiDraftRow["status"],
           decidedByMembershipId: draft.decidedByMembershipId,
           decidedAt: draft.decidedAt,
@@ -663,17 +704,53 @@ export class DrizzleAiDraftRepository implements AiDraftRepository {
     });
   }
 
-  /** Sistema: decisión por id de borrador. */
-  async updateStatus(id: string, status: string, decidedBy?: string | null): Promise<void> {
-    await this.db
-      .update(schema.aiDrafts)
-      .set({
-        status: status as AiDraftRow["status"],
-        decidedByMembershipId: decidedBy ?? null,
-        decidedAt: decidedBy ? new Date() : null,
-      })
-      .where(eq(schema.aiDrafts.id, id));
+  /** Lectura para los casos de uso que deciden borradores (AiDraftReads). */
+  async findById(id: string, organizationId: string): Promise<AiDraft | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx.select().from(schema.aiDrafts).where(eq(schema.aiDrafts.id, id));
+      return row ? mapAiDraft(row) : null;
+    });
   }
+
+  /**
+   * La firma del puerto no recibe organización. Se resuelve la organización del borrador con
+   * una lectura de sistema por id y la escritura va dentro de su contexto de tenant, así RLS
+   * vuelve a comprobar el aislamiento en el UPDATE.
+   */
+  async updateStatus(id: string, status: string, decidedBy?: string | null): Promise<void> {
+    const [owner] = await this.db
+      .select({ organizationId: schema.aiDrafts.organizationId })
+      .from(schema.aiDrafts)
+      .where(eq(schema.aiDrafts.id, id));
+    if (!owner) return;
+    await withTenant(this.db, owner.organizationId, (tx) =>
+      tx
+        .update(schema.aiDrafts)
+        .set({
+          status: status as AiDraftRow["status"],
+          decidedByMembershipId: decidedBy ?? null,
+          decidedAt: decidedBy ? new Date() : null,
+        })
+        .where(eq(schema.aiDrafts.id, id)),
+    );
+  }
+}
+
+function mapAiDraft(row: AiDraftRow): AiDraft {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    conversationId: row.conversationId,
+    messageId: row.messageId,
+    aiRunId: row.aiRunId,
+    reason: row.reason,
+    body: row.body,
+    actions: row.actions,
+    status: row.status,
+    decidedByMembershipId: row.decidedByMembershipId,
+    decidedAt: row.decidedAt,
+    createdAt: row.createdAt,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -910,6 +987,218 @@ function mapSecret(row: SecretRow): Secret {
 }
 
 // ---------------------------------------------------------------------------
+// Recibos de entrega (webhook de estado)
+// ---------------------------------------------------------------------------
+
+export class DrizzleMessageReceiptRepository implements MessageReceiptRepository {
+  constructor(private readonly db: Db) {}
+
+  /** Mensaje cuyo id de proveedor coincide, dentro de la organización (RLS + filtro explícito). */
+  async findByProviderMessageId(providerMessageId: string, organizationId: string): Promise<Message | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.messages)
+        .where(and(
+          eq(schema.messages.providerMessageId, providerMessageId),
+          eq(schema.messages.organizationId, organizationId),
+        ))
+        .limit(1);
+      return row ? mapMessage(row) : null;
+    });
+  }
+
+  /**
+   * Escribe estado y marcas en el mensaje y deja la traza en `message_receipts`. Lo llama solo el
+   * caso de uso con la transición ya validada por la máquina de estados.
+   */
+  async applyReceipt(
+    id: string,
+    organizationId: string,
+    patch: { status: MessageStatus; deliveredAt: Date | null; readAt: Date | null; error: unknown | null },
+  ): Promise<void> {
+    await withTenant(this.db, organizationId, async (tx) => {
+      const updated = await tx
+        .update(schema.messages)
+        .set({
+          status: patch.status,
+          deliveredAt: patch.deliveredAt,
+          readAt: patch.readAt,
+          error: patch.error,
+        })
+        .where(eq(schema.messages.id, id))
+        .returning({ id: schema.messages.id });
+      // Otra organización no ve el mensaje: no hay fila que trazar (RLS rechazaría el insert).
+      if (updated.length === 0) return;
+      await tx.insert(schema.messageReceipts).values({
+        messageId: id,
+        status: patch.status,
+        providerTimestamp: null,
+        raw: {},
+        receivedAt: new Date(),
+      });
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cotizaciones
+// ---------------------------------------------------------------------------
+
+type QuoteRow = typeof schema.quotes.$inferSelect;
+
+/** Forma persistida de una línea: los importes van como texto porque jsonb no admite bigint. */
+interface StoredQuoteLine {
+  catalogItemId: string;
+  sku: string | null;
+  name: string;
+  unit: string | null;
+  quantity: number;
+  unitPriceMinor: string;
+  currency: string;
+  lineTotalMinor: string;
+}
+
+export class DrizzleQuoteRepository implements QuoteRepository {
+  constructor(private readonly db: Db) {}
+
+  async save(quote: Quote): Promise<void> {
+    const values = {
+      id: quote.id,
+      organizationId: quote.organizationId,
+      contactId: quote.contactId,
+      projectId: quote.projectId,
+      status: quote.status as QuoteRow["status"],
+      currency: quote.currency,
+      subtotalMinor: Number(quote.subtotalMinor),
+      taxMinor: Number(quote.taxMinor),
+      totalMinor: Number(quote.totalMinor),
+      lines: quote.lines.map(toStoredLine),
+      validUntil: quote.validUntil,
+      createdByMembershipId: quote.createdByMembershipId,
+    };
+    await withTenant(this.db, quote.organizationId, (tx) =>
+      tx
+        .insert(schema.quotes)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.quotes.id,
+          set: { ...values, updatedAt: new Date() },
+        }),
+    );
+  }
+
+  async findById(id: string, organizationId: string): Promise<Quote | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx.select().from(schema.quotes).where(eq(schema.quotes.id, id));
+      return row ? mapQuote(row) : null;
+    });
+  }
+}
+
+function toStoredLine(line: QuoteLine): StoredQuoteLine {
+  return {
+    catalogItemId: line.catalogItemId,
+    sku: line.sku,
+    name: line.name,
+    unit: line.unit,
+    quantity: line.quantity,
+    unitPriceMinor: line.unitPriceMinor.toString(),
+    currency: line.currency,
+    lineTotalMinor: line.lineTotalMinor.toString(),
+  };
+}
+
+function mapQuote(row: QuoteRow): Quote {
+  const stored = row.lines as unknown as StoredQuoteLine[];
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    contactId: row.contactId,
+    projectId: row.projectId,
+    status: row.status,
+    currency: row.currency,
+    subtotalMinor: BigInt(row.subtotalMinor ?? 0),
+    taxMinor: BigInt(row.taxMinor ?? 0),
+    totalMinor: BigInt(row.totalMinor ?? 0),
+    lines: stored.map((l) => ({
+      catalogItemId: l.catalogItemId,
+      sku: l.sku,
+      name: l.name,
+      unit: l.unit,
+      quantity: l.quantity,
+      unitPriceMinor: BigInt(l.unitPriceMinor),
+      currency: l.currency,
+      lineTotalMinor: BigInt(l.lineTotalMinor),
+    })),
+    validUntil: row.validUntil,
+    createdByMembershipId: row.createdByMembershipId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Presupuesto de IA y deduplicación de ai.run
+// ---------------------------------------------------------------------------
+
+/** Consumo diario por organización (AiBudgetPort). Montos en micro-USD. */
+export class DrizzleAiBudgetRepository implements AiBudgetPort {
+  constructor(private readonly db: Db) {}
+
+  async spentOn(organizationId: string, day: string): Promise<bigint> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ spent: schema.aiBudgetUsage.spentMicroUsd })
+        .from(schema.aiBudgetUsage)
+        .where(and(
+          eq(schema.aiBudgetUsage.organizationId, organizationId),
+          eq(schema.aiBudgetUsage.day, day),
+        ));
+      return BigInt(row?.spent ?? 0);
+    });
+  }
+
+  /** Suma atómica: un `INSERT ... ON CONFLICT DO UPDATE` sin leer antes. */
+  async record(organizationId: string, day: string, costMicroUsd: bigint): Promise<void> {
+    const cost = Number(costMicroUsd);
+    await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .insert(schema.aiBudgetUsage)
+        .values({ organizationId, day, spentMicroUsd: cost })
+        .onConflictDoUpdate({
+          target: [schema.aiBudgetUsage.organizationId, schema.aiBudgetUsage.day],
+          set: {
+            spentMicroUsd: sql`${schema.aiBudgetUsage.spentMicroUsd} + ${cost}`,
+            updatedAt: new Date(),
+          },
+        }),
+    );
+  }
+}
+
+/**
+ * Reserva de ejecuciones (AiRunDedupePort). La clave es el id del evento, único en la instancia,
+ * y la tabla `ai_run_claims` no tiene organización: es de sistema y usa la conexión de servicio.
+ */
+export class DrizzleAiRunDedupe implements AiRunDedupePort {
+  constructor(private readonly db: Db) {}
+
+  async claim(key: string): Promise<boolean> {
+    const rows = await this.db
+      .insert(schema.aiRunClaims)
+      .values({ eventKey: key })
+      .onConflictDoNothing({ target: schema.aiRunClaims.eventKey })
+      .returning({ key: schema.aiRunClaims.eventKey });
+    return rows.length === 1;
+  }
+
+  async release(key: string): Promise<void> {
+    await this.db.delete(schema.aiRunClaims).where(eq(schema.aiRunClaims.eventKey, key));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Composición
 // ---------------------------------------------------------------------------
 
@@ -917,30 +1206,38 @@ function mapSecret(row: SecretRow): Secret {
 export interface DrizzleRepositories extends ReturnType<typeof createCrmRepositories> {
   conversations: DrizzleConversationRepository;
   messages: DrizzleMessageRepository;
+  receipts: DrizzleMessageReceiptRepository;
   outbox: DrizzleOutboxRepository;
   inboundEvents: DrizzleInboundEventRepository;
   contacts: DrizzleContactRepository;
   aiRuns: DrizzleAiRunRepository;
   aiDrafts: DrizzleAiDraftRepository;
+  aiBudget: DrizzleAiBudgetRepository;
+  aiRunDedupe: DrizzleAiRunDedupe;
   catalog: DrizzleCatalogRepository;
   projects: DrizzleProjectRepository;
   pipelineStages: DrizzlePipelineStageRepository;
   secrets: DrizzleSecretRepository;
+  quotes: DrizzleQuoteRepository;
 }
 
 export function createRepositories(db: Db): DrizzleRepositories {
   return {
     conversations: new DrizzleConversationRepository(db),
     messages: new DrizzleMessageRepository(db),
+    receipts: new DrizzleMessageReceiptRepository(db),
     outbox: new DrizzleOutboxRepository(db),
     inboundEvents: new DrizzleInboundEventRepository(db),
     contacts: new DrizzleContactRepository(db),
     aiRuns: new DrizzleAiRunRepository(db),
     aiDrafts: new DrizzleAiDraftRepository(db),
+    aiBudget: new DrizzleAiBudgetRepository(db),
+    aiRunDedupe: new DrizzleAiRunDedupe(db),
     catalog: new DrizzleCatalogRepository(db),
     projects: new DrizzleProjectRepository(db),
     pipelineStages: new DrizzlePipelineStageRepository(db),
     secrets: new DrizzleSecretRepository(db),
+    quotes: new DrizzleQuoteRepository(db),
     ...createCrmRepositories(db),
   };
 }

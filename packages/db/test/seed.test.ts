@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { count, sql } from "drizzle-orm";
 import { type DbClient } from "../src/connection";
 import * as schema from "../src/schema";
-import { seedFixtures } from "../scripts/seed";
-import { CATALOG, CONTACTS, CHANNELS, ORGS, PIPELINE_STAGES, PROJECTS } from "../../mock/src/fixtures";
+import { seedFixtures } from "../src/seed";
+import { CATALOG, CONTACTS, CHANNELS, ORGS, PIPELINE_STAGES, PROJECTS } from "@agency/mock";
 import { openMigrated } from "./helpers";
 
 describe("E5: seed equivalente a los fixtures del mock", () => {

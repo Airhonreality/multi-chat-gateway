@@ -26,10 +26,12 @@ async function makeMockHarness(): Promise<RepositoryHarness> {
   const contacts = new MemoryContactRepository();
   const projects = new MemoryProjects();
   const audit = new MemoryAuditRepository();
+  const messages = new MemoryMessageRepository();
   return {
+    receipts: messages,
     repos: {
       conversations: new MemoryConversationRepository(),
-      messages: new MemoryMessageRepository(),
+      messages,
       outbox: new MemoryOutboxRepository(),
       inboundEvents: new MemoryInboundEventRepository(),
       contacts,

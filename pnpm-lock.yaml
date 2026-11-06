@@ -261,6 +261,9 @@ importers:
       '@agency/core':
         specifier: workspace:*
         version: link:../core
+      '@agency/mock':
+        specifier: workspace:*
+        version: link:../mock
       '@electric-sql/pglite':
         specifier: 0.5.14
         version: 0.5.14

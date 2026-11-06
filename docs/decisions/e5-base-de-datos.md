@@ -29,7 +29,7 @@ Documenta la sección 11 de `docs/02-datos.md`:
 
 - **Ubicación:** `packages/core/test/repository-contract.ts`, exportada como `@agency/core/test/repository-contract`. Core define los puertos y no depende de `mock` ni de `db`. Las dos implementaciones dependen de core, así que la suite vive ahí. Sigue el precedente de `packages/contracts/test/channel-contract.ts`.
 - **Uso:** `repositoryContract(nombre, makeHarness)`. El harness aporta los repositorios, `prepare(world)` (crea organizaciones y canales que exigen las claves foráneas) y `seedStages` (las etapas no están en el puerto).
-- **Ejecuciones:** `packages/mock/test/repository-contract.test.ts` (33 pruebas) y `packages/db/test/repository-contract.test.ts` (33 pruebas, PGlite con RLS).
+- **Ejecuciones:** `packages/mock/test/repository-contract.test.ts` y `packages/db/test/repository-contract.test.ts`, que en E5 live usa el contenedor live (PGlite con RLS), no los repositorios sueltos.
 - **Cobertura:** conversaciones (CAS), mensajes, outbox (reclamo, límite de lote, deduplicación, reintento, estados terminales), eventos de entrada (idempotencia), contactos, IA, catálogo (escapado de `%` y `_`), proyectos, etapas y secretos. Incluye aislamiento entre organizaciones en cada repositorio.
 
 **Precisiones del contrato.** Son decisiones tomadas al implementar, no cambios de los docs:
@@ -64,9 +64,9 @@ Documenta la sección 11 de `docs/02-datos.md`:
 
 ## 5. Seed
 
-- `packages/db/scripts/seed.ts` (`seedFixtures`, sin efectos al importar) y `scripts/run-seed.ts` (CLI).
+- `packages/db/src/seed.ts` (`seedFixtures`, sin efectos al importar; antes en `scripts/`, movido en E5 live) y `packages/db/scripts/run-seed.ts` (CLI).
 - Carga 2 organizaciones, 2 canales, 4 etapas, 3 proyectos, 25 contactos y 100 productos. Es idempotente (`ON CONFLICT DO NOTHING`).
-- Importa `../../mock/src/fixtures` por ruta relativa. Lo correcto es declarar `@agency/mock` como `devDependency`, pero eso cambia `pnpm-lock.yaml`, que tenía cambios ajenos pendientes en el momento de E5. Queda como tarea para cuando el lockfile esté limpio.
+- Importa los fixtures de `@agency/mock`. La dependencia se declara en `packages/db/package.json` (en E5 live, ver §8).
 - `toUuid` convierte los ids de fixture que no son UUID con un hash determinista, para que las referencias de etapa de los contactos sigan coincidiendo.
 
 ## 6. Desviaciones de doc 02
@@ -82,3 +82,53 @@ Documenta la sección 11 de `docs/02-datos.md`:
 - `pnpm --filter @agency/db typecheck` y `lint`: exit 0.
 - `pnpm --filter @agency/mock test`: 120 pruebas, incluidas las 33 de contrato. `typecheck` y `lint` exit 0.
 - `pnpm depcruise`: sin violaciones de capas.
+
+## 8. Contenedor live (E5 live)
+
+**Qué es.** `packages/db/src/live-container.ts` exporta `createLiveContainer(options)`, con la misma forma que `MockContainer` (implementa `ApplicationPorts` y expone canal, LLM, datos, realtime, jobs, secretos, reloj, ids, presupuesto de IA, deduplicación de `ai.run`, documentos y cotizaciones). Los repositorios son Drizzle sobre PGlite con RLS.
+
+**Opciones.**
+- `pglite`: ruta (base en disco) o conexión ya abierta. Sin valor, base en memoria. Aplica las migraciones al crearlo.
+- `databaseUrl`: se rechaza con un error explícito. El driver de Neon llega en E12, así que no se simula.
+- `secrets`: obligatorio. `DevSecretsPort` usa una clave fija de desarrollo si falta `ENCRYPTION_MASTER_KEY`, así que el contenedor no lo elige en silencio.
+- `clock` (por defecto, reloj real), `ids`, `channel`, `llm`, `jobs`, `realtime`, `documents`, `dataSource`: opcionales. Por defecto son los simulados de `@agency/mock`.
+
+**Inventario de puertos.**
+
+| Puerto | En packages/db | Nota |
+|---|---|---|
+| ConversationRepository, MessageRepository, OutboxRepository, InboundEventRepository, ContactRepository, CatalogRepository, ProjectRepository, PipelineStageRepository, SecretRepository | Sí | Ya existían |
+| MessageReceiptRepository | Sí (nuevo) | `messages` y traza en `message_receipts` |
+| AiRunRepository (+ `listRunning`), AiDraftRepository + AiDraftReads | Sí | `findById` de borradores es nuevo |
+| QuoteRepository | Sí (nuevo) | Tabla `quotes` existente; las líneas guardan importes como texto |
+| AiBudgetPort | Sí (nuevo, 0004) | `ai_budget_usage` |
+| AiRunDedupePort | Sí (nuevo, 0004) | `ai_run_claims` |
+| CRM: CrmContactRepository, StageChangeRepository, NoteRepository, AuditRepository, SegmentRepository | Sí | Ya existían |
+| ChannelPort, LLMPort, RealtimePort, JobPort, DocumentSearchPort, DataSourcePort, SecretsPort, Clock, IdGenerator | Adaptadores de `@agency/mock` | No son de base de datos; ver excepción abajo |
+
+**Migración 0004 (`0004_live_presupuesto_dedupe.sql`).**
+- `ai_budget_usage`: `(organization_id, day)` único, `spent_micro_usd`. Tiene RLS forzado y `GRANT` a `app_user`, escritos a mano en el mismo fichero.
+- `ai_run_claims`: `event_key` clave primaria. Es tabla de sistema sin `organization_id` ni RLS, porque el puerto `claim(key)` no recibe organización. La clave es el id del evento, único en la instancia. Solo la usa la conexión de servicio.
+- Recuento tras la migración: 5 migraciones y 40 tablas.
+
+**Aislamiento.**
+- `withTenant` rechaza una organización que no sea UUID antes de abrir la transacción. Una consulta de negocio sin contexto falla con error, no devuelve filas en silencio.
+- Las operaciones con organización van en `withTenant` (`SET LOCAL role app_user` y `app.organization_id`), así que RLS aplica.
+- Operaciones de sistema sin organización (conexión de servicio, como en §2): reclamo y cierre del outbox, reconciliación de eventos, `aiRuns.finish`, `aiRunDedupe` y el seed.
+- Excepción: `aiDrafts.updateStatus` no recibe organización en la firma del puerto. Resuelve la organización del borrador con una lectura de sistema por id y escribe dentro de su contexto de tenant, así que RLS vuelve a comprobar el aislamiento en el UPDATE.
+- `applyReceipt` escribe la traza en `message_receipts` solo si el UPDATE del mensaje afectó a una fila. Una llamada desde otra organización no lanza.
+
+**Prueba de caso de uso compartida.** `packages/core/test/flow-contract.ts` (`flowContract`) recorre el flujo completo: sembrar, recibir un inbound (y su reenvío), emitir `ai.run.requested` y ejecutarlo (y su duplicado), aprobar un borrador con texto corregido, rechazar otro, enviar la respuesta del operador, aplicar `delivered`, `read` y un `delivered` tardío por `providerMessageId`, y comprobar la base, el orden por `seq` y el aislamiento entre organizaciones. Lo ejecutan `packages/mock/test/flow-contract.test.ts` y `packages/db/test/flow-live.test.ts` con el mismo guion. `packages/db/test/live-container.test.ts` añade RLS sin contexto, siembra idempotente, presupuesto, deduplicación, cotizaciones y persistencia en disco.
+
+**Excepción de capas: `packages/db` depende de `@agency/mock`.** La regla de depcruise no lo prohíbe (solo prohíbe que mock o db importen de web). Sin embargo, código de producción de `db` importa adaptadores simulados. Es aceptable mientras el canal y el LLM sean simulados. Al conectar proveedores reales, esos adaptadores se sustituyen y la dependencia se retira. Revisión: E12.
+
+**Cambios en mock (mínimos, solo exportaciones).** `container.ts` extrae `fixtureMessagesFor`, `fixtureMessageId` y `SEED_DRAFTS` para que el contenedor live siembre exactamente los mismos datos. `index.ts` exporta esas piezas y `SimulatedAiBudget`, `SimulatedDocumentSearch`. El comportamiento del mock no cambia.
+
+**Límites conocidos.**
+- **Atomicidad.** Los casos de uso de core escriben en varios pasos (reservar `seq`, insertar mensaje, insertar outbox). El camino atómico de `transactions.ts` (`dispatchInTx`, `ingestInboundText`) no lo usa el contenedor. Un fallo entre pasos puede dejar estado parcial, igual que en el mock. Antes de E12 hay que decidir si los casos de uso reciben una transacción.
+- **Concurrencia.** PGlite tiene una sola conexión. La contención real entre conexiones sigue sin validarse (ver §4).
+- **Documentos.** La búsqueda documental sigue simulada (`SimulatedDocumentSearch`); no hay fragmentos reales cargados.
+- **Neon.** No verificado: no hay driver ni red en este entorno.
+
+**Verificación (E5 live).** `pnpm --filter @agency/db test`: 120 pruebas (antes 108). `pnpm --filter @agency/mock test`: 207 (antes 203). `pnpm --filter @agency/core test`: 413. `typecheck`, `lint` y `depcruise` en verde.
+

@@ -42,12 +42,21 @@ export async function setTenant(tx: Tx, organizationId: string): Promise<void> {
   await tx.execute(sql.raw(`set local role ${TENANT_ROLE}`));
 }
 
-/** Ejecuta `fn` en una transacción con el contexto de la organización indicada. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Ejecuta `fn` en una transacción con el contexto de la organización indicada.
+ * Sin una organización válida lanza un error antes de tocar la base: una consulta de negocio
+ * nunca se ejecuta sin contexto de tenant.
+ */
 export async function withTenant<T>(
   db: Db,
   organizationId: string,
   fn: (tx: Tx) => Promise<T>,
 ): Promise<T> {
+  if (typeof organizationId !== "string" || !UUID_RE.test(organizationId)) {
+    throw new Error("consulta sin contexto de organización válido");
+  }
   return db.transaction(async (tx) => {
     await setTenant(tx, organizationId);
     return fn(tx);

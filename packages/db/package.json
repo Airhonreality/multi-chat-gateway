@@ -20,6 +20,7 @@
   "dependencies": {
     "@agency/contracts": "workspace:*",
     "@agency/core": "workspace:*",
+    "@agency/mock": "workspace:*",
     "@electric-sql/pglite": "0.5.14",
     "drizzle-orm": "0.45.4",
     "zod": "catalog:"

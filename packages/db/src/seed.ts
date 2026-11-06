@@ -4,8 +4,8 @@
 // Los fixtures del mock usan algunos ids que no son UUID válidos (p. ej. "s0000001-...-s00000000001").
 // Se convierten con toUuid, que es determinista: las referencias entre tablas siguen coincidiendo.
 import { createHash } from "node:crypto";
-import type { Db } from "../src/connection";
-import * as schema from "../src/schema";
+import type { Db } from "./connection";
+import * as schema from "./schema";
 import {
   ORGS,
   CHANNELS,
@@ -13,7 +13,7 @@ import {
   CATALOG,
   PIPELINE_STAGES,
   PROJECTS,
-} from "../../mock/src/fixtures";
+} from "@agency/mock";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

@@ -30,7 +30,14 @@ export {
   parseMockScenario,
   type MockScenario,
 } from "./scenarios";
-export { MockContainer, type MockContainerOptions, type AutomodeConflict } from "./container";
+export {
+  MockContainer,
+  SEED_DRAFTS,
+  fixtureMessageId,
+  fixtureMessagesFor,
+  type MockContainerOptions,
+  type AutomodeConflict,
+} from "./container";
 export { bootMock, type BootMockOptions } from "./boot";
 export { MemoryQuoteRepository } from "./repos";
 export { SimulatedChannel, type ChannelOutcome } from "./channel";
@@ -55,7 +62,7 @@ export {
   type MockJobDeps,
 } from "./jobs";
 export { REALTIME_BUFFER_SIZE } from "./realtime";
-export { SimulatedLLM } from "./llm";
+export { SimulatedLLM, SimulatedAiBudget, SimulatedDocumentSearch } from "./llm";
 export {
   AI_RUN_EVENT,
   MOCK_AI_CONFIG,

@@ -10,8 +10,10 @@ import {
   pgEnum,
   unique,
   index,
+  uniqueIndex,
   primaryKey,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 /* ------------------------------------------------------------------ */
 /*  Enumeraciones                                                     */
@@ -385,7 +387,11 @@ export const contacts = pgTable("contacts", {
   notesPinned: text("notes_pinned"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  uniqueIndex("contacts_org_phone_unique")
+    .on(t.organizationId, t.phoneE164)
+    .where(sql`phone_e164 is not null`),
+]);
 
 export const contactIdentities = pgTable(
   "contact_identities",
@@ -929,10 +935,9 @@ export const secrets = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (t) => [
-    unique("secrets_org_name_revoked_unique").on(
-      t.organizationId,
-      t.name,
-    ),
+    uniqueIndex("secrets_org_name_active_unique")
+      .on(t.organizationId, t.name)
+      .where(sql`revoked_at is null`),
   ],
 );
 

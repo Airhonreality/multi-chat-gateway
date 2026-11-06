@@ -8,8 +8,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
-    "generate": "drizzle-kit generate",
-    "migrate": "tsx scripts/migrate.ts"
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:seed": "tsx scripts/run-seed.ts"
   },
   "dependencies": {
     "@agency/contracts": "workspace:*",

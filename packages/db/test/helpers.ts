@@ -1,0 +1,83 @@
+import { randomUUID } from "node:crypto";
+import type { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import { type DbClient, openDatabase } from "../src/connection";
+import { migrateDatabase } from "../src/migrate";
+import * as schema from "../src/schema";
+
+// Plantilla migrada una vez por proceso; cada prueba trabaja sobre una copia (clone) aislada.
+let template: Promise<PGlite> | null = null;
+
+/** Base PGlite en memoria con todas las migraciones aplicadas (copia independiente). */
+export async function openMigrated(): Promise<DbClient> {
+  if (!template) {
+    template = (async () => {
+      const base = await openDatabase();
+      await migrateDatabase(base.db);
+      return base.pg;
+    })();
+  }
+  const pg = (await (await template).clone()) as PGlite;
+  return {
+    pg,
+    db: drizzle(pg, { schema }),
+    close: () => pg.close(),
+  };
+}
+
+export interface ConversationFixture {
+  orgId: string;
+  channelId: string;
+  contactId: string;
+  identityId: string;
+  conversationId: string;
+  externalId: string;
+}
+
+/** Organización, canal, contacto, identidad y conversación mínimos. Usa la conexión de servicio. */
+export async function createConversation(
+  client: DbClient,
+  opts: { automode?: "AI_ON" | "HUMAN"; version?: number } = {},
+): Promise<ConversationFixture> {
+  const db = client.db;
+  const orgId = randomUUID();
+  const channelId = randomUUID();
+  await db.insert(schema.organizations).values({ id: orgId, name: "Carpintería de prueba", timezone: "Europe/Madrid" });
+  await db.insert(schema.channels).values({
+    id: channelId,
+    organizationId: orgId,
+    provider: "simulated",
+    displayName: "Canal de prueba",
+    externalAccountId: randomUUID(),
+    status: "active",
+    capabilities: {},
+  });
+  const [contact] = await db
+    .insert(schema.contacts)
+    .values({ organizationId: orgId, displayName: "Cliente" })
+    .returning({ id: schema.contacts.id });
+  const externalId = `+3460${randomUUID().replace(/\D/g, "").slice(0, 7)}`;
+  const [identity] = await db
+    .insert(schema.contactIdentities)
+    .values({ organizationId: orgId, contactId: contact!.id, channelId, externalId })
+    .returning({ id: schema.contactIdentities.id });
+  const [conversation] = await db
+    .insert(schema.conversations)
+    .values({
+      organizationId: orgId,
+      channelId,
+      contactId: contact!.id,
+      identityId: identity!.id,
+      automode: opts.automode ?? "AI_ON",
+      version: opts.version ?? 0,
+    })
+    .returning({ id: schema.conversations.id });
+  return {
+    orgId,
+    channelId,
+    contactId: contact!.id,
+    identityId: identity!.id,
+    conversationId: conversation!.id,
+    externalId,
+  };
+}

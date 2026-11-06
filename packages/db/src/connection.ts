@@ -1,26 +1,55 @@
 import { PGlite } from "@electric-sql/pglite";
-import { drizzle } from "drizzle-orm/pglite";
+import { drizzle, type PgliteDatabase } from "drizzle-orm/pglite";
+import { sql } from "drizzle-orm";
 import * as schema from "./schema";
 
-let db: ReturnType<typeof drizzle> | null = null;
-let pg: PGlite | null = null;
+export type Db = PgliteDatabase<typeof schema>;
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-export function getDb(): ReturnType<typeof drizzle> {
-  if (!db) {
-    pg = new PGlite("file://./.pglite");
-    db = drizzle(pg, { schema });
-  }
-  return db;
+/**
+ * Rol de aplicación sin superusuario y sin BYPASSRLS (creado en la migración de RLS).
+ * Las consultas de negocio por organización se ejecutan con este rol dentro de
+ * `withTenant`, así que RLS se aplica de verdad. Ver docs/decisions/e5-base-de-datos.md.
+ */
+export const TENANT_ROLE = "app_user";
+
+/** Parámetro de sesión que lee la función `app_current_org()` de la migración de RLS. */
+export const TENANT_SETTING = "app.organization_id";
+
+export interface DbClient {
+  readonly pg: PGlite;
+  readonly db: Db;
+  close(): Promise<void>;
 }
 
-export function getPg(): PGlite | null {
-  return pg;
+/**
+ * Abre PGlite. Sin `dataDir` la base vive en memoria (pruebas); con ruta, en disco.
+ * La conexión es de superusuario: úsala para migraciones, seed y procesos de sistema.
+ */
+export async function openDatabase(dataDir?: string): Promise<DbClient> {
+  const pg = new PGlite(dataDir);
+  const db = drizzle(pg, { schema });
+  return {
+    pg,
+    db,
+    close: () => pg.close(),
+  };
 }
 
-export async function closeDb(): Promise<void> {
-  if (pg) {
-    await pg.close();
-    pg = null;
-    db = null;
-  }
+/** Fija el contexto de organización y cambia al rol de aplicación para la transacción actual. */
+export async function setTenant(tx: Tx, organizationId: string): Promise<void> {
+  await tx.execute(sql`select set_config(${TENANT_SETTING}, ${organizationId}, true)`);
+  await tx.execute(sql.raw(`set local role ${TENANT_ROLE}`));
+}
+
+/** Ejecuta `fn` en una transacción con el contexto de la organización indicada. */
+export async function withTenant<T>(
+  db: Db,
+  organizationId: string,
+  fn: (tx: Tx) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await setTenant(tx, organizationId);
+    return fn(tx);
+  });
 }

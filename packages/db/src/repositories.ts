@@ -1,5 +1,5 @@
-import { eq, and, sql, ilike, or, asc } from "drizzle-orm";
-import {
+import { eq, and, sql, ilike, or, asc, desc } from "drizzle-orm";
+import type {
   ConversationRepository,
   MessageRepository,
   OutboxRepository,
@@ -11,8 +11,6 @@ import {
   ProjectRepository,
   PipelineStageRepository,
   SecretRepository,
-} from "@agency/core";
-import type {
   Conversation,
   Message,
   OutboxItem,
@@ -26,162 +24,235 @@ import type {
   Secret,
 } from "@agency/core";
 import type { MessageStatus } from "@agency/contracts";
-import { getDb } from "./connection";
+import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 
-// ---
-// ---
-// ---
+/*
+ * Convención de acceso:
+ * - Métodos con organizationId (o con una fila que lo lleva) se ejecutan con `withTenant`:
+ *   el rol de aplicación y el contexto `app.organization_id` aplican RLS.
+ * - Métodos de sistema sin organización (relay del outbox, reconciliación de eventos,
+ *   actualizaciones por id de jobs) usan la conexión de servicio `db`. En producción
+ *   deben ir por un rol de servicio separado y auditado (docs/02-datos.md, sección 11).
+ */
+
+type ConversationRow = typeof schema.conversations.$inferSelect;
+type MessageRow = typeof schema.messages.$inferSelect;
+type OutboxRow = typeof schema.outbox.$inferSelect;
+type InboundRow = typeof schema.inboundEvents.$inferSelect;
+type ContactRow = typeof schema.contacts.$inferSelect;
+type AiRunRow = typeof schema.aiRuns.$inferSelect;
+type AiDraftRow = typeof schema.aiDrafts.$inferSelect;
+type CatalogRow = typeof schema.catalogItems.$inferSelect;
+type ProjectRow = typeof schema.projects.$inferSelect;
+type StageRow = typeof schema.pipelineStages.$inferSelect;
+type SecretRow = typeof schema.secrets.$inferSelect;
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+// ---------------------------------------------------------------------------
+// Conversaciones
+// ---------------------------------------------------------------------------
 
 export class DrizzleConversationRepository implements ConversationRepository {
+  constructor(private readonly db: Db) {}
+
   async findById(id: string, organizationId: string): Promise<Conversation | null> {
-    const db = getDb();
-    const [row] = await db
-      .select()
-      .from(schema.conversations)
-      .where(and(eq(schema.conversations.id, id), eq(schema.conversations.organizationId, organizationId)));
-    return row ? this.mapConversation(row) : null;
-  }
-
-  async findByChannelIdentity(
-    channelId: string,
-    identityId: string,
-  ): Promise<Conversation | null> {
-    const db = getDb();
-    const [row] = await db
-      .select()
-      .from(schema.conversations)
-      .where(and(eq(schema.conversations.channelId, channelId), eq(schema.conversations.identityId, identityId)));
-    return row ? this.mapConversation(row) : null;
-  }
-
-  async save(conversation: Conversation): Promise<void> {
-    const db = getDb();
-    await db.insert(schema.conversations).values({
-      id: conversation.id,
-      organizationId: conversation.organizationId,
-      channelId: conversation.channelId,
-      contactId: conversation.contactId,
-      identityId: conversation.identityId,
-      automode: conversation.automode,
-      automodeReason: conversation.automodeReason,
-      version: conversation.version,
-      lastSeq: conversation.lastSeq,
-      lastMessageAt: conversation.lastMessageAt,
-      lastInboundAt: conversation.lastInboundAt,
-      assigneeMembershipId: conversation.assigneeMembershipId,
-      status: conversation.status,
-      unreadCount: conversation.unreadCount,
-    }).onConflictDoUpdate({
-      target: schema.conversations.id,
-      set: {
-        automode: conversation.automode,
-        automodeReason: conversation.automodeReason,
-        version: conversation.version,
-        lastSeq: conversation.lastSeq,
-        lastMessageAt: conversation.lastMessageAt,
-        lastInboundAt: conversation.lastInboundAt,
-        assigneeMembershipId: conversation.assigneeMembershipId,
-        status: conversation.status,
-        unreadCount: conversation.unreadCount,
-        updatedAt: new Date(),
-      },
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.conversations)
+        .where(eq(schema.conversations.id, id));
+      return row ? mapConversation(row) : null;
     });
   }
 
+  /** Búsqueda de sistema: la identidad ya implica canal y, por tanto, organización. */
+  async findByChannelIdentity(channelId: string, identityId: string): Promise<Conversation | null> {
+    const [row] = await this.db
+      .select()
+      .from(schema.conversations)
+      .where(and(
+        eq(schema.conversations.channelId, channelId),
+        eq(schema.conversations.identityId, identityId),
+      ));
+    return row ? mapConversation(row) : null;
+  }
+
+  async save(conversation: Conversation): Promise<void> {
+    await withTenant(this.db, conversation.organizationId, async (tx) => {
+      await tx
+        .insert(schema.conversations)
+        .values({
+          id: conversation.id,
+          organizationId: conversation.organizationId,
+          channelId: conversation.channelId,
+          contactId: conversation.contactId,
+          identityId: conversation.identityId,
+          automode: conversation.automode,
+          automodeReason: conversation.automodeReason,
+          version: conversation.version,
+          lastSeq: conversation.lastSeq,
+          lastMessageAt: conversation.lastMessageAt,
+          lastInboundAt: conversation.lastInboundAt,
+          assigneeMembershipId: conversation.assigneeMembershipId,
+          status: conversation.status,
+          unreadCount: conversation.unreadCount,
+        })
+        .onConflictDoUpdate({
+          target: schema.conversations.id,
+          set: {
+            automode: conversation.automode,
+            automodeReason: conversation.automodeReason,
+            version: conversation.version,
+            lastSeq: conversation.lastSeq,
+            lastMessageAt: conversation.lastMessageAt,
+            lastInboundAt: conversation.lastInboundAt,
+            assigneeMembershipId: conversation.assigneeMembershipId,
+            status: conversation.status,
+            unreadCount: conversation.unreadCount,
+            updatedAt: new Date(),
+          },
+        });
+    });
+  }
+
+  /**
+   * CAS: avanza `version` y `last_seq` solo si la fila sigue en el estado leído.
+   * Devuelve null si no hubo filas afectadas (versión obsoleta o automode distinto).
+   */
   async incrementSeqAndVersion(
     id: string,
     organizationId: string,
     expectedVersion: number | null,
     automode?: "AI_ON" | null,
   ): Promise<{ lastSeq: number; version: number } | null> {
-    const db = getDb();
-    const conditions = [eq(schema.conversations.id, id), eq(schema.conversations.organizationId, organizationId)];
-    if (expectedVersion !== null) {
-      conditions.push(eq(schema.conversations.version, expectedVersion));
-    }
-    if (automode === "AI_ON") {
-      conditions.push(eq(schema.conversations.automode, "AI_ON"));
-    }
-
-    const [row] = await db
-      .update(schema.conversations)
-      .set({
-        version: sql`${schema.conversations.version} + 1`,
-        lastSeq: sql`${schema.conversations.lastSeq} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(and(...conditions))
-      .returning({ lastSeq: schema.conversations.lastSeq, version: schema.conversations.version });
-
-    return row ? { lastSeq: Number(row.lastSeq), version: Number(row.version) } : null;
-  }
-
-  private mapConversation(row: any): Conversation {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      channelId: row.channelId,
-      contactId: row.contactId,
-      identityId: row.identityId,
-      automode: row.automode,
-      automodeReason: row.automodeReason,
-      version: Number(row.version),
-      lastSeq: Number(row.lastSeq),
-      lastMessageAt: row.lastMessageAt ? new Date(row.lastMessageAt) : null,
-      lastInboundAt: row.lastInboundAt ? new Date(row.lastInboundAt) : null,
-      assigneeMembershipId: row.assigneeMembershipId,
-      status: row.status,
-      unreadCount: row.unreadCount,
-      createdAt: new Date(row.createdAt),
-      updatedAt: new Date(row.updatedAt),
-    };
+    return withTenant(this.db, organizationId, async (tx) => {
+      const res = await casAdvanceConversation(tx, {
+        id,
+        organizationId,
+        expectedVersion,
+        requireAiOn: automode === "AI_ON",
+      });
+      return res ? { lastSeq: res.lastSeq, version: res.version } : null;
+    });
   }
 }
 
-// ---
-// ---
-// ---
+/** Paso CAS reutilizable dentro de una transacción ya abierta con contexto de tenant. */
+export async function casAdvanceConversation(
+  tx: Tx,
+  args: {
+    id: string;
+    organizationId: string;
+    expectedVersion: number | null;
+    requireAiOn: boolean;
+  },
+): Promise<{ lastSeq: number; version: number; rowCount: number } | null> {
+  const conditions = [
+    eq(schema.conversations.id, args.id),
+    eq(schema.conversations.organizationId, args.organizationId),
+  ];
+  if (args.expectedVersion !== null) {
+    conditions.push(eq(schema.conversations.version, args.expectedVersion));
+  }
+  if (args.requireAiOn) {
+    conditions.push(eq(schema.conversations.automode, "AI_ON"));
+  }
+
+  const rows = await tx
+    .update(schema.conversations)
+    .set({
+      version: sql`${schema.conversations.version} + 1`,
+      lastSeq: sql`${schema.conversations.lastSeq} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(and(...conditions))
+    .returning({ lastSeq: schema.conversations.lastSeq, version: schema.conversations.version });
+
+  const [row] = rows;
+  if (!row) return null;
+  return { lastSeq: Number(row.lastSeq), version: Number(row.version), rowCount: rows.length };
+}
+
+function mapConversation(row: ConversationRow): Conversation {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    channelId: row.channelId,
+    contactId: row.contactId,
+    identityId: row.identityId,
+    automode: row.automode,
+    automodeReason: row.automodeReason,
+    version: Number(row.version),
+    lastSeq: Number(row.lastSeq),
+    lastMessageAt: row.lastMessageAt,
+    lastInboundAt: row.lastInboundAt,
+    assigneeMembershipId: row.assigneeMembershipId,
+    status: row.status,
+    unreadCount: row.unreadCount,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Mensajes
+// ---------------------------------------------------------------------------
 
 export class DrizzleMessageRepository implements MessageRepository {
+  constructor(private readonly db: Db) {}
+
   async findById(id: string, organizationId: string): Promise<Message | null> {
-    const db = getDb();
-    const [row] = await db
-      .select()
-      .from(schema.messages)
-      .where(and(eq(schema.messages.id, id), eq(schema.messages.organizationId, organizationId)));
-    return row ? this.mapMessage(row) : null;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx.select().from(schema.messages).where(eq(schema.messages.id, id));
+      return row ? mapMessage(row) : null;
+    });
   }
 
-  async findByConversation(
-    conversationId: string,
-    organizationId: string,
-  ): Promise<Message[]> {
-    const db = getDb();
-    const rows = await db
-      .select()
-      .from(schema.messages)
-      .where(and(eq(schema.messages.conversationId, conversationId), eq(schema.messages.organizationId, organizationId)))
-      .orderBy(asc(schema.messages.seq));
-    return rows.map((r: any) => this.mapMessage(r));
+  async findByConversation(conversationId: string, organizationId: string): Promise<Message[]> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.conversationId, conversationId))
+        .orderBy(asc(schema.messages.seq));
+      return rows.map(mapMessage);
+    });
   }
 
+  /**
+   * Inserción idempotente: `unique (conversation_id, client_ref)`. Un reintento con la
+   * misma clave no crea una segunda fila ni altera la existente (doc 02, sección 10).
+   */
   async save(message: Message): Promise<void> {
-    const db = getDb();
-    await db.insert(schema.messages).values({
-      ...message,
-      contentType: message.contentType as any,
-    } as any).onConflictDoUpdate({
-      target: [schema.messages.conversationId, schema.messages.clientRef],
-      set: {
-        status: message.status,
-        providerMessageId: message.providerMessageId,
-        error: message.error,
-        sentAt: message.sentAt,
-        deliveredAt: message.deliveredAt,
-        readAt: message.readAt,
-        updatedAt: new Date(),
-      } as any,
+    await withTenant(this.db, message.organizationId, async (tx) => {
+      await tx
+        .insert(schema.messages)
+        .values({
+          id: message.id,
+          organizationId: message.organizationId,
+          conversationId: message.conversationId,
+          seq: message.seq,
+          direction: message.direction,
+          authorType: message.authorType,
+          authorMembershipId: message.authorMembershipId,
+          aiRunId: message.aiRunId,
+          contentType: message.contentType as MessageRow["contentType"],
+          body: message.body,
+          content: message.content,
+          status: message.status,
+          providerMessageId: message.providerMessageId,
+          clientRef: message.clientRef,
+          error: message.error,
+          sentAt: message.sentAt,
+          deliveredAt: message.deliveredAt,
+          readAt: message.readAt,
+          createdAt: message.createdAt,
+        })
+        .onConflictDoNothing({ target: [schema.messages.conversationId, schema.messages.clientRef] });
     });
   }
 
@@ -192,87 +263,78 @@ export class DrizzleMessageRepository implements MessageRepository {
     providerMessageId?: string | null,
     error?: unknown | null,
   ): Promise<void> {
-    const db = getDb();
-    await db.update(schema.messages)
-      .set({ status: status as any, providerMessageId, error } as any)
-      .where(and(eq(schema.messages.id, id), eq(schema.messages.organizationId, organizationId)));
-  }
-
-  private mapMessage(row: any): Message {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      conversationId: row.conversationId,
-      seq: Number(row.seq),
-      direction: row.direction,
-      authorType: row.authorType,
-      authorMembershipId: row.authorMembershipId,
-      aiRunId: row.aiRunId,
-      contentType: row.contentType,
-      body: row.body,
-      content: row.content,
-      status: row.status,
-      providerMessageId: row.providerMessageId,
-      clientRef: row.clientRef,
-      error: row.error,
-      sentAt: row.sentAt ? new Date(row.sentAt) : null,
-      deliveredAt: row.deliveredAt ? new Date(row.deliveredAt) : null,
-      readAt: row.readAt ? new Date(row.readAt) : null,
-      createdAt: new Date(row.createdAt),
-    };
+    const patch: Partial<typeof schema.messages.$inferInsert> = { status };
+    if (providerMessageId !== undefined) patch.providerMessageId = providerMessageId;
+    if (error !== undefined) patch.error = error;
+    await withTenant(this.db, organizationId, (tx) =>
+      tx.update(schema.messages).set(patch).where(eq(schema.messages.id, id)),
+    );
   }
 }
 
-// ---
-// ---
-// ---
+function mapMessage(row: MessageRow): Message {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    conversationId: row.conversationId,
+    seq: Number(row.seq),
+    direction: row.direction,
+    authorType: row.authorType,
+    authorMembershipId: row.authorMembershipId,
+    aiRunId: row.aiRunId,
+    contentType: row.contentType,
+    body: row.body,
+    content: row.content,
+    status: row.status,
+    providerMessageId: row.providerMessageId,
+    clientRef: row.clientRef,
+    error: row.error,
+    sentAt: row.sentAt,
+    deliveredAt: row.deliveredAt,
+    readAt: row.readAt,
+    createdAt: row.createdAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Outbox
+// ---------------------------------------------------------------------------
 
 export class DrizzleOutboxRepository implements OutboxRepository {
-  async claimPending(
-    limit: number,
-    claimedBy: string,
-    ttlSeconds: number,
-  ): Promise<OutboxItem[]> {
-    const db = getDb();
-    const now = new Date();
-    const claimedUntil = new Date(now.getTime() + ttlSeconds * 1000);
+  constructor(private readonly db: Db) {}
 
-    const rows = await db
+  /**
+   * Reclamo del relay (sistema, entre organizaciones). `FOR UPDATE SKIP LOCKED` evita que
+   * dos workers reclamen la misma fila y `limit` acota el lote.
+   */
+  async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<OutboxItem[]> {
+    const claimedUntil = new Date(Date.now() + ttlSeconds * 1000);
+    const rows = await this.db
       .update(schema.outbox)
-      .set({
-        status: "claimed",
-        claimedBy,
-        claimedUntil,
-      })
-      .where(
-        and(
-          or(
-            eq(schema.outbox.status, "pending"),
-            eq(schema.outbox.status, "retry"),
-          ),
-          sql`${schema.outbox.nextAttemptAt} <= ${now}`,
-        ),
-      )
+      .set({ status: "claimed", claimedBy, claimedUntil })
+      .where(sql`${schema.outbox.id} in (
+        select id from outbox
+         where status in ('pending', 'retry') and next_attempt_at <= now()
+         order by next_attempt_at
+         limit ${limit}
+         for update skip locked
+      )`)
       .returning();
-
-    rows.sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime());
-    return rows.slice(0, limit).map((r: any) => this.mapOutboxItem(r));
+    return rows
+      .sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime())
+      .map(mapOutboxItem);
   }
 
   async markDone(id: string): Promise<void> {
-    const db = getDb();
-    await db.update(schema.outbox)
-      .set({ status: "done", updatedAt: new Date() })
+    await this.db
+      .update(schema.outbox)
+      .set({ status: "done", claimedBy: null, claimedUntil: null, updatedAt: new Date() })
       .where(eq(schema.outbox.id, id));
   }
 
-  async markRetry(
-    id: string,
-    nextAttemptAt: Date,
-    error?: unknown | null,
-  ): Promise<void> {
-    const db = getDb();
-    await db.update(schema.outbox)
+  async markRetry(id: string, nextAttemptAt: Date, error?: unknown | null): Promise<void> {
+    await this.db
+      .update(schema.outbox)
       .set({
         status: "retry",
         nextAttemptAt,
@@ -286,8 +348,8 @@ export class DrizzleOutboxRepository implements OutboxRepository {
   }
 
   async markDead(id: string, error?: unknown | null): Promise<void> {
-    const db = getDb();
-    await db.update(schema.outbox)
+    await this.db
+      .update(schema.outbox)
       .set({
         status: "dead",
         lastError: error ?? null,
@@ -298,127 +360,155 @@ export class DrizzleOutboxRepository implements OutboxRepository {
       .where(eq(schema.outbox.id, id));
   }
 
-  async insert(
-    item: Omit<OutboxItem, "id" | "createdAt" | "updatedAt">,
-  ): Promise<string> {
-    const db = getDb();
-    const [row] = await db.insert(schema.outbox).values({
-      ...item,
-      claimedBy: null,
-      claimedUntil: null,
-      lastError: null,
-    }).returning({ id: schema.outbox.id });
-    if (!row) throw new Error("Failed to insert outbox item");
-    return row.id;
-  }
+  /**
+   * Inserción idempotente por `(kind, dedupe_key)`. Si ya existe, devuelve el id existente
+   * y no crea otra fila.
+   */
+  async insert(item: Omit<OutboxItem, "id" | "createdAt" | "updatedAt">): Promise<string> {
+    return withTenant(this.db, item.organizationId, async (tx) => {
+      const [created] = await tx
+        .insert(schema.outbox)
+        .values({
+          organizationId: item.organizationId,
+          aggregateType: item.aggregateType,
+          aggregateId: item.aggregateId,
+          kind: item.kind,
+          payload: item.payload,
+          dedupeKey: item.dedupeKey,
+          status: item.status,
+          attempts: item.attempts,
+          nextAttemptAt: item.nextAttemptAt,
+          claimedBy: null,
+          claimedUntil: null,
+          lastError: null,
+        })
+        .onConflictDoNothing({ target: [schema.outbox.kind, schema.outbox.dedupeKey] })
+        .returning({ id: schema.outbox.id });
+      if (created) return created.id;
 
-  private mapOutboxItem(row: any): OutboxItem {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      aggregateType: row.aggregateType,
-      aggregateId: row.aggregateId,
-      kind: row.kind,
-      payload: row.payload,
-      dedupeKey: row.dedupeKey,
-      status: row.status,
-      attempts: row.attempts,
-      nextAttemptAt: new Date(row.nextAttemptAt),
-      claimedBy: row.claimedBy,
-      claimedUntil: row.claimedUntil ? new Date(row.claimedUntil) : null,
-      lastError: row.lastError,
-      createdAt: new Date(row.createdAt),
-      updatedAt: new Date(row.updatedAt),
-    };
+      const [existing] = await tx
+        .select({ id: schema.outbox.id })
+        .from(schema.outbox)
+        .where(and(eq(schema.outbox.kind, item.kind), eq(schema.outbox.dedupeKey, item.dedupeKey)));
+      if (!existing) throw new Error("outbox: conflicto sin fila existente");
+      return existing.id;
+    });
   }
 }
 
-// ---
-// ---
-// ---
+function mapOutboxItem(row: OutboxRow): OutboxItem {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    aggregateType: row.aggregateType,
+    aggregateId: row.aggregateId,
+    kind: row.kind,
+    payload: row.payload,
+    dedupeKey: row.dedupeKey,
+    status: row.status,
+    attempts: row.attempts,
+    nextAttemptAt: row.nextAttemptAt,
+    claimedBy: row.claimedBy,
+    claimedUntil: row.claimedUntil,
+    lastError: row.lastError,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Eventos de entrada (idempotencia de ingesta)
+// ---------------------------------------------------------------------------
 
 export class DrizzleInboundEventRepository implements InboundEventRepository {
+  constructor(private readonly db: Db) {}
+
+  /** Un solo `INSERT ... ON CONFLICT DO NOTHING`: sin ventana entre comprobar e insertar. */
   async insertIdempotent(
     event: Omit<InboundEvent, "id" | "receivedAt" | "attempts" | "lastError">,
   ): Promise<{ inserted: boolean; id: string }> {
-    const db = getDb();
-    const [existing] = await db
-      .select({ id: schema.inboundEvents.id })
-      .from(schema.inboundEvents)
-      .where(and(
-        eq(schema.inboundEvents.channelId, event.channelId),
-        eq(schema.inboundEvents.providerEventId, event.providerEventId),
-      ));
+    return withTenant(this.db, event.organizationId, async (tx) => {
+      const [created] = await tx
+        .insert(schema.inboundEvents)
+        .values({
+          organizationId: event.organizationId,
+          channelId: event.channelId,
+          providerEventId: event.providerEventId,
+          payloadRaw: event.payloadRaw,
+          signatureVerified: event.signatureVerified,
+          receivedAt: new Date(),
+          processedAt: null,
+          attempts: 0,
+          lastError: null,
+        })
+        .onConflictDoNothing({ target: [schema.inboundEvents.channelId, schema.inboundEvents.providerEventId] })
+        .returning({ id: schema.inboundEvents.id });
+      if (created) return { inserted: true, id: created.id };
 
-    if (existing) {
+      const [existing] = await tx
+        .select({ id: schema.inboundEvents.id })
+        .from(schema.inboundEvents)
+        .where(and(
+          eq(schema.inboundEvents.channelId, event.channelId),
+          eq(schema.inboundEvents.providerEventId, event.providerEventId),
+        ));
+      if (!existing) throw new Error("inbound_events: conflicto sin fila existente");
       return { inserted: false, id: existing.id };
-    }
-
-    const [row] = await db.insert(schema.inboundEvents).values({
-      ...event,
-      receivedAt: new Date(),
-      processedAt: null,
-      attempts: 0,
-      lastError: null,
-    }).returning({ id: schema.inboundEvents.id });
-
-    if (!row) throw new Error("Failed to insert inbound event");
-    return { inserted: true, id: row.id };
+    });
   }
 
   async markProcessed(id: string): Promise<void> {
-    const db = getDb();
-    await db.update(schema.inboundEvents)
+    await this.db
+      .update(schema.inboundEvents)
       .set({ processedAt: new Date() })
       .where(eq(schema.inboundEvents.id, id));
   }
 
+  /** Sistema: reintentos de eventos pendientes entre organizaciones. */
   async findUnprocessed(olderThanMinutes: number): Promise<InboundEvent[]> {
-    const db = getDb();
     const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000);
-    const rows = await db
+    const rows = await this.db
       .select()
       .from(schema.inboundEvents)
       .where(and(
-        sql`${schema.inboundEvents.processedAt} IS NULL`,
+        sql`${schema.inboundEvents.processedAt} is null`,
         sql`${schema.inboundEvents.receivedAt} < ${cutoff}`,
       ));
-    return rows.map((r: any) => this.mapInboundEvent(r));
-  }
-
-  private mapInboundEvent(row: any): InboundEvent {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      channelId: row.channelId,
-      providerEventId: row.providerEventId,
-      payloadRaw: row.payloadRaw,
-      signatureVerified: row.signatureVerified,
-      receivedAt: new Date(row.receivedAt),
-      processedAt: row.processedAt ? new Date(row.processedAt) : null,
-      attempts: row.attempts,
-      lastError: row.lastError,
-    };
+    return rows.map(mapInboundEvent);
   }
 }
 
-// ---
-// ---
-// ---
+function mapInboundEvent(row: InboundRow): InboundEvent {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    channelId: row.channelId,
+    providerEventId: row.providerEventId,
+    payloadRaw: row.payloadRaw,
+    signatureVerified: row.signatureVerified,
+    receivedAt: row.receivedAt,
+    processedAt: row.processedAt,
+    attempts: row.attempts,
+    lastError: row.lastError,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Contactos
+// ---------------------------------------------------------------------------
 
 export class DrizzleContactRepository implements ContactRepository {
+  constructor(private readonly db: Db) {}
+
   async findById(id: string, organizationId: string): Promise<Contact | null> {
-    const db = getDb();
-    const [row] = await db
-      .select()
-      .from(schema.contacts)
-      .where(and(eq(schema.contacts.id, id), eq(schema.contacts.organizationId, organizationId)));
-    return row ? this.mapContact(row) : null;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx.select().from(schema.contacts).where(eq(schema.contacts.id, id));
+      return row ? mapContact(row) : null;
+    });
   }
 
   async upsert(contact: Contact): Promise<void> {
-    const db = getDb();
-    await db.insert(schema.contacts).values({
+    const values = {
       id: contact.id,
       organizationId: contact.organizationId,
       displayName: contact.displayName,
@@ -427,107 +517,122 @@ export class DrizzleContactRepository implements ContactRepository {
       tags: contact.tags,
       stageId: contact.stageId,
       projectId: contact.projectId,
-      segment: contact.segment as any,
+      segment: contact.segment as ContactRow["segment"],
       notesPinned: contact.notesPinned,
-    }).onConflictDoUpdate({
-      target: schema.contacts.id,
-      set: {
-        displayName: contact.displayName,
-        phoneE164: contact.phoneE164,
-        email: contact.email,
-        tags: contact.tags,
-        stageId: contact.stageId,
-        projectId: contact.projectId,
-        segment: contact.segment as any,
-        notesPinned: contact.notesPinned,
-        updatedAt: new Date(),
-      },
+    };
+    await withTenant(this.db, contact.organizationId, (tx) =>
+      tx
+        .insert(schema.contacts)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.contacts.id,
+          set: { ...values, updatedAt: new Date() },
+        }),
+    );
+  }
+}
+
+function mapContact(row: ContactRow): Contact {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    displayName: row.displayName,
+    phoneE164: row.phoneE164,
+    email: row.email,
+    tags: row.tags,
+    stageId: row.stageId,
+    projectId: row.projectId,
+    segment: row.segment,
+    notesPinned: row.notesPinned,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// IA: ejecuciones y borradores
+// ---------------------------------------------------------------------------
+
+export class DrizzleAiRunRepository implements AiRunRepository {
+  constructor(private readonly db: Db) {}
+
+  async create(run: Omit<AiRun, "id" | "createdAt">): Promise<string> {
+    return withTenant(this.db, run.organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(schema.aiRuns)
+        .values({
+          organizationId: run.organizationId,
+          conversationId: run.conversationId,
+          triggeringMessageId: run.triggeringMessageId,
+          stage: run.stage as AiRunRow["stage"],
+          promptVersionId: run.promptVersionId,
+          modelProfileId: run.modelProfileId,
+          inputHash: run.inputHash,
+          input: run.input,
+          output: run.output,
+          status: run.status as AiRunRow["status"],
+          inputTokens: run.inputTokens,
+          outputTokens: run.outputTokens,
+          costMicroUsd: run.costMicroUsd === null ? null : Number(run.costMicroUsd),
+          latencyMs: run.latencyMs,
+          error: run.error,
+          finishedAt: run.finishedAt,
+        })
+        .returning({ id: schema.aiRuns.id });
+      if (!row) throw new Error("ai_runs: insert sin fila");
+      return row.id;
     });
   }
 
-  private mapContact(row: any): Contact {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      displayName: row.displayName,
-      phoneE164: row.phoneE164,
-      email: row.email,
-      tags: row.tags || [],
-      stageId: row.stageId,
-      projectId: row.projectId,
-      segment: row.segment,
-      notesPinned: row.notesPinned,
-      createdAt: new Date(row.createdAt),
-      updatedAt: new Date(row.updatedAt),
-    };
-  }
-}
-
-// ---
-// ---
-// ---
-
-export class DrizzleAiRunRepository implements AiRunRepository {
-  async create(run: Omit<AiRun, "id" | "createdAt">): Promise<string> {
-    const db = getDb();
-    const [row] = await db.insert(schema.aiRuns).values({
-      ...run,
-      costMicroUsd: run.costMicroUsd ? Number(run.costMicroUsd) : null,
-    } as any).returning({ id: schema.aiRuns.id });
-    if (!row) throw new Error("Failed to insert ai run");
-    return row.id;
-  }
-
+  /** Sistema: actualización por id de ejecución (el id identifica la organización en el job). */
   async finish(
     id: string,
-    patch: Partial<
-      Pick<
-        AiRun,
-        | "output"
-        | "status"
-        | "error"
-        | "finishedAt"
-        | "latencyMs"
-        | "inputTokens"
-        | "outputTokens"
-        | "costMicroUsd"
-      >
-    >,
+    patch: Partial<Pick<AiRun, "output" | "status" | "error" | "finishedAt" | "latencyMs" | "inputTokens" | "outputTokens" | "costMicroUsd">>,
   ): Promise<void> {
-    const db = getDb();
-    await db.update(schema.aiRuns)
-      .set({
-        ...patch,
-        finishedAt: patch.status ? new Date() : undefined,
-      } as any)
-      .where(eq(schema.aiRuns.id, id));
+    const set: Partial<typeof schema.aiRuns.$inferInsert> = {};
+    if (patch.output !== undefined) set.output = patch.output;
+    if (patch.status !== undefined) set.status = patch.status as AiRunRow["status"];
+    if (patch.error !== undefined) set.error = patch.error;
+    if (patch.latencyMs !== undefined) set.latencyMs = patch.latencyMs;
+    if (patch.inputTokens !== undefined) set.inputTokens = patch.inputTokens;
+    if (patch.outputTokens !== undefined) set.outputTokens = patch.outputTokens;
+    if (patch.costMicroUsd !== undefined) set.costMicroUsd = patch.costMicroUsd === null ? null : Number(patch.costMicroUsd);
+    set.finishedAt = patch.finishedAt ?? (patch.status ? new Date() : undefined);
+    await this.db.update(schema.aiRuns).set(set).where(eq(schema.aiRuns.id, id));
   }
 }
 
-// ---
-// ---
-// ---
-
 export class DrizzleAiDraftRepository implements AiDraftRepository {
+  constructor(private readonly db: Db) {}
+
   async create(draft: Omit<AiDraft, "id" | "createdAt">): Promise<string> {
-    const db = getDb();
-    const [row] = await db.insert(schema.aiDrafts).values({
-      ...draft,
-      status: draft.status as any,
-    } as any).returning({ id: schema.aiDrafts.id });
-    if (!row) throw new Error("Failed to insert ai draft");
-    return row.id;
+    return withTenant(this.db, draft.organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(schema.aiDrafts)
+        .values({
+          organizationId: draft.organizationId,
+          conversationId: draft.conversationId,
+          messageId: draft.messageId,
+          aiRunId: draft.aiRunId,
+          reason: draft.reason,
+          body: draft.body,
+          actions: draft.actions,
+          status: draft.status as AiDraftRow["status"],
+          decidedByMembershipId: draft.decidedByMembershipId,
+          decidedAt: draft.decidedAt,
+        })
+        .returning({ id: schema.aiDrafts.id });
+      if (!row) throw new Error("ai_drafts: insert sin fila");
+      return row.id;
+    });
   }
 
-  async updateStatus(
-    id: string,
-    status: string,
-    decidedBy?: string | null,
-  ): Promise<void> {
-    const db = getDb();
-    await db.update(schema.aiDrafts)
+  /** Sistema: decisión por id de borrador. */
+  async updateStatus(id: string, status: string, decidedBy?: string | null): Promise<void> {
+    await this.db
+      .update(schema.aiDrafts)
       .set({
-        status: status as any,
+        status: status as AiDraftRow["status"],
         decidedByMembershipId: decidedBy ?? null,
         decidedAt: decidedBy ? new Date() : null,
       })
@@ -535,211 +640,266 @@ export class DrizzleAiDraftRepository implements AiDraftRepository {
   }
 }
 
-// ---
-// ---
-// ---
+// ---------------------------------------------------------------------------
+// Catálogo
+// ---------------------------------------------------------------------------
 
 export class DrizzleCatalogRepository implements CatalogRepository {
-  async search(
-    organizationId: string,
-    query: string,
-    limit: number = 10,
-  ): Promise<CatalogItem[]> {
-    const db = getDb();
-    const q = `%${query}%`;
-    const rows = await db
-      .select()
-      .from(schema.catalogItems)
-      .where(and(
-        eq(schema.catalogItems.organizationId, organizationId),
-        or(
-          ilike(schema.catalogItems.name, q),
-          ilike(schema.catalogItems.sku, q),
-          ilike(schema.catalogItems.category, q),
-        ),
-      ))
-      .limit(limit);
-    return rows.map((r: any) => this.mapCatalogItem(r));
+  constructor(private readonly db: Db) {}
+
+  async search(organizationId: string, query: string, limit: number = 10): Promise<CatalogItem[]> {
+    const pattern = `%${escapeLike(query)}%`;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(schema.catalogItems)
+        .where(or(
+          ilike(schema.catalogItems.name, pattern),
+          ilike(schema.catalogItems.sku, pattern),
+          ilike(schema.catalogItems.category, pattern),
+        ))
+        .orderBy(asc(schema.catalogItems.name))
+        .limit(limit);
+      return rows.map(mapCatalogItem);
+    });
   }
 
   async getById(id: string, organizationId: string): Promise<CatalogItem | null> {
-    const db = getDb();
-    const [row] = await db
-      .select()
-      .from(schema.catalogItems)
-      .where(and(eq(schema.catalogItems.id, id), eq(schema.catalogItems.organizationId, organizationId)));
-    return row ? this.mapCatalogItem(row) : null;
-  }
-
-  async upsert(item: Omit<CatalogItem, "updatedAt">): Promise<void> {
-    const db = getDb();
-    await db.insert(schema.catalogItems).values({
-      ...item,
-      updatedAt: new Date(),
-      status: item.status as any,
-      priceMinor: item.priceMinor ? Number(item.priceMinor) : null,
-    } as any).onConflictDoUpdate({
-      target: [schema.catalogItems.dataSourceId, schema.catalogItems.externalId],
-      set: {
-        name: item.name,
-        description: item.description,
-        category: item.category,
-        unit: item.unit,
-        priceMinor: item.priceMinor ? Number(item.priceMinor) : null,
-        currency: item.currency,
-        attributes: item.attributes,
-        status: item.status as any,
-        sourceUpdatedAt: item.sourceUpdatedAt,
-        contentHash: item.contentHash,
-        updatedAt: new Date(),
-      },
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx.select().from(schema.catalogItems).where(eq(schema.catalogItems.id, id));
+      return row ? mapCatalogItem(row) : null;
     });
   }
 
-  private mapCatalogItem(row: any): CatalogItem {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      dataSourceId: row.dataSourceId,
-      externalId: row.externalId,
-      sku: row.sku,
-      name: row.name,
-      description: row.description,
-      category: row.category,
-      unit: row.unit,
-      priceMinor: row.priceMinor ? BigInt(row.priceMinor) : null,
-      currency: row.currency,
-      attributes: row.attributes,
-      status: row.status,
-      sourceUpdatedAt: row.sourceUpdatedAt ? new Date(row.sourceUpdatedAt) : null,
-      contentHash: row.contentHash,
-      updatedAt: new Date(row.updatedAt),
+  /** Upsert por id. El índice `(data_source_id, external_id)` protege las filas con fuente. */
+  async upsert(item: Omit<CatalogItem, "updatedAt">): Promise<void> {
+    const values = {
+      id: item.id,
+      organizationId: item.organizationId,
+      dataSourceId: item.dataSourceId,
+      externalId: item.externalId,
+      sku: item.sku,
+      name: item.name,
+      description: item.description,
+      category: item.category,
+      unit: item.unit,
+      priceMinor: item.priceMinor === null ? null : Number(item.priceMinor),
+      currency: item.currency,
+      attributes: item.attributes as Record<string, unknown>,
+      status: item.status as CatalogRow["status"],
+      sourceUpdatedAt: item.sourceUpdatedAt,
+      contentHash: item.contentHash,
     };
+    await withTenant(this.db, item.organizationId, (tx) =>
+      tx
+        .insert(schema.catalogItems)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.catalogItems.id,
+          set: { ...values, updatedAt: new Date() },
+        }),
+    );
   }
 }
 
-// ---
-// ---
-// ---
+function mapCatalogItem(row: CatalogRow): CatalogItem {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    dataSourceId: row.dataSourceId,
+    externalId: row.externalId,
+    sku: row.sku,
+    name: row.name,
+    description: row.description,
+    category: row.category,
+    unit: row.unit,
+    priceMinor: row.priceMinor === null ? null : BigInt(row.priceMinor),
+    currency: row.currency,
+    attributes: row.attributes,
+    status: row.status,
+    sourceUpdatedAt: row.sourceUpdatedAt,
+    contentHash: row.contentHash,
+    updatedAt: row.updatedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Proyectos, etapas y secretos
+// ---------------------------------------------------------------------------
 
 export class DrizzleProjectRepository implements ProjectRepository {
+  constructor(private readonly db: Db) {}
+
   async listByOrganization(organizationId: string): Promise<Project[]> {
-    const db = getDb();
-    const rows = await db
-      .select()
-      .from(schema.projects)
-      .where(eq(schema.projects.organizationId, organizationId));
-    return rows.map((r: any) => this.mapProject(r));
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(schema.projects)
+        .orderBy(asc(schema.projects.name));
+      return rows.map(mapProject);
+    });
   }
 
   async save(project: Project): Promise<void> {
-    const db = getDb();
-    await db.insert(schema.projects).values({
+    const values = {
       id: project.id,
       organizationId: project.organizationId,
       name: project.name,
-      kind: project.kind as any,
-      status: project.status as any,
-      metadata: project.metadata,
-    }).onConflictDoUpdate({
-      target: schema.projects.id,
-      set: {
-        name: project.name,
-        kind: project.kind as any,
-        status: project.status as any,
-        metadata: project.metadata,
-        updatedAt: new Date(),
-      },
+      kind: project.kind as ProjectRow["kind"],
+      status: project.status as ProjectRow["status"],
+      metadata: project.metadata as Record<string, unknown>,
+    };
+    await withTenant(this.db, project.organizationId, (tx) =>
+      tx
+        .insert(schema.projects)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.projects.id,
+          set: { ...values, updatedAt: new Date() },
+        }),
+    );
+  }
+}
+
+function mapProject(row: ProjectRow): Project {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    name: row.name,
+    kind: row.kind,
+    status: row.status,
+    metadata: row.metadata,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export class DrizzlePipelineStageRepository implements PipelineStageRepository {
+  constructor(private readonly db: Db) {}
+
+  async listByOrganization(organizationId: string): Promise<PipelineStage[]> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(schema.pipelineStages)
+        .orderBy(asc(schema.pipelineStages.position));
+      return rows.map(mapStage);
     });
   }
 
-  private mapProject(row: any): Project {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      name: row.name,
-      kind: row.kind,
-      status: row.status,
-      metadata: row.metadata,
-      createdAt: new Date(row.createdAt),
-      updatedAt: new Date(row.updatedAt),
+  /** Alta o actualización de una etapa (no forma parte del puerto; lo usan seed y pruebas). */
+  async save(stage: PipelineStage): Promise<void> {
+    const values = {
+      id: stage.id,
+      organizationId: stage.organizationId,
+      name: stage.name,
+      position: stage.position,
+      kind: stage.kind as StageRow["kind"],
     };
+    await withTenant(this.db, stage.organizationId, (tx) =>
+      tx
+        .insert(schema.pipelineStages)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.pipelineStages.id,
+          set: { name: values.name, position: values.position, kind: values.kind },
+        }),
+    );
   }
 }
 
-// ---
-// ---
-// ---
-
-export class DrizzlePipelineStageRepository implements PipelineStageRepository {
-  async listByOrganization(organizationId: string): Promise<PipelineStage[]> {
-    const db = getDb();
-    const rows = await db
-      .select()
-      .from(schema.pipelineStages)
-      .where(eq(schema.pipelineStages.organizationId, organizationId))
-      .orderBy(asc(schema.pipelineStages.position));
-    return rows.map((r: any) => this.mapPipelineStage(r));
-  }
-
-  private mapPipelineStage(row: any): PipelineStage {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      name: row.name,
-      position: row.position,
-      kind: row.kind,
-    };
-  }
+function mapStage(row: StageRow): PipelineStage {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    name: row.name,
+    position: row.position,
+    kind: row.kind,
+  };
 }
-
-// ---
-// ---
-// ---
 
 export class DrizzleSecretRepository implements SecretRepository {
-  async getByName(
-    organizationId: string,
-    name: string,
-  ): Promise<Secret | null> {
-    const db = getDb();
-    const [row] = await db
-      .select()
-      .from(schema.secrets)
-      .where(and(
-        eq(schema.secrets.organizationId, organizationId),
-        eq(schema.secrets.name, name),
-        sql`${schema.secrets.revokedAt} IS NULL`,
-      ));
-    return row ? this.mapSecret(row) : null;
+  constructor(private readonly db: Db) {}
+
+  /** Solo devuelve secretos activos (`revoked_at is null`). */
+  async getByName(organizationId: string, name: string): Promise<Secret | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.secrets)
+        .where(and(eq(schema.secrets.name, name), sql`${schema.secrets.revokedAt} is null`))
+        .orderBy(desc(schema.secrets.createdAt))
+        .limit(1);
+      return row ? mapSecret(row) : null;
+    });
   }
 
-  async save(
-    secret: Omit<Secret, "id" | "createdAt">,
-  ): Promise<string> {
-    const db = getDb();
-    const [row] = await db.insert(schema.secrets).values({
-      ...secret,
-      ciphertext: (secret.ciphertext as Buffer).toString("base64"),
-      iv: (secret.iv as Buffer).toString("base64"),
-      authTag: (secret.authTag as Buffer).toString("base64"),
-      ownerType: "platform",
-      ownerId: null,
-    }).returning({ id: schema.secrets.id });
-    if (!row) throw new Error("Failed to insert secret");
-    return row.id;
+  async save(secret: Omit<Secret, "id" | "createdAt">): Promise<string> {
+    return withTenant(this.db, secret.organizationId, async (tx) => {
+      const [row] = await tx
+        .insert(schema.secrets)
+        .values({
+          organizationId: secret.organizationId,
+          name: secret.name,
+          ownerType: "platform",
+          ownerId: null,
+          ciphertext: secret.ciphertext.toString("base64"),
+          iv: secret.iv.toString("base64"),
+          authTag: secret.authTag.toString("base64"),
+          keyVersion: secret.keyVersion,
+          fingerprint: secret.fingerprint,
+        })
+        .returning({ id: schema.secrets.id });
+      if (!row) throw new Error("secrets: insert sin fila");
+      return row.id;
+    });
   }
+}
 
-  private mapSecret(row: any): Secret {
-    return {
-      id: row.id,
-      organizationId: row.organizationId,
-      name: row.name,
-      ciphertext: Buffer.from(row.ciphertext, "base64"),
-      iv: Buffer.from(row.iv, "base64"),
-      authTag: Buffer.from(row.authTag, "base64"),
-      keyVersion: row.keyVersion,
-      fingerprint: row.fingerprint,
-    };
-  }
+function mapSecret(row: SecretRow): Secret {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    name: row.name,
+    ciphertext: Buffer.from(row.ciphertext, "base64"),
+    iv: Buffer.from(row.iv, "base64"),
+    authTag: Buffer.from(row.authTag, "base64"),
+    keyVersion: row.keyVersion,
+    fingerprint: row.fingerprint,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Composición
+// ---------------------------------------------------------------------------
+
+/** Conjunto de repositorios Drizzle, con la misma forma que `ApplicationPorts` de core. */
+export interface DrizzleRepositories {
+  conversations: DrizzleConversationRepository;
+  messages: DrizzleMessageRepository;
+  outbox: DrizzleOutboxRepository;
+  inboundEvents: DrizzleInboundEventRepository;
+  contacts: DrizzleContactRepository;
+  aiRuns: DrizzleAiRunRepository;
+  aiDrafts: DrizzleAiDraftRepository;
+  catalog: DrizzleCatalogRepository;
+  projects: DrizzleProjectRepository;
+  pipelineStages: DrizzlePipelineStageRepository;
+  secrets: DrizzleSecretRepository;
+}
+
+export function createRepositories(db: Db): DrizzleRepositories {
+  return {
+    conversations: new DrizzleConversationRepository(db),
+    messages: new DrizzleMessageRepository(db),
+    outbox: new DrizzleOutboxRepository(db),
+    inboundEvents: new DrizzleInboundEventRepository(db),
+    contacts: new DrizzleContactRepository(db),
+    aiRuns: new DrizzleAiRunRepository(db),
+    aiDrafts: new DrizzleAiDraftRepository(db),
+    catalog: new DrizzleCatalogRepository(db),
+    projects: new DrizzleProjectRepository(db),
+    pipelineStages: new DrizzlePipelineStageRepository(db),
+    secrets: new DrizzleSecretRepository(db),
+  };
 }

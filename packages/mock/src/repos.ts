@@ -96,14 +96,16 @@ export class MemoryMessageRepository implements MessageRepository {
     conversationId: string,
     organizationId: string,
   ): Promise<Message[]> {
-    return (this.byConversation.get(conversationId) ?? []).filter(
-      (m) => m.organizationId === organizationId,
-    );
+    return (this.byConversation.get(conversationId) ?? [])
+      .filter((m) => m.organizationId === organizationId)
+      .sort((a, b) => a.seq - b.seq);
   }
 
+  /** Idempotente por (conversationId, clientRef): un reintento no crea otra fila. */
   async save(message: Message): Promise<void> {
-    this.items.set(message.id, { ...message });
     const list = this.byConversation.get(message.conversationId) ?? [];
+    if (list.some((m) => m.clientRef === message.clientRef)) return;
+    this.items.set(message.id, { ...message });
     list.push({ ...message });
     this.byConversation.set(message.conversationId, list);
   }
@@ -191,9 +193,15 @@ export class MemoryOutboxRepository implements OutboxRepository {
     this.items.set(id, { ...item });
   }
 
+  /** Idempotente por (kind, dedupeKey): devuelve el id existente si ya hay un item. */
   async insert(
     item: Omit<OutboxItem, "id" | "createdAt" | "updatedAt">,
   ): Promise<string> {
+    for (const existing of this.items.values()) {
+      if (existing.kind === item.kind && existing.dedupeKey === item.dedupeKey) {
+        return existing.id;
+      }
+    }
     const id = uuid();
     const now = new Date();
     const full: OutboxItem = {
@@ -398,9 +406,9 @@ export class MemoryPipelineStageRepository implements PipelineStageRepository {
   private items = new Map<string, PipelineStage>();
 
   async listByOrganization(organizationId: string): Promise<PipelineStage[]> {
-    return [...this.items.values()].filter(
-      (s) => s.organizationId === organizationId,
-    );
+    return [...this.items.values()]
+      .filter((s) => s.organizationId === organizationId)
+      .sort((a, b) => a.position - b.position);
   }
 
   /** Helper de mock para sembrar etapas. */

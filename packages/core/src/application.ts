@@ -14,7 +14,7 @@ import type {
   DeliveryReceipt,
 } from "./domain";
 import type { InboundEventV1, MessageStatus } from "@agency/contracts";
-import type { Result } from "./ports";
+import type { Result, UnitOfWork } from "./ports";
 import type { CrmPorts } from "./crm/ports";
 
 /* ------------------------------------------------------------------ */
@@ -300,7 +300,29 @@ export type MessagingPorts = Pick<
   "conversations" | "messages" | "outbox"
 >;
 
-export interface ApplicationPorts extends CrmPorts {
+/**
+ * Repositorios que los casos de uso multi-paso escriben dentro de una unidad de trabajo
+ * (ver `UnitOfWork` en ports.ts). Cada implementación de `uow.run` les da la misma instancia
+ * ligada a la transacción.
+ */
+export interface TxRepos {
+  conversations: ConversationRepository;
+  messages: MessageRepository;
+  receipts: MessageReceiptRepository;
+  outbox: OutboxRepository;
+  inboundEvents: InboundEventRepository;
+  contacts: ContactRepository;
+  catalog: CatalogRepository;
+  quotes: QuoteRepository;
+  aiDrafts: AiDraftRepository & AiDraftReads;
+}
+
+/** Dependencia de unidad de trabajo para los casos de uso que escriben varias tablas. */
+export interface UowPorts {
+  uow: UnitOfWork<TxRepos>;
+}
+
+export interface ApplicationPorts extends CrmPorts, UowPorts {
   conversations: ConversationRepository;
   messages: MessageRepository;
   outbox: OutboxRepository;

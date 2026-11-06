@@ -18,6 +18,7 @@ import {
   T0,
   emptyPorts,
   newConversation,
+  withUow,
 } from "./fakes";
 
 const POLICY: RetryPolicy = { maxAttempts: 3, baseDelayMs: 1_000, maxDelayMs: 8_000 };
@@ -67,7 +68,7 @@ describe("shouldRetry: transitorio y con intentos restantes", () => {
 function setupRelay() {
   const clock = new FixedClock(T0);
   const outbox = new FakeOutbox(() => clock.now());
-  const ports = { ...emptyPorts(), outbox };
+  const ports = withUow({ ...emptyPorts(), outbox });
   const ids = new SequentialIds();
   const deps = { ...ports, clock, ids, retry: POLICY, random: MIN };
   const conv = newConversation({ channelId: CHANNEL, lastInboundAt: new Date(T0.getTime() - 3_600_000) });

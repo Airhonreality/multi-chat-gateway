@@ -9,6 +9,7 @@ import type {
   OutboxRepository,
   ProjectRepository,
   CatalogRepository,
+  UowPorts,
 } from "../application";
 import type { Clock, IdGenerator, LLMPort } from "../ports";
 import { budgetState, utcDay, type PricingByRole } from "./budget";
@@ -50,7 +51,7 @@ export interface AiPipelineConfig {
 
 export const DEFAULT_PIPELINE_TIMEOUTS = { timeoutMs: 5_000, totalTimeoutMs: 20_000 } as const;
 
-export interface AiPipelinePorts {
+export interface AiPipelinePorts extends UowPorts {
   conversations: ConversationRepository;
   messages: MessageRepository;
   contacts: ContactRepository;
@@ -206,6 +207,7 @@ async function executeStages(
         messages: ports.messages,
         outbox: ports.outbox,
         aiDrafts: ports.aiDrafts,
+        uow: ports.uow,
         clock: ports.clock,
         ids: ports.ids,
       },

@@ -1,0 +1,23 @@
+# Postgres 17 local para E5 (modo live). Solo desarrollo: en producción la base es Neon
+# y se configura cambiando DATABASE_URL. Las credenciales de abajo son de desarrollo local.
+# Uso: pnpm db:up  (espera a que esté listo)  ·  pnpm db:down
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agency}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agency_dev_local}
+      POSTGRES_DB: ${POSTGRES_DB:-agency}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - agency_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agency} -d ${POSTGRES_DB:-agency}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  agency_pgdata:

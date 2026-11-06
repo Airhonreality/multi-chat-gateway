@@ -12,7 +12,7 @@ Las etapas E1 a E12 tienen código y pruebas, pero **no todas las puertas se cum
 | E2 | Arranque mock, casos de uso, contrato | **Cumplida.** |
 | E3 | E2E y Storybook en mock | **Cumplida** en mock. UI sin aprobación de E4. |
 | E4 | Firma del equipo de usabilidad | **Pendiente humano.** Ningún agente puede firmarla. |
-| E5 | UI funciona con `DATA_MODE=live` sin cambios | **No cumplida.** `apps/web/src/lib/runtime.ts` dice que live no tiene adaptadores de bandeja. Las repos Drizzle existen y pasan la suite de contrato, pero el contenedor de la app no las usa. Falta `MessageReceiptRepository` en `packages/db`. |
+| E5 | UI funciona con `DATA_MODE=live` sin cambios | **Parcial.** Postgres real validado por `DATABASE_URL` (docker-compose, Postgres 17): RLS, CAS de despacho y automode, idempotencia de ingesta, atomicidad de casos de uso multi-paso y flujo live completo (`*.pg.test.ts`, 19 pruebas). Neon real no verificado. **Pendiente:** `apps/web` aún no usa el contenedor live (`runtime.ts`), y `pnpm typecheck` falla en 2 líneas de web que dependen de la nueva firma (ver `docs/decisions/e5-base-de-datos.md`, §12). |
 | E6 | Jobs y realtime | Cumplida en dev con SSE local. **Ably diferido a E12** (decisión del titular). Inngest CLI real no ejecutado. |
 | E7 | Canal cloud-api | Adaptador y webhook con fixtures. **Sin Meta real.** Estados de entrega aplicados por `providerMessageId`, pero sin persistencia real. Un recibo que llega antes de guardar el wamid se pierde. |
 | E8 | Baileys (opcional) | **No iniciado.** Requiere número desechable y aceptación de riesgo del titular. |

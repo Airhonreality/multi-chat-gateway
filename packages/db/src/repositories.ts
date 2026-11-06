@@ -1003,7 +1003,8 @@ export class DrizzleMessageReceiptRepository implements MessageReceiptRepository
           eq(schema.messages.providerMessageId, providerMessageId),
           eq(schema.messages.organizationId, organizationId),
         ))
-        .limit(1);
+        .limit(1)
+        .for("update");
       return row ? mapMessage(row) : null;
     });
   }

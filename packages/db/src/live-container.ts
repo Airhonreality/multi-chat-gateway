@@ -5,6 +5,8 @@
 import { randomUUID } from "node:crypto";
 import type {
   AiBudgetPort,
+  TxRepos,
+  UnitOfWork,
   AiRunDedupePort,
   ApplicationPorts,
   AuditRepository,
@@ -42,7 +44,7 @@ import {
   fixtureMessagesFor,
   type ConversationFixture,
 } from "@agency/mock";
-import { type DbClient, openDatabase } from "./connection";
+import { type Db, type DbClient, openDatabase, openPostgres } from "./connection";
 import { migrateDatabase } from "./migrate";
 import {
   type DrizzleRepositories,
@@ -74,7 +76,10 @@ export interface LiveContainerOptions {
    * Con conexión ya abierta el contenedor no la cierra.
    */
   pglite?: string | DbClient;
-  /** URL de Postgres (Neon). Aún no hay driver en este entorno: se rechaza en vez de simularla. */
+  /**
+   * URL de Postgres (Neon o docker-compose local). Abre una conexión que el contenedor cierra al
+   * cerrarse. No se combina con `pglite`.
+   */
   databaseUrl?: string;
   clock?: Clock;
   ids?: IdGenerator;
@@ -115,6 +120,8 @@ export class LiveContainer implements ApplicationPorts {
   readonly segments: SegmentRepository;
   readonly aiBudget: AiBudgetPort;
   readonly aiRunDedupe: AiRunDedupePort;
+  /** Unidad de trabajo: cada `run` abre una transacción y da repositorios ligados a ella. */
+  readonly uow: UnitOfWork<TxRepos>;
 
   readonly channel: LiveChannel;
   readonly realtime: RealtimePort;
@@ -155,6 +162,9 @@ export class LiveContainer implements ApplicationPorts {
     this.segments = repos.segments;
     this.aiBudget = repos.aiBudget;
     this.aiRunDedupe = repos.aiRunDedupe;
+    this.uow = {
+      run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db)))),
+    };
 
     this.clock = options.clock ?? { now: () => new Date() };
     this.ids = options.ids ?? { next: () => randomUUID() };
@@ -265,23 +275,50 @@ export class LiveContainer implements ApplicationPorts {
   }
 }
 
+/** Repositorios que ven los casos de uso dentro de una unidad de trabajo (ver TxRepos en core). */
+function toTxRepos(repos: DrizzleRepositories): TxRepos {
+  return {
+    conversations: repos.conversations,
+    messages: repos.messages,
+    receipts: repos.receipts,
+    outbox: repos.outbox,
+    inboundEvents: repos.inboundEvents,
+    contacts: repos.contacts,
+    catalog: repos.catalog,
+    quotes: repos.quotes,
+    aiDrafts: repos.aiDrafts,
+  };
+}
+
 /**
- * Abre (o reutiliza) la base PGlite, aplica las migraciones y devuelve el contenedor live.
- * Sin base, la base vive en memoria. Las consultas de negocio exigen organización: los
- * repositorios la piden como argumento y `withTenant` rechaza una organización no válida.
+ * Abre la base (Postgres si hay `databaseUrl`, PGlite si no), aplica las migraciones y devuelve
+ * el contenedor live. Las consultas de negocio exigen organización: los repositorios la piden
+ * como argumento y `withTenant` rechaza una organización no válida.
  */
 export async function createLiveContainer(options: LiveContainerOptions): Promise<LiveContainer> {
   if (!options.secrets) {
     throw new Error("createLiveContainer: falta el puerto de secretos (secrets)");
   }
-  if (options.databaseUrl) {
-    throw new Error(
-      "createLiveContainer: databaseUrl requiere el driver de Neon, que llega en E12. Usa pglite en este entorno.",
-    );
+  if (options.databaseUrl !== undefined && options.pglite !== undefined) {
+    throw new Error("createLiveContainer: usa pglite o databaseUrl, no ambos");
   }
-  const owned = options.pglite === undefined || typeof options.pglite === "string";
-  const client: DbClient =
-    typeof options.pglite === "object" ? options.pglite : await openDatabase(options.pglite);
-  await migrateDatabase(client.db);
+  let client: DbClient;
+  let owned: boolean;
+  if (options.databaseUrl !== undefined) {
+    client = openPostgres(options.databaseUrl);
+    owned = true;
+  } else if (typeof options.pglite === "object") {
+    client = options.pglite;
+    owned = false;
+  } else {
+    client = await openDatabase(options.pglite);
+    owned = true;
+  }
+  try {
+    await migrateDatabase(client);
+  } catch (error) {
+    if (owned) await client.close();
+    throw error;
+  }
   return new LiveContainer(client, owned, options);
 }

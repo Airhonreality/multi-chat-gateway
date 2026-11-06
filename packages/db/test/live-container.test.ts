@@ -31,10 +31,18 @@ describe("E5 live: contenedor sobre PGlite con RLS", () => {
     return createLiveContainer({ pglite: client, secrets: new DevSecretsPort() });
   }
 
-  it("rechaza databaseUrl: el driver de Neon llega en E12", async () => {
+  it("no admite pglite y databaseUrl a la vez, ni una URL que no sea de Postgres", async () => {
+    const client = await openDatabase();
+    try {
+      await expect(
+        createLiveContainer({ pglite: client, databaseUrl: "postgres://ejemplo", secrets: new DevSecretsPort() }),
+      ).rejects.toThrow(/no ambos/);
+    } finally {
+      await client.close();
+    }
     await expect(
-      createLiveContainer({ databaseUrl: "postgres://ejemplo", secrets: new DevSecretsPort() }),
-    ).rejects.toThrow(/E12/);
+      createLiveContainer({ databaseUrl: "mysql://ejemplo", secrets: new DevSecretsPort() }),
+    ).rejects.toThrow(/postgres/);
   });
 
   it("sin organización válida las consultas de negocio fallan antes de tocar la base", async () => {

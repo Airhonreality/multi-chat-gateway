@@ -17,7 +17,7 @@ describe("E12: esquema de Better Auth y membresías", () => {
 
   beforeEach(async () => {
     client = await openDatabase();
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
   });
 
   afterEach(async () => {

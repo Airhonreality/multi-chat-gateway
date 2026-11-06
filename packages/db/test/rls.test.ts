@@ -20,7 +20,7 @@ describe("E5: RLS y aislamiento entre organizaciones", () => {
 
   beforeEach(async () => {
     client = await openDatabase();
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
     orgA = randomUUID();
     orgB = randomUUID();
     contactA = randomUUID();

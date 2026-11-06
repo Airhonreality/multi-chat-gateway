@@ -6,7 +6,7 @@ Fecha de cierre: 2026-11-05. Alcance: `packages/db`, suite de contrato en `packa
 
 - `packages/db/drizzle/0000_init.sql`: esquema generado por drizzle-kit (33 tablas, índices, claves foráneas).
 - `packages/db/drizzle/0001_rls_tenant_isolation.sql`: RLS, rol de aplicación y función `app_current_org()`. Escrita a mano y registrada con `drizzle-kit generate --custom`.
-- Comandos: `pnpm --filter @agency/db db:generate`, `db:migrate`, `db:seed`. La base local va en `PGLITE_DATA_DIR` (por defecto `./.pglite`, ignorada por git).
+- Comandos: `pnpm --filter @agency/db db:generate`, `db:migrate`, `db:seed`. Con `DATABASE_URL` apuntan a Postgres; sin ella, a PGlite en `PGLITE_DATA_DIR` (por defecto `./.pglite`, ignorada por git). Ver §9.
 - El paquete sigue en CommonJS (como `mock`). Los scripts envuelven su lógica en `main()` y no usan top-level await ni `import.meta`.
 
 ## 2. Mecanismo de RLS
@@ -60,7 +60,7 @@ Documenta la sección 11 de `docs/02-datos.md`:
 - `dispatchMessage`: una transacción con el paso CAS sobre `conversations` (`version`, `last_seq`, `automode`), el insert del mensaje y el insert en outbox. Si la IA llega tarde, guarda un borrador `automode_changed` en vez de enviar. Un envío humano pasa `AI_ON` a `HUMAN` en la misma transacción.
 - `ingestInboundText`: `inbound_events` con `ON CONFLICT DO NOTHING`. Un mismo evento o un mismo `providerMessageId` nunca crea un segundo mensaje ni consume secuencia.
 
-**Limitación de PGlite.** Su única conexión serializa las transacciones (el mutex de PGlite). Las pruebas (`dispatch-cas.test.ts`, `ingest-idempotency.test.ts`) llaman a las operaciones con `Promise.all` y comprueban que el resultado es exactamente uno. Eso valida la regla CAS y el orden, pero no la contención real de bloqueos entre conexiones. Esa parte debe validarse contra un Postgres de servidor antes de E12.
+**Limitación de PGlite.** Su única conexión serializa las transacciones (el mutex de PGlite). Las pruebas PGlite (`dispatch-cas.test.ts`, `ingest-idempotency.test.ts`) validan la regla CAS y el orden, pero no la contención real de bloqueos entre conexiones. Esa parte se valida contra Postgres real en `concurrency.pg.test.ts` (§11).
 
 ## 5. Seed
 
@@ -125,10 +125,58 @@ Documenta la sección 11 de `docs/02-datos.md`:
 **Cambios en mock (mínimos, solo exportaciones).** `container.ts` extrae `fixtureMessagesFor`, `fixtureMessageId` y `SEED_DRAFTS` para que el contenedor live siembre exactamente los mismos datos. `index.ts` exporta esas piezas y `SimulatedAiBudget`, `SimulatedDocumentSearch`. El comportamiento del mock no cambia.
 
 **Límites conocidos.**
-- **Atomicidad.** Los casos de uso de core escriben en varios pasos (reservar `seq`, insertar mensaje, insertar outbox). El camino atómico de `transactions.ts` (`dispatchInTx`, `ingestInboundText`) no lo usa el contenedor. Un fallo entre pasos puede dejar estado parcial, igual que en el mock. Antes de E12 hay que decidir si los casos de uso reciben una transacción.
-- **Concurrencia.** PGlite tiene una sola conexión. La contención real entre conexiones sigue sin validarse (ver §4).
+- **Atomicidad.** Resuelta en §10: los casos de uso multi-paso se ejecutan en una unidad de trabajo (`UnitOfWork`). El camino de `transactions.ts` (`dispatchInTx`, `ingestInboundText`) se conserva para las pruebas de nivel de base.
+- **Concurrencia.** Validada contra Postgres real en §11. PGlite sigue siendo de una sola conexión.
 - **Documentos.** La búsqueda documental sigue simulada (`SimulatedDocumentSearch`); no hay fragmentos reales cargados.
-- **Neon.** No verificado: no hay driver ni red en este entorno.
+- **Neon.** No verificado: no hay cuenta ni red desde este entorno. El código es el mismo driver (postgres.js) y solo cambia la URL; falta comprobar TLS, el pooler y los permisos de `app_user` en la base real (ver §9 y §12).
 
 **Verificación (E5 live).** `pnpm --filter @agency/db test`: 120 pruebas (antes 108). `pnpm --filter @agency/mock test`: 207 (antes 203). `pnpm --filter @agency/core test`: 413. `typecheck`, `lint` y `depcruise` en verde.
+
+## 9. Driver de Postgres (decisión)
+
+- **Driver: `postgres` (postgres.js) 4.1.0**, fijado con `pnpm --filter @agency/db add -E`. Motivos: cliente puro JavaScript sin binarios nativos; `drizzle-orm/postgres-js` es el adaptador oficial de Drizzle; `prepare: false` evita sentencias preparadas, que el pooler de Neon en modo transacción no admite. `pg` (node-postgres) era la alternativa; se descartó por no aportar nada que se necesite aquí.
+- **Selección:** `DATABASE_URL` (`postgres://` o `postgresql://`) abre Postgres. `DB_DRIVER=pglite|postgres` lo fuerza. En pruebas (`VITEST` o `NODE_ENV=test`) el valor por defecto es `pglite`. Fuera de pruebas, sin `DATABASE_URL`, es `pglite`. Lógica en `resolveDbDriver` (`src/connection.ts`).
+- **Neon después:** cambiar `DATABASE_URL` por la cadena de conexión de Neon. No hay cambios de código.
+- **Tipos:** `DbClient` es la unión `PgliteDbClient | PostgresDbClient`. `pg` solo existe con PGlite (en Postgres es `null`). Los repositorios usan el tipo común `Db` (`PgDatabase`).
+- **Contenedor local:** `docker-compose.yml` con `postgres:17`, puerto configurable (`POSTGRES_PORT`). `pnpm db:up` espera a que esté sano; `pnpm db:down` lo baja. Las credenciales de desarrollo están solo en el compose (valores por defecto) y en `.env.example` como placeholders. Ninguna contraseña real está en el repositorio.
+- **Migraciones:** `db:migrate` aplica 0000 a 0004 contra la URL y no imprime credenciales. Verificado desde cero (volumen nuevo): 40 tablas, 5 migraciones registradas, `app_user` sin `BYPASSRLS` ni superusuario.
+
+## 10. Unidad de trabajo y atomicidad
+
+- **Puerto:** `UnitOfWork<R>` en `packages/core/src/ports.ts`, con `run(fn)`. `TxRepos` (en `application.ts`) reúne los repositorios que los casos de uso escriben dentro de la unidad. `UowPorts` es la dependencia `{ uow }`, y `ApplicationPorts` la incluye.
+- **Mock:** `uow.run` es un no-op que pasa los mismos repositorios en memoria. No hay transacciones en mock, así que la atomicidad solo se prueba en db.
+- **Db:** `LiveContainer.uow.run` abre `db.transaction` y crea los repositorios sobre esa transacción (`createRepositories(tx)`). `withTenant` reconoce una transacción abierta (`instanceof PgTransaction`) y la reutiliza: `SET LOCAL role app_user` y `app.organization_id` se fijan dentro de la misma transacción. Una operación de sistema (relay, reconciliación) no entra en la unidad.
+- **Errores de negocio** (`use-cases/atomic.ts`): `inUnitOfWork` convierte un `BusinessAbort` en `err` y deshace lo escrito. Una excepción técnica se propaga tal cual. Los casos de uso no devuelven `err` a mitad de escritura.
+- **Casos de uso envueltos:**
+  - `ingestInbound`: evento, contacto, hilo, secuencia y mensaje. La emisión de `ai.run.requested` y `processed_at` van después del commit. Si la emisión falla, el barrido reintenta sin crear otro mensaje (igual que antes).
+  - `dispatchMessage` (respuesta del operador y de la IA) y `retryMessage`: CAS de secuencia, mensaje y outbox.
+  - `approveAiDraft`: mensaje, outbox y estado del borrador.
+  - `applyDeliveryStatus`: transición, traza en `message_receipts` y bloqueo de la fila (`FOR UPDATE`) en la búsqueda por `providerMessageId`.
+  - `createQuote`: solo escribe `quotes`. Se envolvió por coherencia con el resto; la atomicidad de una escritura única es trivial.
+- **Fuera de la unidad (a propósito):** `relayOutbox` (cada elemento envía por el canal, que es externo y no transaccional), `rejectAiDraft` y `setAutomode` (una sola escritura condicional, que ya es atómica).
+- **Concurrencia de la ingesta:** dos entregas de un contacto nuevo pueden crear el mismo hilo a la vez. La segunda choca con la clave única (`23505`) y su transacción se deshace; `ingestInbound` reintenta hasta tres veces (`isUniqueViolation`). El segundo intento encuentra el hilo ya creado. Lo detectó `concurrency.pg.test.ts`.
+
+## 11. Pruebas de integración con Postgres real
+
+- **Ficheros:** `*.pg.test.ts`. Se saltan sin `DATABASE_URL`. `pnpm --filter @agency/db test:pg` fija `PG_REQUIRED=1`, que convierte la ausencia de URL en error para que nunca pase en silencio.
+- **Aislamiento:** cada fichero crea una base temporal en el mismo servidor (`agency_test_<aleatorio>`), la migra desde cero y la borra al final (`pg-helpers.ts`). La base de desarrollo no se toca.
+- **(a) RLS** (`rls.pg.test.ts`, 6 pruebas): `app_user` sin `BYPASSRLS`; con contexto de A no ve filas de B; sin contexto no ve nada; no puede insertar en otra organización (`WITH CHECK`); el dueño de las tablas (sin superusuario) queda sujeto a RLS por `FORCE`; guardia en `pg_class`: toda tabla con `organization_id` tiene RLS forzado.
+- **(b) CAS de despacho** (`concurrency.pg.test.ts`): cuatro envíos de IA concurrentes con la misma versión, uno gana (también a nivel de `transactions.ts`); tres operadores concurrentes sin versión confirman con secuencias 1, 2, 3.
+- **(c) CAS de automode:** dos `setAutomode` concurrentes con la misma versión, uno gana; cuatro `setAutomodeIfVersion` concurrentes, uno se aplica.
+- **(d) Idempotencia de ingesta:** cinco entregas concurrentes del mismo evento producen un único mensaje y `seq` 1; cuatro eventos distintos de un contacto nuevo producen una sola conversación con secuencias 1 a 4.
+- **(e) Flujo live completo** (`flow-live.pg.test.ts`): el mismo guion `flowContract` que PGlite, sobre `createLiveContainer({ databaseUrl })`.
+- **Atomicidad** (`atomicity.test.ts` con PGlite y `atomicity.pg.test.ts` con Postgres, mismo contrato en `atomicity-contract.ts`): en cada caso un repositorio ejecuta la operación real y después lanza. Se comprueba que no queda nada: respuesta del operador (mensaje, secuencia, outbox), aprobación de borrador (borrador en pendiente), ingesta (evento, contacto, hilo, mensaje), recibo de entrega (estado y traza) y cotización. Cada caso incluye un control sin fallo.
+- **Comprobación de la prueba de atomicidad:** con la transacción desactivada (`uow.run` sin `db.transaction`), las cinco pruebas fallan. Se restauró el código.
+- **Driver:** `connection.test.ts` cubre la selección de driver.
+
+## 12. Verificación final (E5 real)
+
+- `pnpm --filter @agency/db test` (PGlite): 15 ficheros, 129 pruebas; 4 ficheros pg saltados sin `DATABASE_URL`.
+- `DATABASE_URL=… pnpm --filter @agency/db test:pg` (Postgres 17 de docker-compose): 4 ficheros, 19 pruebas.
+- `pnpm --filter @agency/core test`: 413. `pnpm --filter @agency/mock test`: 207. `pnpm --filter @agency/contracts test`: 9.
+- `pnpm lint` y `pnpm depcruise`: en verde.
+- `pnpm typecheck`: en verde en contracts, core, mock, db y el resto de paquetes. **Falla en `apps/web` en dos líneas que dependen de este cambio de API, fuera del alcance de este trabajo:**
+  - `apps/web/src/lib/webhooks/whatsapp.ts:92`: `applyDeliveryStatus` ahora recibe la unidad de trabajo. Debe pasar `{ uow: container.uow }` en lugar de `{ receipts: container.messages }`.
+  - `apps/web/tests/e2e/auth-better-auth.spec.ts:129`: `f.db.pg` puede ser `null` (la conexión Postgres no tiene instancia PGlite). El fixture debe tipar la conexión PGlite o acceder a través de un guard.
+- **No verificado:** Neon real (ver §8 y §9). Los permisos de `app_user` sobre tablas futuras siguen pendientes de `ALTER DEFAULT PRIVILEGES` en la base real (§2).
 

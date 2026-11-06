@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
-import { type DbClient, openDatabase } from "../src/connection";
+import { type Db, type DbClient, type PgliteDbClient, openDatabase } from "../src/connection";
 import { migrateDatabase } from "../src/migrate";
 import * as schema from "../src/schema";
 import { channelIdentityId } from "@agency/core";
@@ -10,18 +10,19 @@ import { channelIdentityId } from "@agency/core";
 let template: Promise<PGlite> | null = null;
 
 /** Base PGlite en memoria con todas las migraciones aplicadas (copia independiente). */
-export async function openMigrated(): Promise<DbClient> {
+export async function openMigrated(): Promise<PgliteDbClient> {
   if (!template) {
     template = (async () => {
       const base = await openDatabase();
-      await migrateDatabase(base.db);
+      await migrateDatabase(base);
       return base.pg;
     })();
   }
   const pg = (await (await template).clone()) as PGlite;
   return {
+    driver: "pglite",
     pg,
-    db: drizzle(pg, { schema }),
+    db: drizzle(pg, { schema }) as unknown as Db,
     close: () => pg.close(),
   };
 }

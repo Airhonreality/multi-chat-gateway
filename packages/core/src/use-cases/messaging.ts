@@ -14,6 +14,8 @@ import type {
   RelayOutboxOutput,
   RetryMessageInput,
   RetryMessageOutput,
+  TxRepos,
+  UowPorts,
   UseCaseResult,
 } from "../application";
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
@@ -26,6 +28,7 @@ import {
   type Conversation,
 } from "../domain";
 import type { AiDraftStatus } from "@agency/contracts";
+import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 
 /** Reloj e identificadores: inyectados, nunca globales. */
 export interface RuntimeDeps {
@@ -35,6 +38,8 @@ export interface RuntimeDeps {
 
 const OUTBOX_LEASE_SECONDS = 60;
 const SEQ_RETRIES = 3;
+/** Intentos de la ingesta ante una carrera por clave única (ver ingestInboundOnce). */
+const INGEST_ATTEMPTS = 3;
 
 /**
  * Reserva el siguiente seq y avanza la versión de la conversación con CAS sobre la versión
@@ -42,7 +47,7 @@ const SEQ_RETRIES = 3;
  * la reserva; el llamador decide si reintenta, cancela o falla.
  */
 async function reserveSeq(
-  deps: Pick<ApplicationPorts, "conversations">,
+  deps: Pick<TxRepos, "conversations">,
   conversation: Conversation,
   automode: "AI_ON" | null,
 ): Promise<{ lastSeq: number; version: number } | null> {
@@ -61,7 +66,7 @@ async function reserveSeq(
  * su envío depende de la versión con la que empezó y se cancela si cambió.
  */
 async function reserveSeqForOperator(
-  deps: Pick<ApplicationPorts, "conversations">,
+  deps: Pick<TxRepos, "conversations">,
   conversationId: string,
   organizationId: string,
 ): Promise<{ conversation: Conversation; lastSeq: number; version: number } | null> {
@@ -74,9 +79,13 @@ async function reserveSeqForOperator(
   return null;
 }
 
-/** Escribe el mensaje saliente de texto en cola y encola su envío en el outbox. */
+/**
+ * Escribe el mensaje saliente de texto en cola y encola su envío en el outbox. Debe llamarse
+ * dentro de la unidad de trabajo del caso de uso (con los repositorios de la transacción).
+ */
 async function queueText(
-  deps: MessagingPorts & RuntimeDeps,
+  tx: Pick<TxRepos, "conversations" | "messages" | "outbox">,
+  deps: RuntimeDeps,
   p: {
     conversation: Conversation;
     seq: number;
@@ -91,7 +100,7 @@ async function queueText(
   const clientRef = deps.ids.next();
   const content = { type: "text" as const, text: p.text };
 
-  await deps.messages.save({
+  await tx.messages.save({
     id: messageId,
     organizationId: p.conversation.organizationId,
     conversationId: p.conversation.id,
@@ -119,7 +128,7 @@ async function queueText(
     clientRef,
     content,
   };
-  await deps.outbox.insert({
+  await tx.outbox.insert({
     organizationId: p.conversation.organizationId,
     aggregateType: "message",
     aggregateId: messageId,
@@ -134,9 +143,9 @@ async function queueText(
     lastError: null,
   });
 
-  const latest = await deps.conversations.findById(p.conversation.id, p.conversation.organizationId);
+  const latest = await tx.conversations.findById(p.conversation.id, p.conversation.organizationId);
   if (latest) {
-    await deps.conversations.save({ ...latest, lastMessageAt: now, updatedAt: now });
+    await tx.conversations.save({ ...latest, lastMessageAt: now, updatedAt: now });
   }
   return messageId;
 }
@@ -183,19 +192,29 @@ async function requestAiRun(
   });
 }
 
+/** Lo que la ingesta decide dentro de la transacción y ejecuta después del commit. */
+interface IngestPlan {
+  output: IngestInboundOutput;
+  /** Pedir la ejecución de IA para este mensaje (fuera de la transacción). */
+  aiRun: { conversationId: string; messageId: string } | null;
+  /** Marcar el evento como procesado (después de emitir: si la emisión falla, el barrido reintenta). */
+  markProcessedId: string | null;
+}
+
 /**
  * Ingesta de un evento del canal. Idempotente por (canal, id externo): un reenvío del mismo
  * webhook no crea un segundo mensaje. Crea la conversación y el contacto si no existen.
  *
- * Si la conversación está en AI_ON, emite `ai.run.requested` (id = mensaje) después de persistir el
- * mensaje y antes de marcar el evento como procesado. Si la emisión lanza, el evento queda sin
- * `processed_at` y el barrido de reconciliación lo reintenta sin crear otro mensaje; ese reintento
- * vuelve a emitir con el mismo id, y el pipeline de IA lo deduplica.
+ * Unidad de trabajo: evento, contacto, conversación, secuencia y mensaje se confirman juntos o
+ * no se confirma nada. La emisión de `ai.run.requested` (id = mensaje) y la marca `processed_at`
+ * van después del commit: si la emisión lanza, el evento queda sin `processed_at` y el barrido de
+ * reconciliación lo reintenta sin crear otro mensaje; ese reintento emite con el mismo id, y el
+ * pipeline de IA lo deduplica.
  */
 export async function ingestInbound(
   input: IngestInboundInput,
   deps: Pick<ApplicationPorts, "conversations" | "messages" | "inboundEvents" | "contacts"> &
-    RuntimeDeps & { jobs?: JobPort },
+    RuntimeDeps & { jobs?: JobPort } & UowPorts,
   options: IngestInboundOptions = {},
 ): Promise<UseCaseResult<IngestInboundOutput>> {
   const { event, organizationId, channelId } = input;
@@ -209,7 +228,46 @@ export async function ingestInbound(
     return err({ code: "SIGNATURE_INVALID", message: "La firma del proveedor no está verificada" });
   }
 
-  const inserted = await deps.inboundEvents.insertIdempotent({
+  const planned = await ingestInboundOnce(input, deps, options);
+  if (!planned.ok) return planned;
+  const plan = planned.value;
+  if (plan.aiRun) {
+    await requestAiRun(deps, { organizationId, ...plan.aiRun });
+  }
+  if (plan.markProcessedId) {
+    await deps.inboundEvents.markProcessed(plan.markProcessedId);
+  }
+  return ok(plan.output);
+}
+
+/**
+ * Una unidad de trabajo de ingesta. Dos entregas de un contacto nuevo pueden crear el mismo hilo
+ * a la vez: la segunda choca con la clave única (23505) y su transacción se deshace entera. Se
+ * reintenta: el segundo intento encuentra el hilo ya confirmado por la otra entrega.
+ */
+async function ingestInboundOnce(
+  input: IngestInboundInput,
+  deps: Parameters<typeof planIngestInTx>[2] & UowPorts & Pick<ApplicationPorts, "conversations" | "messages" | "inboundEvents" | "contacts">,
+  options: IngestInboundOptions,
+): Promise<UseCaseResult<IngestPlan>> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await inUnitOfWork(deps, (tx) => planIngestInTx(tx, input, deps, options));
+    } catch (error) {
+      if (attempt >= INGEST_ATTEMPTS || !isUniqueViolation(error)) throw error;
+    }
+  }
+}
+
+/** Parte transaccional de la ingesta. Todo lo que escribe va por `tx`. */
+async function planIngestInTx(
+  tx: TxRepos,
+  input: IngestInboundInput,
+  deps: RuntimeDeps,
+  options: IngestInboundOptions,
+): Promise<IngestPlan> {
+  const { event, organizationId, channelId } = input;
+  const inserted = await tx.inboundEvents.insertIdempotent({
     organizationId,
     channelId,
     providerEventId: event.providerEventId,
@@ -217,38 +275,40 @@ export async function ingestInbound(
     signatureVerified: true,
     processedAt: null,
   });
-  const duplicate: UseCaseResult<IngestInboundOutput> = ok({
+  const duplicate: IngestInboundOutput = {
     conversationId: null,
     messageId: null,
     isDuplicate: true,
     routedToAi: false,
-  });
-  if (!inserted.inserted && !options.resumeUnprocessed) return duplicate;
+  };
+  if (!inserted.inserted && !options.resumeUnprocessed) {
+    return { output: duplicate, aiRun: null, markProcessedId: null };
+  }
 
   const now = deps.clock.now();
   const occurredAt = new Date(event.occurredAt);
   const identityId = channelIdentityId(organizationId, event.externalContactId);
-  let conversation = await deps.conversations.findByChannelIdentity(channelId, identityId);
+  let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
 
   if (!inserted.inserted && conversation) {
-    const existing = (await deps.messages.findByConversation(conversation.id, organizationId)).find(
+    const existing = (await tx.messages.findByConversation(conversation.id, organizationId)).find(
       (m) => m.clientRef === event.providerEventId,
     );
     if (existing) {
       // Reconciliación: el mensaje existe pero el evento no se marcó. Si la IA está activa, la
       // emisión (mismo id) se repite; el pipeline la deduplica si ya corrió.
-      if (conversation.automode === "AI_ON" && existing.direction === "inbound") {
-        await requestAiRun(deps, { organizationId, conversationId: conversation.id, messageId: existing.id });
-      }
-      await deps.inboundEvents.markProcessed(inserted.id);
-      return duplicate;
+      const aiRun =
+        conversation.automode === "AI_ON" && existing.direction === "inbound"
+          ? { conversationId: conversation.id, messageId: existing.id }
+          : null;
+      return { output: duplicate, aiRun, markProcessedId: inserted.id };
     }
   }
 
   if (!conversation) {
     const contactId = deps.ids.next();
-    await deps.contacts.upsert({
+    await tx.contacts.upsert({
       id: contactId,
       organizationId,
       displayName: event.contactDisplayName ?? event.externalContactId,
@@ -280,22 +340,22 @@ export async function ingestInbound(
       createdAt: now,
       updatedAt: now,
     };
-    await deps.conversations.save(conversation);
+    await tx.conversations.save(conversation);
   }
 
   let reserved: { lastSeq: number; version: number } | null = null;
   for (let attempt = 0; attempt < SEQ_RETRIES && !reserved; attempt++) {
-    const current = await deps.conversations.findById(conversation.id, organizationId);
+    const current = await tx.conversations.findById(conversation.id, organizationId);
     if (!current) break;
     conversation = current;
-    reserved = await reserveSeq(deps, current, null);
+    reserved = await reserveSeq(tx, current, null);
   }
   if (!reserved) {
-    return err({ code: "CONCURRENT_UPDATE", message: "La conversación cambió durante la ingesta" });
+    throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió durante la ingesta");
   }
 
   const messageId = deps.ids.next();
-  await deps.messages.save({
+  await tx.messages.save({
     id: messageId,
     organizationId,
     conversationId: conversation.id,
@@ -317,9 +377,9 @@ export async function ingestInbound(
     createdAt: now,
   });
 
-  const latest = await deps.conversations.findById(conversation.id, organizationId);
-  if (!latest) return err({ code: "NOT_FOUND", message: "Conversación no encontrada tras la ingesta" });
-  await deps.conversations.save({
+  const latest = await tx.conversations.findById(conversation.id, organizationId);
+  if (!latest) throw abortUseCase("NOT_FOUND", "Conversación no encontrada tras la ingesta");
+  await tx.conversations.save({
     ...latest,
     lastInboundAt: occurredAt,
     lastMessageAt: occurredAt,
@@ -328,17 +388,17 @@ export async function ingestInbound(
     updatedAt: now,
   });
   const routedToAi = latest.automode === "AI_ON";
-  if (routedToAi) {
-    await requestAiRun(deps, { organizationId, conversationId: latest.id, messageId });
-  }
-  await deps.inboundEvents.markProcessed(inserted.id);
 
-  return ok({
-    conversationId: latest.id,
-    messageId,
-    isDuplicate: false,
-    routedToAi,
-  });
+  return {
+    output: {
+      conversationId: latest.id,
+      messageId,
+      isDuplicate: false,
+      routedToAi,
+    },
+    aiRun: routedToAi ? { conversationId: latest.id, messageId } : null,
+    markProcessedId: inserted.id,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -348,63 +408,71 @@ export async function ingestInbound(
 /**
  * Crea un mensaje saliente de texto y lo encola. La IA solo envía si la conversación está
  * en AI_ON y la versión coincide; si el operador escribió en medio, el envío de la IA se cancela.
+ * Unidad de trabajo: CAS de la secuencia, mensaje y elemento de outbox se confirman juntos.
  */
 export async function dispatchMessage(
   input: DispatchMessageInput,
-  deps: MessagingPorts & RuntimeDeps,
+  deps: MessagingPorts & RuntimeDeps & UowPorts,
 ): Promise<UseCaseResult<DispatchMessageOutput>> {
   const text = input.intent.text.trim();
   if (text === "") return err({ code: "EMPTY_BODY", message: "El mensaje está vacío" });
 
-  const conversation = await deps.conversations.findById(input.conversationId, input.organizationId);
-  if (!conversation) return err({ code: "NOT_FOUND", message: "Conversación no encontrada" });
+  return inUnitOfWork<DispatchMessageOutput>(deps, async (tx) => {
+    const conversation = await tx.conversations.findById(input.conversationId, input.organizationId);
+    if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
 
-  const cancel = (reason: string): UseCaseResult<DispatchMessageOutput> =>
-    ok({ messageId: null, seq: null, version: null, canceled: true, reason });
-
-  if (input.actor === "ai") {
-    if (conversation.automode !== "AI_ON") return cancel("AUTOMODE_HUMAN");
-    if (input.expectedVersion !== conversation.version) return cancel("VERSION_CONFLICT");
-  } else if (input.expectedVersion !== null && input.expectedVersion !== conversation.version) {
-    return err({ code: "CONCURRENT_UPDATE", message: "La conversación cambió; recarga antes de enviar" });
-  }
-
-  if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
-    if (input.actor === "ai") return cancel("WINDOW_CLOSED");
-    return err({
-      code: "WINDOW_CLOSED",
-      message: "La ventana de 24 h está cerrada; solo se pueden enviar plantillas",
+    const cancel = (reason: string): DispatchMessageOutput => ({
+      messageId: null,
+      seq: null,
+      version: null,
+      canceled: true,
+      reason,
     });
-  }
 
-  let reserved: { lastSeq: number; version: number } | null;
-  let target = conversation;
-  if (input.actor === "human" && input.expectedVersion === null) {
-    const retried = await reserveSeqForOperator(deps, conversation.id, input.organizationId);
-    reserved = retried && { lastSeq: retried.lastSeq, version: retried.version };
-    if (retried) target = retried.conversation;
-  } else {
-    reserved = await reserveSeq(deps, conversation, input.actor === "ai" ? "AI_ON" : null);
-  }
-  if (!reserved) {
-    if (input.actor === "ai") return cancel("VERSION_CONFLICT");
-    return err({ code: "CONCURRENT_UPDATE", message: "La conversación cambió; recarga antes de enviar" });
-  }
+    if (input.actor === "ai") {
+      if (conversation.automode !== "AI_ON") return cancel("AUTOMODE_HUMAN");
+      if (input.expectedVersion !== conversation.version) return cancel("VERSION_CONFLICT");
+    } else if (input.expectedVersion !== null && input.expectedVersion !== conversation.version) {
+      throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga antes de enviar");
+    }
 
-  const messageId = await queueText(deps, {
-    conversation: target,
-    seq: reserved.lastSeq,
-    text,
-    authorType: input.actor,
-    authorMembershipId: input.actor === "human" ? input.actorMembershipId : null,
-    aiRunId: null,
-  });
-  return ok({
-    messageId,
-    seq: reserved.lastSeq,
-    version: reserved.version,
-    canceled: false,
-    reason: null,
+    if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
+      if (input.actor === "ai") return cancel("WINDOW_CLOSED");
+      throw abortUseCase(
+        "WINDOW_CLOSED",
+        "La ventana de 24 h está cerrada; solo se pueden enviar plantillas",
+      );
+    }
+
+    let reserved: { lastSeq: number; version: number } | null;
+    let target = conversation;
+    if (input.actor === "human" && input.expectedVersion === null) {
+      const retried = await reserveSeqForOperator(tx, conversation.id, input.organizationId);
+      reserved = retried && { lastSeq: retried.lastSeq, version: retried.version };
+      if (retried) target = retried.conversation;
+    } else {
+      reserved = await reserveSeq(tx, conversation, input.actor === "ai" ? "AI_ON" : null);
+    }
+    if (!reserved) {
+      if (input.actor === "ai") return cancel("VERSION_CONFLICT");
+      throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga antes de enviar");
+    }
+
+    const messageId = await queueText(tx, deps, {
+      conversation: target,
+      seq: reserved.lastSeq,
+      text,
+      authorType: input.actor,
+      authorMembershipId: input.actor === "human" ? input.actorMembershipId : null,
+      aiRunId: null,
+    });
+    return {
+      messageId,
+      seq: reserved.lastSeq,
+      version: reserved.version,
+      canceled: false,
+      reason: null,
+    };
   });
 }
 
@@ -414,43 +482,46 @@ export async function dispatchMessage(
 
 /**
  * Aprueba un borrador pendiente y lo envía. Con `editedBody` el operador corrige el texto
- * antes de aprobar; el mensaje queda como autoría humana.
+ * antes de aprobar; el mensaje queda como autoría humana. Unidad de trabajo: el mensaje, el
+ * elemento de outbox y el cambio de estado del borrador se confirman juntos.
  */
 export async function approveAiDraft(
   input: ApproveAiDraftInput,
   deps: MessagingPorts &
-    RuntimeDeps & { aiDrafts: AiDraftRepository & AiDraftReads },
+    RuntimeDeps & { aiDrafts: AiDraftRepository & AiDraftReads } & UowPorts,
 ): Promise<UseCaseResult<ApproveAiDraftOutput>> {
-  const draft = await deps.aiDrafts.findById(input.draftId, input.organizationId);
-  if (!draft) return err({ code: "NOT_FOUND", message: "Borrador no encontrado" });
-  if (!aiDraftCanTransition(draft.status as AiDraftStatus, "approved")) {
-    return err({ code: "DRAFT_NOT_PENDING", message: "El borrador ya fue decidido" });
-  }
+  return inUnitOfWork<ApproveAiDraftOutput>(deps, async (tx) => {
+    const draft = await tx.aiDrafts.findById(input.draftId, input.organizationId);
+    if (!draft) throw abortUseCase("NOT_FOUND", "Borrador no encontrado");
+    if (!aiDraftCanTransition(draft.status as AiDraftStatus, "approved")) {
+      throw abortUseCase("DRAFT_NOT_PENDING", "El borrador ya fue decidido");
+    }
 
-  const edited = input.editedBody === null ? null : input.editedBody.trim();
-  const body = edited ?? draft.body.trim();
-  if (body === "") return err({ code: "EMPTY_BODY", message: "El texto del borrador está vacío" });
+    const edited = input.editedBody === null ? null : input.editedBody.trim();
+    const body = edited ?? draft.body.trim();
+    if (body === "") throw abortUseCase("EMPTY_BODY", "El texto del borrador está vacío");
 
-  const conversation = await deps.conversations.findById(draft.conversationId, input.organizationId);
-  if (!conversation) return err({ code: "NOT_FOUND", message: "Conversación no encontrada" });
-  if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
-    return err({ code: "WINDOW_CLOSED", message: "La ventana de 24 h está cerrada" });
-  }
+    const conversation = await tx.conversations.findById(draft.conversationId, input.organizationId);
+    if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
+    if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
+      throw abortUseCase("WINDOW_CLOSED", "La ventana de 24 h está cerrada");
+    }
 
-  const retried = await reserveSeqForOperator(deps, conversation.id, input.organizationId);
-  if (!retried) return err({ code: "CONCURRENT_UPDATE", message: "La conversación cambió; recarga" });
+    const retried = await reserveSeqForOperator(tx, conversation.id, input.organizationId);
+    if (!retried) throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga");
 
-  const isEdited = edited !== null && edited !== draft.body.trim();
-  const messageId = await queueText(deps, {
-    conversation: retried.conversation,
-    seq: retried.lastSeq,
-    text: body,
-    authorType: isEdited ? "human" : "ai",
-    authorMembershipId: isEdited ? input.actorMembershipId : null,
-    aiRunId: draft.aiRunId,
+    const isEdited = edited !== null && edited !== draft.body.trim();
+    const messageId = await queueText(tx, deps, {
+      conversation: retried.conversation,
+      seq: retried.lastSeq,
+      text: body,
+      authorType: isEdited ? "human" : "ai",
+      authorMembershipId: isEdited ? input.actorMembershipId : null,
+      aiRunId: draft.aiRunId,
+    });
+    await tx.aiDrafts.updateStatus(draft.id, "approved", input.actorMembershipId);
+    return { draftId: draft.id, messageId, edited: isEdited };
   });
-  await deps.aiDrafts.updateStatus(draft.id, "approved", input.actorMembershipId);
-  return ok({ draftId: draft.id, messageId, edited: isEdited });
 }
 
 /* ------------------------------------------------------------------ */
@@ -460,40 +531,43 @@ export async function approveAiDraft(
 /**
  * "Fallido" es terminal en la máquina de estados del mensaje. Reintentar crea un mensaje
  * nuevo con el mismo texto, de modo que el historial conserva el intento fallido.
+ * Unidad de trabajo: el mensaje nuevo y su envío en outbox se confirman juntos.
  */
 export async function retryMessage(
   input: RetryMessageInput,
-  deps: MessagingPorts & RuntimeDeps,
+  deps: MessagingPorts & RuntimeDeps & UowPorts,
 ): Promise<UseCaseResult<RetryMessageOutput>> {
-  const failed = await deps.messages.findById(input.messageId, input.organizationId);
-  if (!failed) return err({ code: "NOT_FOUND", message: "Mensaje no encontrado" });
-  if (
-    failed.direction !== "outbound" ||
-    failed.status !== "failed" ||
-    failed.contentType !== "text" ||
-    failed.body === null
-  ) {
-    return err({ code: "MESSAGE_NOT_RETRYABLE", message: "Solo se reintentan textos fallidos" });
-  }
+  return inUnitOfWork<RetryMessageOutput>(deps, async (tx) => {
+    const failed = await tx.messages.findById(input.messageId, input.organizationId);
+    if (!failed) throw abortUseCase("NOT_FOUND", "Mensaje no encontrado");
+    if (
+      failed.direction !== "outbound" ||
+      failed.status !== "failed" ||
+      failed.contentType !== "text" ||
+      failed.body === null
+    ) {
+      throw abortUseCase("MESSAGE_NOT_RETRYABLE", "Solo se reintentan textos fallidos");
+    }
 
-  const conversation = await deps.conversations.findById(failed.conversationId, input.organizationId);
-  if (!conversation) return err({ code: "NOT_FOUND", message: "Conversación no encontrada" });
-  if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
-    return err({ code: "WINDOW_CLOSED", message: "La ventana de 24 h está cerrada" });
-  }
+    const conversation = await tx.conversations.findById(failed.conversationId, input.organizationId);
+    if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
+    if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
+      throw abortUseCase("WINDOW_CLOSED", "La ventana de 24 h está cerrada");
+    }
 
-  const retried = await reserveSeqForOperator(deps, conversation.id, input.organizationId);
-  if (!retried) return err({ code: "CONCURRENT_UPDATE", message: "La conversación cambió; recarga" });
+    const retried = await reserveSeqForOperator(tx, conversation.id, input.organizationId);
+    if (!retried) throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga");
 
-  const messageId = await queueText(deps, {
-    conversation: retried.conversation,
-    seq: retried.lastSeq,
-    text: failed.body,
-    authorType: failed.authorType === "ai" ? "ai" : "human",
-    authorMembershipId: failed.authorMembershipId,
-    aiRunId: failed.aiRunId,
+    const messageId = await queueText(tx, deps, {
+      conversation: retried.conversation,
+      seq: retried.lastSeq,
+      text: failed.body,
+      authorType: failed.authorType === "ai" ? "ai" : "human",
+      authorMembershipId: failed.authorMembershipId,
+      aiRunId: failed.aiRunId,
+    });
+    return { messageId };
   });
-  return ok({ messageId });
 }
 
 /* ------------------------------------------------------------------ */

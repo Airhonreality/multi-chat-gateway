@@ -15,6 +15,7 @@ import type {
   OutboxItem,
   Quote,
   QuoteRepository,
+  TxRepos,
 } from "../src";
 
 /*
@@ -320,6 +321,19 @@ export function inboundEvent(over: Partial<InboundEventV1> = {}): InboundEventV1
   } as InboundEventV1;
 }
 
+/**
+ * Unidad de trabajo sin transacciones (como en mock): `run` pasa los mismos repositorios.
+ * Se pasa el objeto de puertos completo; si una prueba sustituye un repositorio, debe volver a
+ * llamar a `withUow` con el objeto resultante.
+ */
+export function withUow<T extends object>(ports: T): T & { uow: { run: <R>(fn: (repos: TxRepos) => Promise<R>) => Promise<R> } } {
+  const uow = {
+    run: <R>(fn: (repos: TxRepos) => Promise<R>) =>
+      fn({ ...ports, receipts: (ports as unknown as { messages: unknown }).messages } as unknown as TxRepos),
+  };
+  return { ...ports, uow };
+}
+
 export function emptyPorts() {
   const conversations = new FakeConversations();
   const messages = new FakeMessages();
@@ -329,7 +343,7 @@ export function emptyPorts() {
   const aiDrafts = new FakeAiDrafts();
   const catalog = new FakeCatalog();
   const quotes = new FakeQuotes();
-  return { conversations, messages, outbox, inboundEvents, contacts, aiDrafts, catalog, quotes };
+  return withUow({ conversations, messages, outbox, inboundEvents, contacts, aiDrafts, catalog, quotes });
 }
 
 export type FakePorts = ReturnType<typeof emptyPorts>;

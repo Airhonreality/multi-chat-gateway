@@ -92,8 +92,12 @@ class RecordingJobs implements JobPort {
   }
 }
 
-export function flowContract(name: string, makeHarness: () => Promise<FlowHarness>): void {
-  describe(`flujo de caso de uso completo: ${name}`, () => {
+export function flowContract(
+  name: string,
+  makeHarness: () => Promise<FlowHarness>,
+  suite: typeof describe = describe,
+): void {
+  suite(`flujo de caso de uso completo: ${name}`, () => {
     it("recibe, emite ai.run, decide, envía y concilia recibos por providerMessageId", async () => {
       const h = await makeHarness();
       try {
@@ -245,7 +249,7 @@ async function runFlow({ c, receipts, target: t }: FlowHarness): Promise<void> {
   const receipt = (status: "delivered" | "read" | "failed", providerMessageId = pmid) =>
     applyDeliveryStatus(
       { organizationId: org, providerMessageId, status, occurredAt: c.clock.now(), errorCode: null },
-      { receipts },
+      { uow: c.uow },
     );
   const delivered = await receipt("delivered");
   expect(delivered.ok ? delivered.value.outcome : null).toBe("applied");

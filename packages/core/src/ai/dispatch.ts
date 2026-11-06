@@ -1,4 +1,4 @@
-import type { AiDraftRepository, MessagingPorts } from "../application";
+import type { AiDraftRepository, MessagingPorts, UowPorts } from "../application";
 import type { RuntimeDeps } from "../use-cases/messaging";
 import { dispatchMessage } from "../use-cases/messaging";
 import { setAutomode } from "../use-cases/automode";
@@ -6,7 +6,7 @@ import type { AiContext } from "./context";
 import type { Decision } from "./policy";
 import type { GeneratorOutput } from "@agency/contracts";
 
-export type DispatchDeps = MessagingPorts & RuntimeDeps & { aiDrafts: AiDraftRepository };
+export type DispatchDeps = MessagingPorts & RuntimeDeps & UowPorts & { aiDrafts: AiDraftRepository };
 
 export type DispatchResult =
   | { kind: "sent"; messageId: string }

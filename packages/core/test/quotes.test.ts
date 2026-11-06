@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createQuote } from "../src";
 import type { CatalogItem, Contact } from "../src";
-import { FixedClock, MEMBERSHIP, ORG, OTHER_ORG, SequentialIds, emptyPorts, newConversation } from "./fakes";
+import { FixedClock, MEMBERSHIP, ORG, OTHER_ORG, SequentialIds, emptyPorts, newConversation, withUow } from "./fakes";
 
 const CONTACT_ID = "c0000000-0000-4000-8000-000000000001";
 const MESA = "d0000000-0000-4000-8000-000000000001";
@@ -50,14 +50,14 @@ function setup(contactId: string | null = CONTACT_ID) {
   void ports.contacts.upsert(contact);
   void ports.catalog.upsert(product());
   void ports.catalog.upsert(product({ id: SILLA, sku: "SI-02", name: "Silla", priceMinor: 9_950n }));
-  const deps = {
+  const deps = withUow({
     conversations: ports.conversations,
     contacts: ports.contacts,
     catalog: ports.catalog,
     quotes: ports.quotes,
     clock: new FixedClock(),
     ids: new SequentialIds(),
-  };
+  });
   return { ports, conv, deps };
 }
 

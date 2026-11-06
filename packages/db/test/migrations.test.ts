@@ -15,7 +15,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
   });
 
   it("aplica todas las migraciones en una base vacía", async () => {
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
     const applied = await client.db.execute<{ count: number }>(
       sql`select count(*)::int as count from drizzle.__drizzle_migrations`,
     );
@@ -23,8 +23,8 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
   });
 
   it("es idempotente: aplicar de nuevo no falla ni duplica", async () => {
-    await migrateDatabase(client.db);
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
+    await migrateDatabase(client);
     const applied = await client.db.execute<{ count: number }>(
       sql`select count(*)::int as count from drizzle.__drizzle_migrations`,
     );
@@ -32,7 +32,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
   });
 
   it("crea las tablas del esquema", async () => {
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
     const res = await client.db.execute<{ count: number }>(sql`
       select count(*)::int as count from information_schema.tables
        where table_schema = 'public' and table_type = 'BASE TABLE'`);
@@ -40,7 +40,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
   });
 
   it("el rol de aplicación no es superusuario ni tiene BYPASSRLS", async () => {
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
     const res = await client.db.execute<{ rolsuper: boolean; rolbypassrls: boolean }>(
       sql`select rolsuper, rolbypassrls from pg_roles where rolname = 'app_user'`,
     );
@@ -48,7 +48,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
   });
 
   it("toda tabla con organization_id tiene RLS activo y forzado", async () => {
-    await migrateDatabase(client.db);
+    await migrateDatabase(client);
     // Guarda contra tablas nuevas sin política: falla si alguna tabla con organization_id no tiene RLS.
     const res = await client.db.execute<{ relname: string }>(sql`
       select c.relname

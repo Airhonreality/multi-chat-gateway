@@ -10,6 +10,7 @@ import type {
   LLMPort,
   SecretsPort,
 } from "@agency/core";
+import type { TxRepos, UnitOfWork } from "@agency/core";
 import {
   MemoryAiDraftRepository,
   MemoryAiRunRepository,
@@ -110,6 +111,25 @@ export class MockContainer implements ApplicationPorts {
   documents: SimulatedDocumentSearch = new SimulatedDocumentSearch();
   /** Deduplicación de ejecuciones de IA por id de evento (ai.run.requested). */
   aiRunDedupe: MemoryAiRunDedupe = new MemoryAiRunDedupe();
+  /**
+   * Unidad de trabajo en memoria: no hay transacciones (no-op). Pasa los mismos repositorios
+   * y, si el caso de uso lanza, lo escrito antes no se deshace. La atomicidad real se prueba en db.
+   */
+  readonly uow: UnitOfWork<TxRepos> = {
+    run: (fn) =>
+      fn({
+        conversations: this.conversations,
+        messages: this.messages,
+        receipts: this.messages,
+        outbox: this.outbox,
+        inboundEvents: this.inboundEvents,
+        contacts: this.contacts,
+        catalog: this.catalog,
+        quotes: this.quotes,
+        aiDrafts: this.aiDrafts,
+      }),
+  };
+
   dataSource: DataSourcePort;
   secretsPort: SecretsPort;
   clock: ControllableClock;

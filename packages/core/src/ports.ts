@@ -73,6 +73,16 @@ export interface Clock {
   now(): Date;
 }
 
+/**
+ * Unidad de trabajo: ejecuta `fn` con repositorios ligados a una única transacción. Si `fn` lanza,
+ * no queda nada escrito. En mock no hay transacciones (es un no-op que pasa los mismos
+ * repositorios); en db es BEGIN/COMMIT con la conexión de transacción. Dentro de `fn` usa solo
+ * los repositorios que recibe: llamar a la conexión general desde dentro bloquearía la base.
+ */
+export interface UnitOfWork<R> {
+  run<T>(fn: (repos: R) => Promise<T>): Promise<T>;
+}
+
 export interface IdGenerator {
   next(): string;
 }

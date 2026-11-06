@@ -64,7 +64,7 @@ function setup(message: Message = outbound()) {
   const apply = (status: "sent" | "delivered" | "read" | "failed", minutes = 1, errorCode: string | null = null) =>
     applyDeliveryStatus(
       { organizationId: ORG, providerMessageId: WAMID, status, occurredAt: at(minutes), errorCode },
-      { receipts },
+      { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts }) } as never },
     );
   return { receipts, apply, message };
 }
@@ -133,7 +133,7 @@ describe("applyDeliveryStatus", () => {
   it("un estado de un mensaje desconocido responde ok con unknown_message y no falla", async () => {
     const res = await applyDeliveryStatus(
       { organizationId: ORG, providerMessageId: "wamid.NO-EXISTE", status: "read", occurredAt: T0, errorCode: null },
-      { receipts: new FakeReceipts() },
+      { uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts: new FakeReceipts() }) } as never },
     );
     expect(res).toEqual({ ok: true, value: { outcome: "unknown_message", messageId: null, conversationId: null, status: null } });
   });
@@ -148,7 +148,7 @@ describe("applyDeliveryStatus", () => {
         occurredAt: T0,
         errorCode: null,
       },
-      { receipts },
+      { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts }) } as never },
     );
     expect(res.ok && res.value.outcome).toBe("unknown_message");
     expect(receipts.items.get(message.id)?.status).toBe("sent");

@@ -310,7 +310,7 @@ export function buildWorld(opts: WorldOptions): World {
     },
   ];
 
-  const ports: AiPipelinePorts = {
+  const base = {
     conversations,
     messages,
     contacts,
@@ -326,6 +326,13 @@ export function buildWorld(opts: WorldOptions): World {
     clock,
     ids: new SequentialIds(),
     timers: opts.timers,
+  };
+  // Unidad de trabajo sin transacciones (mismos repositorios), como en el contenedor mock.
+  const ports: AiPipelinePorts = {
+    ...base,
+    uow: {
+      run: (fn) => fn({ conversations, messages, receipts: messages, outbox, inboundEvents: undefined, contacts, catalog, quotes: undefined, aiDrafts: drafts } as never),
+    },
   };
   return { ports, conversations, messages, outbox, drafts, runs, catalog, projects, docs, budget, contacts, clock };
 }

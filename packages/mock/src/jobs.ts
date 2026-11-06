@@ -34,7 +34,7 @@ export const inboxChannel = (organizationId: string): string => `org:${organizat
 /** Dependencias de los trabajos: los puertos de datos, el canal, el realtime y el reloj. */
 export type MockJobDeps = Pick<
   ApplicationPorts,
-  "conversations" | "messages" | "outbox" | "inboundEvents" | "contacts"
+  "conversations" | "messages" | "outbox" | "inboundEvents" | "contacts" | "uow"
 > & {
   channel: ChannelPort;
   realtime: RealtimePort;

@@ -28,6 +28,7 @@ async function setup(scenario: MockScenario) {
     documents: new SimulatedDocumentSearch(),
     budget,
     llm: c.llm,
+    uow: c.uow,
     clock: c.clock,
     ids: c.ids,
   };

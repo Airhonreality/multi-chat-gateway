@@ -12,6 +12,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:pg": "PG_REQUIRED=1 vitest run pg.test.ts",
     "lint": "eslint .",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
@@ -23,15 +24,16 @@
     "@agency/mock": "workspace:*",
     "@electric-sql/pglite": "0.5.14",
     "drizzle-orm": "0.45.4",
+    "postgres": "4.1.0",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "drizzle-kit": "0.31.11",
-    "typescript": "catalog:",
-    "vitest": "catalog:",
-    "eslint": "10.14.0",
     "@eslint/js": "10.0.1",
+    "@types/node": "catalog:",
+    "drizzle-kit": "0.31.11",
+    "eslint": "10.14.0",
+    "typescript": "catalog:",
     "typescript-eslint": "8.72.1",
-    "@types/node": "catalog:"
+    "vitest": "catalog:"
   }
 }

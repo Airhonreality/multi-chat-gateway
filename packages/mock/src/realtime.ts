@@ -16,11 +16,18 @@ export const REALTIME_BUFFER_SIZE = 500;
 export class InProcessRealtime implements RealtimePort {
   private subscribers = new Map<string, Set<Subscriber>>();
   private buffers = new Map<string, RealtimeEventV1[]>();
+  private lastDeliveredAt: Date | null = null;
+
+  /** Instante de la última entrega a al menos un suscriptor (null si nunca). Para /admin/health. */
+  lastDelivery(): Date | null {
+    return this.lastDeliveredAt;
+  }
 
   async publish(channel: string, event: RealtimeEventV1): Promise<void> {
     if (event.seq !== undefined) this.remember(channel, event);
     const subs = this.subscribers.get(channel);
-    if (!subs) return;
+    if (!subs || subs.size === 0) return;
+    this.lastDeliveredAt = new Date();
     for (const fn of subs) {
       try {
         fn(event);

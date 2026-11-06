@@ -186,6 +186,13 @@ export class MemoryOutboxRepository implements OutboxRepository {
     return claimed.map((i) => ({ ...i }));
   }
 
+  /** Conteo por estado para la pantalla de salud. Solo lectura. */
+  async countByStatus(): Promise<Record<OutboxItem["status"], number>> {
+    const counts: Record<OutboxItem["status"], number> = { pending: 0, claimed: 0, done: 0, retry: 0, dead: 0 };
+    for (const item of this.items.values()) counts[item.status] += 1;
+    return counts;
+  }
+
   async markDone(id: string): Promise<void> {
     const item = this.items.get(id);
     if (!item) return;

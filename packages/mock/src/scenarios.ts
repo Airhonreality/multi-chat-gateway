@@ -36,7 +36,7 @@ export const SCENARIO_DESCRIPTIONS: Record<MockScenario, string> = {
   ninguno: "Camino feliz: datos de fixtures sin fallos inyectados.",
   "inbox-vacia": "La organización de prueba no tiene conversaciones.",
   "cliente-enojado": "El analizador LLM marca todo mensaje como hostil y requiere humano.",
-  "envio-fallido": "Los dos primeros envíos fallan: transitorio y luego permanente.",
+  "envio-fallido": "Los dos primeros envíos fallan de forma permanente; el tercero sale. Sin transitorios.",
   "envio-desconocido": "Todo envío devuelve resultado unknown (sin id de proveedor).",
   "ventana-cerrada": "El reloj avanza 25 h: los envíos de texto fuera de ventana de 24 h se rechazan.",
   "conflicto-automode": "Una conversación con IA activa tiene una ejecución con versión obsoleta.",

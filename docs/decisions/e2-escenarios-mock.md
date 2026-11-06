@@ -1,6 +1,6 @@
 # E2: escenarios del modo mock, casos de uso y ubicación de la suite de contrato
 
-Estado: aceptada (cierre de E2). Ámbito: `packages/core`, `packages/mock`, `packages/contracts/test`, `apps/web` (cableado del contenedor).
+Estado: aceptada (cierre de E2). Texto de `envio-fallido` actualizado en E12 para reflejar el contrato de E6. Ámbito: `packages/core`, `packages/mock`, `packages/contracts/test`, `apps/web` (cableado del contenedor).
 
 ## 1. Activación de escenarios
 
@@ -17,7 +17,7 @@ Estado: aceptada (cierre de E2). Ámbito: `packages/core`, `packages/mock`, `pac
 | `ninguno` | Fixtures sin fallos inyectados | `arranque-flujo.test.ts` |
 | `inbox-vacia` | `seedFixtures()` no siembra conversaciones | `escenarios.test.ts`, E2E |
 | `cliente-enojado` | `SimulatedLLM` con guion hostil (requiere humano) | `escenarios.test.ts` |
-| `envio-fallido` | cola determinista del canal: transitorio, luego permanente, luego ok | `escenarios.test.ts`, E2E |
+| `envio-fallido` | cola determinista del canal: **permanente, permanente, luego ok** (contrato vigente desde E6; ver `e6-jobs-realtime.md` §9). Un transitorio no se inyecta en el escenario: el backoff no ocurre dentro de la petición del operador. | `escenarios.test.ts`, E2E |
 | `envio-desconocido` | tasa de `unknown` = 1; `statusOf(clientRef)` devuelve `unknown` | `escenarios.test.ts`, E2E |
 | `ventana-cerrada` | reloj +25 h; texto fuera de 24 h se rechaza (`WINDOW_CLOSED`) | `escenarios.test.ts`, E2E |
 | `conflicto-automode` | conversación con versión 3 y ejecución de IA con `expectedVersion` 2 | `escenarios.test.ts`, E2E |
@@ -85,5 +85,6 @@ Decisión: la suite se queda en `packages/contracts/test/channel-contract.ts` y 
 - **Identidad del canal (resuelto):** `identityId` ya no es el id externo. `channelIdentityId(organizationId, externalId)` (`packages/core/src/identity.ts`) deriva un uuid v5 estable con `node:crypto`. Lo usan el caso de uso de ingesta, la ingesta de db y los fixtures del mock. La unicidad por canal la sigue dando la clave `(channel_id, identity_id)`. Pruebas: vector RFC 4122, estabilidad, y `identity.test.ts` en core y db (la base acepta el uuid y rechaza el id externo crudo).
 - **Comprobar estado:** un envío `unknown` no tiene id de proveedor y el puerto no permite consultarlo por `clientRef`. El botón vuelve a leer la vista y el mensaje sigue `unknown`. El servidor rechaza reenviarlo (`MESSAGE_NOT_RETRYABLE`).
 - **Reintento automático:** el relay no reintenta solo; `failed` es terminal y el reintento lo decide el operador.
+- **Contrato de `envio-fallido` (E12):** el primer envío y el segundo fallan de forma permanente (mensaje `failed`, elemento del outbox `dead`); el operador reintenta con `POST /api/inbox/messages/:id/retry` y el tercer envío sale. Descripción en `SCENARIO_DESCRIPTIONS`, alineada con este texto. Los transitorios se prueban con `setFailRate` y el reloj controlable (`packages/core/test/jobs.test.ts`, `packages/mock/test/jobs.test.ts`).
 - **Autenticación:** la demo usa una organización y un operador fijos (`DEMO_ORG_ID`, `DEMO_MEMBERSHIP_ID`).
 - `tsconfig` de `packages/mock` solo incluye `src/`; los tests no se comprueban con `tsc`. Vitest sí los ejecuta. (Pendiente; `packages/channel-cloud-api` ya tiene `tsconfig.test.json`.)

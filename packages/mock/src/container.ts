@@ -8,7 +8,6 @@ import type {
   IdGenerator,
   JobPort,
   LLMPort,
-  RealtimePort,
   SecretsPort,
 } from "@agency/core";
 import {
@@ -28,7 +27,7 @@ import {
 import { SimulatedChannel, type ChannelOutcome } from "./channel";
 import { InProcessRealtime } from "./realtime";
 import { InProcessJobPort } from "./jobs";
-import { SimulatedLLM } from "./llm";
+import { SimulatedAiBudget, SimulatedLLM } from "./llm";
 import { SimulatedDataSource } from "./sources";
 import { DevSecretsPort } from "./secrets";
 import { ControllableClock } from "./clock";
@@ -91,9 +90,11 @@ export class MockContainer implements ApplicationPorts {
   quotes: MemoryQuoteRepository;
 
   channel: SimulatedChannel;
-  realtime: RealtimePort;
+  realtime: InProcessRealtime;
   jobs: JobPort;
   llm: LLMPort;
+  /** Consumo diario de IA en memoria (lo lee /admin/health). */
+  aiBudget: SimulatedAiBudget = new SimulatedAiBudget();
   dataSource: DataSourcePort;
   secretsPort: SecretsPort;
   clock: ControllableClock;

@@ -1,0 +1,161 @@
+# Checklist de despliegue de una instancia (E12)
+
+**Estado:** borrador verificado sin cuentas. **Nada de esta lista se ha ejecutado contra servicios reales.** Su objetivo es que el titular y una persona que no participó en el desarrollo sepan qué hacer, en qué orden, y qué falta.
+
+**Leyenda**
+
+- **[T]** Requiere al titular: cuenta, valor secreto o decisión.
+- **[R]** Lo hace el repositorio en local, sin cuentas.
+- **[V]** Comando o procedimiento de un servicio externo que **no se ha verificado** en este repositorio. Verificar en la documentación vigente antes de usarlo.
+- **[X]** Bloqueante: el repositorio todavía no lo soporta. No se puede completar hasta implementarlo.
+
+Fuentes: `docs/06-instalacion-y-secretos.md`, `docs/07-plan-maestro.md` (E12, §2.2 y §2.3), `docs/05-plan-implementacion.md` (F6).
+
+---
+
+## 0. Decisiones y cuentas (titular) [T]
+
+| Elemento | Quién | Estado |
+|---|---|---|
+| Realtime: Ably o SSE propio | Titular | **Pendiente.** `docs/decisions/e6-jobs-realtime.md` §9, punto c |
+| Jobs: Inngest o Trigger.dev (D1) | Titular | Recomendación: Inngest (`docs/05`, decisiones pendientes) |
+| Realtime (D2) | Titular | Ligado al punto de Ably |
+| Auth: Better Auth en E12 | Titular | Diferido a E12 (`docs/decisions/inconsistencias.md`, I-04). **No implementado** |
+| Límite diario de IA (`AI_BUDGET_USD_DAILY`) | Cliente | Por definir. **No validado por `env.ts`** |
+| Cuenta de Vercel (plan de pago para uso comercial) | Titular | Verificar términos vigentes |
+| Cuenta de Neon, Inngest, Ably, Meta for Developers | Titular | Crear a nombre de quien opera la instancia |
+| Proveedor de LLM y su clave | Titular | Verificar nombres de modelo antes (`docs/decisions/e9-motor-ia.md` §5) |
+| Sentry y Langfuse (opcionales) | Titular | Opcionales |
+
+Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no sirve, `inconsistencias.md` I-03), `openssl`. Las versiones de las herramientas de servicio se verifican al instalar [V].
+
+---
+
+## 1. Repositorio y claves [R]
+
+1. Hacer fork del repositorio y clonarlo. [T]
+2. `pnpm install --frozen-lockfile` y, en orden: `pnpm typecheck`, `pnpm test`, `pnpm lint`, `pnpm depcruise`. [R]
+3. **No usar `pnpm setup:keys` para una instancia real.** `scripts/setup-keys.ts` genera valores fijos y predecibles (`ENCRYPTION_MASTER_KEY` derivada de una cadena literal, `AUTH_SECRET` y `SETUP_TOKEN` constantes). Hallazgo S-1 de `docs/decisions/e12-endurecimiento.md`. Generar cada valor con aleatoriedad:
+
+   ```bash
+   openssl rand -base64 32   # ENCRYPTION_MASTER_KEY (32 bytes en base64, como exige el módulo de cifrado)
+   openssl rand -base64 32   # AUTH_SECRET
+   openssl rand -hex 32      # SETUP_TOKEN
+   ```
+
+   Verificar que `ENCRYPTION_MASTER_KEY` decodifica a 32 bytes: `echo -n "$VALOR" | base64 -d | wc -c` debe dar `32`. [R]
+4. Guardar `ENCRYPTION_MASTER_KEY` en un gestor de contraseñas **antes** de cargarla en Vercel. Perderla implica perder todos los secretos de nivel 1 (`docs/06`, sección 4.3). [T]
+
+---
+
+## 2. Neon (base de datos) [T]
+
+1. Crear el proyecto de Neon en la cuenta del cliente. [T][V]
+2. Crear ramas: producción, y pruebas/preview si hay ciclo de desarrollo. [T][V]
+3. Copiar la cadena de conexión con `sslmode=require`. Cargarla en Vercel como `DATABASE_URL`, marcada como sensible. [T]
+4. **Migraciones:** `packages/db` solo tiene `db:migrate` contra PGlite local (`PGLITE_DATA_DIR`). No existe todavía un migrador contra `DATABASE_URL`. [X] El comando de `docs/06`, sección 7 (`pnpm db:migrate` en la raíz) tampoco existe; el script real es `pnpm --filter @agency/db db:migrate`.
+5. Comprobar las migraciones de RLS (`packages/db/drizzle/0001_rls_tenant_isolation.sql`). La prueba de aislamiento entre organizaciones contra Postgres real está pendiente de E5 en live. [X]
+6. Copias y restauración (F6, punto 4): prueba de restauración cronometrada en una rama de Neon. Procedimiento vigente de Neon: [V]. Tiempo objetivo: definirlo el titular.
+
+---
+
+## 3. Vercel (aplicación) [T]
+
+1. Importar el fork en Vercel. Proyecto de Next.js con el directorio raíz en `apps/web` (configuración de monorepo) [V].
+2. Cargar las variables de producción de `.env.production.example` (sección 8 de este documento), marcadas como sensibles, en el entorno **Production**. [T]
+3. Variables que Vercel puede inyectar con sus integraciones (Neon, Inngest): usarlas si están disponibles [V].
+4. **No definir `DATA_MODE=mock` en Production.** `env.ts` impide el arranque (`packages/core/test/env-production-example.test.ts` lo comprueba).
+5. Dominio propio con HTTPS. `APP_URL` debe coincidir con él (`env.ts` exige una URL válida). [T]
+6. Desplegar. Confirmar en el registro de build que el paso de migración no falla (ver punto 2.4: hoy no existe; [X]).
+7. Abrir `/setup` con `SETUP_TOKEN`. **[X] El asistente `/setup` no existe en el repositorio** (`docs/06`, sección 3). No hay ruta `apps/web/src/app/setup`.
+8. Retirar `SETUP_TOKEN` de Vercel cuando el asistente esté completo. [T]
+9. `/admin/health`: existe, pero **no tiene autenticación** hasta que E12 incorpore Better Auth [X]. No compartir la URL públicamente antes de eso.
+
+Rollback de la aplicación: volver a la versión anterior desde el panel de Vercel [V]. No revertir migraciones de base: son hacia adelante (`docs/06`, sección 7).
+
+---
+
+## 4. Inngest (jobs) [T]
+
+1. Crear la cuenta y la aplicación en Inngest a nombre del cliente. [T][V]
+2. Cargar `INNGEST_SIGNING_KEY` e `INNGEST_EVENT_KEY` en Vercel (o usar la integración). [T]
+3. Sincronizar la aplicación con la ruta `/api/inngest` de la instancia. Procedimiento de sincronización: [V].
+4. Funciones registradas en `apps/web/src/lib/inngest/functions`: `process-inbound`, `outbox-relay`, `inbound-reconcile`, `source-sync` y `ai-pipeline`.
+   - `source-sync` y `ai-pipeline` son **stubs** que devuelven `NOT_IMPLEMENTED` (`docs/decisions/e6-jobs-realtime.md` §1). No esperar sincronizaciones ni IA reales hasta E9 y E10.
+5. Servidor de desarrollo `inngest dev` para `local`: no se ha ejecutado en este entorno; verificar la forma de arrancarlo en la documentación vigente [V].
+
+---
+
+## 5. Ably (realtime) [T] · DECISIÓN PENDIENTE
+
+No se configura nada hasta decidir (`docs/decisions/e6-jobs-realtime.md` §9, punto c). Mientras tanto:
+
+- `env.ts` exige `ABLY_API_KEY`, `ABLY_PUBLIC_KEY` y `ABLY_SECRET` en `live`. Hay que cargarlas aunque no se use Ably, o cambiar `env.ts` tras la decisión.
+- Si se adopta Ably: crear la aplicación en la cuenta del cliente, cargar las claves y **implementar el endpoint de token con capacidades restringidas** (hoy `/api/realtime/token` devuelve un token simulado). [X]
+
+---
+
+## 6. Meta for Developers (WhatsApp Cloud API) [T]
+
+1. Crear la aplicación en Meta for Developers, a nombre del titular. Verificar requisitos de verificación de empresa para producción [V].
+2. Añadir el producto WhatsApp y el número de prueba. Registrar destinatarios de prueba. [T][V]
+3. Callback del webhook: `APP_URL` + la ruta del webhook. **[X] La ruta HTTP del webhook no existe en `apps/web`** (es E7). El verificador y el handler están en `packages/channel-cloud-api`.
+4. Verificación de suscripción: el token de verificación no tiene variable en `env.ts`; hay que definir dónde se guarda antes de activar el webhook [X].
+5. Guardar en la UI de secretos (nivel 1, `docs/06` sección 2.2), no en variables de Vercel:
+   - `channel.cloud_api.app_secret` (firma de webhooks). Validación de la UI: [X] (la UI de secretos no existe todavía).
+   - `channel.cloud_api.access_token`. [T]
+6. Plantillas de mensajes de prueba aprobadas por Meta, si se envía fuera de la ventana de 24 h. [T][V]
+
+---
+
+## 7. Proveedor de LLM [T]
+
+1. Crear la cuenta del proveedor y la clave, a nombre del cliente. [T]
+2. Guardar `ai.<proveedor>.api_key` en la UI de secretos. [X] (UI pendiente)
+3. Verificar los nombres de modelo y los precios antes de activar (`docs/decisions/e9-motor-ia.md` §5). No se han probado contra el proveedor real. [V]
+4. Fijar el límite diario (`AI_BUDGET_USD_DAILY`). Aviso: no está validado por `env.ts` ni persistido. [X]
+
+---
+
+## 8. Variables de producción
+
+Lista completa en `.env.production.example`. Resumen:
+
+| Variable | Origen | Cuándo |
+|---|---|---|
+| `NODE_ENV=production`, `DATA_MODE=live`, `CHANNEL_MODE=real` | Fijas | Siempre |
+| `DATABASE_URL` | Neon | Nivel 0, validada |
+| `ENCRYPTION_MASTER_KEY` | `openssl rand -base64 32` | Nivel 0, validada |
+| `AUTH_SECRET` | `openssl rand -base64 32` | Nivel 0, validada (Better Auth pendiente) |
+| `APP_URL` | Dominio del cliente | Nivel 0, validada |
+| `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | Inngest | Nivel 0, validadas |
+| `ABLY_API_KEY`, `ABLY_PUBLIC_KEY`, `ABLY_SECRET` | Ably | Validadas en live; **sujetas a la decisión** |
+| `SETUP_TOKEN` | `openssl rand -hex 32` | Doc 06, no validada. Retirar tras la instalación |
+| `AI_BUDGET_USD_DAILY` | Cliente | Doc 06, no validada ni persistida |
+| `LOG_LEVEL`, `SENTRY_DSN`, `LANGFUSE_*` | Opcionales | Nivel 2 |
+| Claves de canal, IA, fuentes | UI de secretos (nivel 1) | No son variables de Vercel |
+
+**Prohibido en producción:** `DATA_MODE=mock`, `MOCK_SCENARIO` y cualquier valor de ejemplo.
+
+---
+
+## 9. Ejercicio de E12 (aceptación) [X]
+
+Puerta de E12 (`docs/07`): una persona que no participó en el desarrollo completa la instalación sin ayuda, en el tiempo que fijen los responsables. Pendiente, con las dependencias de las secciones 3 a 7.
+
+- [ ] Instalación en un proyecto de Vercel y una base de Neon nuevos, siguiendo solo este documento y `docs/06`.
+- [ ] Asistente `/setup` completo (no existe).
+- [ ] Prueba de restauración de backup (cronometrada).
+- [ ] Carga con k6 contra una instancia de pruebas (`docs/runbooks/carga.md`).
+- [ ] Caos en el entorno de pruebas (`docs/runbooks/caos.md`, escenarios C5 a C9 pendientes).
+- [ ] Cada runbook de `docs/runbooks/` ejecutado en un ejercicio.
+- [ ] Revisión de seguridad con las brechas de `docs/decisions/e12-endurecimiento.md`.
+
+---
+
+## 10. Rollback general
+
+1. Aplicación: volver a la versión anterior en Vercel [V].
+2. Base: no revertir migraciones. Restaurar desde una rama o copia de Neon solo con autorización del titular [V].
+3. Secretos: reactivar la versión anterior quitando `revoked_at`, solo si sigue vigente en el proveedor (`docs/06`, sección 4.2).
+4. Clave maestra: no rotarla durante un incidente. La rotación (`docs/06`, sección 4.3) no existe todavía como script: `pnpm secrets:rotate-master` aparece en la documentación pero no en el repositorio. [X]

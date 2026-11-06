@@ -10,7 +10,7 @@ Estado: aceptada (cierre de E6 en modo local). Ámbito: `packages/core/src/jobs`
 | Servidor de desarrollo de Inngest (`inngest dev`) | El cliente y las 5 funciones están registradas en `/api/inngest` (GET responde en modo dev). **El CLI no se ejecutó**: el paquete `inngest-cli` no descarga su binario en este entorno. | Sin sudo ni red para el binario. Pendiente de verificar con el CLI real. |
 | `source-sync` | Stub explícito: `sourceSyncJob` devuelve `NOT_IMPLEMENTED` y no sincroniza nada. Probado en `packages/mock/test/jobs.test.ts`. | Los conectores son E10. |
 | `ai-pipeline` | Stub explícito: `aiPipelineJob` devuelve `NOT_IMPLEMENTED` y `dispatched: false`. | El motor de IA es E9; no se implementa aquí. |
-| Escenario `envio-fallido`: transitorio, luego permanente, luego correcto | Ahora: permanente, permanente, correcto. | Con backoff, un transitorio no se reintenta dentro de la misma petición del operador (el relay de la ruta solo reclama elementos vencidos). Los transitorios se prueban con `setFailRate` y el reloj controlable en `packages/core/test/jobs.test.ts` y `packages/mock/test/jobs.test.ts`. |
+| Escenario `envio-fallido`: transitorio, luego permanente, luego correcto | Ahora: permanente, permanente, correcto (contrato en §9). | Con backoff, un transitorio no se reintenta dentro de la misma petición del operador (el relay de la ruta solo reclama elementos vencidos). Los transitorios se prueban con `setFailRate` y el reloj controlable en `packages/core/test/jobs.test.ts` y `packages/mock/test/jobs.test.ts`. |
 
 ## 2. Reintentos del relay
 
@@ -61,7 +61,7 @@ Cada función envuelve el trabajo compartido de `@agency/mock` en `step.run`. El
 - En mock, los reintentos avanzan con el reloj controlable. Sin avanzar el reloj, un transitorio deja el mensaje en `sending` hasta el siguiente intento. Ningún camino de la interfaz produce transitorios: solo los inyectan las pruebas.
 - Un envío del operador no publica `message.created` en realtime; otra pestaña no lo ve hasta recargar.
 - La lista de conversaciones solo se refresca por eventos de la conversación activa.
-- `simulate-inbound` no tiene autenticación. Está restringido a modo mock porque `getRuntime` solo devuelve el contenedor mock.
+- `simulate-inbound` no tiene autenticación. Desde E12 responde 404 salvo `DATA_MODE=mock` y `NODE_ENV!=production` (§9).
 
 ## 8. Verificación
 
@@ -69,3 +69,27 @@ Cada función envuelve el trabajo compartido de `@agency/mock` en `step.run`. El
 - `pnpm --filter web test` (E2E, incluye `realtime.spec.ts`): 37 pruebas en verde.
 - `pnpm typecheck`, `pnpm lint`, `pnpm depcruise`: ver el registro del commit de E6.
 - Pendiente: ejecutar el CLI real de Inngest (`inngest dev`) y medir la latencia en un navegador real fuera de `next dev`.
+
+## 9. Cierre de E12 (desviaciones y decisiones pendientes)
+
+**(a) Entrada simulada cerrada fuera de mock.** `POST /api/realtime/simulate-inbound` responde `404` (`NOT_FOUND`) salvo que `DATA_MODE=mock` y `NODE_ENV` sea distinto de `production`. La comprobación es `simulateInboundEnabled` (`apps/web/src/app/api/realtime/simulate-inbound/gate.ts`) y se evalúa antes de tocar el runtime, así que en `live` la ruta no llega a `getRuntime`. Pruebas: `apps/web/tests/e2e/admin-simulate-gate.spec.ts` (matriz de casos). El `404` por HTTP con `live` o `production` no se ha levantado en un servidor: queda como prueba pendiente junto a la instalación real (ver `docs/decisions/e12-endurecimiento.md`).
+
+**(b) Contrato de `envio-fallido`.** Vigente desde E6 y documentado aquí y en `e2-escenarios-mock.md`:
+
+| Envío | Resultado del canal simulado | Estado del mensaje | Outbox |
+|---|---|---|---|
+| 1.º | permanente | `failed` | `dead` |
+| 2.º (reintento del operador) | permanente | `failed` | `dead` |
+| 3.º (reintento del operador) | correcto | `sent` | `done` |
+
+No hay transitorio en el escenario, así que el reintento automático no se activa. El texto de `SCENARIO_DESCRIPTIONS` (`packages/mock/src/scenarios.ts`) se corrigió para coincidir. Sin cambio de comportamiento.
+
+**(c) Ably: decisión pendiente para E12.** Realtime sigue en SSE propio (esta sección, §1). El titular ha decidido dejar la elección de Ably para el final de E12. Efectos mientras esté pendiente:
+
+- `packages/core/src/env.ts` exige `ABLY_API_KEY`, `ABLY_PUBLIC_KEY` y `ABLY_SECRET` en `DATA_MODE=live`. Una instancia de producción no arranca sin ellas aunque no use Ably.
+- `.env.production.example` las lista vacías por esa razón.
+- doc 06, nivel 1, prevé `ably.api_key` en la tabla `secrets`. Se contradice con lo anterior.
+- `/api/realtime/token` devuelve un token simulado. Con Ably real habría que implementar el endpoint de capacidades restringidas.
+- El diseño de doc 03 (§6.4, "Por qué no SSE propio") descarta el SSE propio porque Vercel no mantiene conexiones persistentes de forma fiable. El bus de E6 (`InProcessRealtime`) guarda el buffer en memoria del proceso: en un despliegue serverless, cada instancia tendría su propio buffer y los eventos no llegarían entre instancias. Por eso el SSE propio solo es válido para mock o un proceso único, no para la instancia de producción.
+
+Opciones para el titular: (1) adoptar Ably según doc 03 y implementar el endpoint de token restringido; (2) mantener SSE propio solo si la instancia se despliega en un proceso persistente, lo que contradice doc 03 y debe quedar registrado como nueva decisión. En ambos casos hay que ajustar `env.ts` y la plantilla. Hasta decidir, no se implementa ninguna de las dos.

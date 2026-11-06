@@ -10,6 +10,7 @@ import { getRuntime } from "@/lib/runtime";
 import { ensureMockJobs } from "@/lib/inngest/mock-jobs";
 import { DEMO_ORG_ID } from "@/lib/inbox-view";
 import { readBody } from "@/lib/api";
+import { simulateInboundEnabled } from "./gate";
 
 const BodySchema = z.object({
   conversationId: z.uuid(),
@@ -20,10 +21,14 @@ const BodySchema = z.object({
 
 /**
  * POST /api/realtime/simulate-inbound: entrega un mensaje entrante simulado a una conversación
- * existente, por el mismo trabajo `inbound.received` que usa Inngest. Solo en modo mock.
+ * existente, por el mismo trabajo `inbound.received` que usa Inngest. Solo en modo mock fuera de
+ * producción; en cualquier otro caso responde 404.
  */
 export async function POST(request: NextRequest) {
-  // getRuntime solo devuelve el contenedor mock: esta ruta no existe en modo live.
+  // Solo DATA_MODE=mock y fuera de producción. Antes de tocar el runtime: en live no hay adaptadores.
+  if (!simulateInboundEnabled(process.env)) {
+    return NextResponse.json({ error: { code: "NOT_FOUND", message: "Recurso no encontrado" } }, { status: 404 });
+  }
   const { container } = await getRuntime();
 
   const body = await readBody(request, BodySchema);

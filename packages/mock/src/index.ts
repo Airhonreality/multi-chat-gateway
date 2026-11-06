@@ -22,6 +22,7 @@ export {
 export {
   MOCK_SCENARIOS,
   MOCK_SCENARIO_ENV,
+  DEFAULT_MOCK_SCENARIO,
   MOCK_BASE_TIME,
   SCENARIO_DESCRIPTIONS,
   isMockScenario,
@@ -30,6 +31,8 @@ export {
   type MockScenario,
 } from "./scenarios";
 export { MockContainer, type MockContainerOptions, type AutomodeConflict } from "./container";
+export { bootMock, type BootMockOptions } from "./boot";
+export { MemoryQuoteRepository } from "./repos";
 export { SimulatedChannel, type ChannelOutcome } from "./channel";
 export { InProcessRealtime } from "./realtime";
 export { InProcessJobPort } from "./jobs";

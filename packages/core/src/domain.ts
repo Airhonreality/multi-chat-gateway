@@ -7,6 +7,7 @@ import type {
   OutboxKind,
   OutboxStatus,
   AuthorType,
+  AiDraftStatus,
 } from "@agency/contracts";
 
 export interface Conversation {
@@ -231,3 +232,65 @@ export function outboxCanTransition(from: OutboxStatus, to: OutboxStatus): boole
 }
 
 export type ResultConversation<T> = Result<T, ConversationTransitionError>;
+
+/* ------------------------------------------------------------------ */
+/*  Ventana de atención y borradores de IA                            */
+/* ------------------------------------------------------------------ */
+
+/** Horas desde el último inbound durante las que se admite texto libre (WhatsApp Cloud API). */
+export const CUSTOMER_WINDOW_HOURS = 24;
+
+/**
+ * true si el envío de texto libre está permitido. Sin inbound registrado la ventana
+ * está cerrada: el canal exigiría plantilla.
+ */
+export function isCustomerWindowOpen(lastInboundAt: Date | null, now: Date): boolean {
+  if (!lastInboundAt) return false;
+  return now.getTime() - lastInboundAt.getTime() <= CUSTOMER_WINDOW_HOURS * 60 * 60 * 1000;
+}
+
+export function aiDraftCanTransition(from: AiDraftStatus, to: AiDraftStatus): boolean {
+  const allowed: Record<AiDraftStatus, AiDraftStatus[]> = {
+    pending: ["approved", "rejected", "superseded"],
+    approved: ["sent"],
+    rejected: [],
+    superseded: [],
+    sent: [],
+  };
+  return allowed[from]?.includes(to) ?? false;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Cotizaciones: líneas congeladas                                   */
+/* ------------------------------------------------------------------ */
+
+export type QuoteStatus = "draft" | "sent" | "accepted" | "rejected" | "expired";
+
+/** Línea con el precio vigente en el momento de emitir. No cambia si el catálogo cambia. */
+export interface QuoteLine {
+  catalogItemId: string;
+  sku: string | null;
+  name: string;
+  unit: string | null;
+  quantity: number;
+  unitPriceMinor: bigint;
+  currency: string;
+  lineTotalMinor: bigint;
+}
+
+export interface Quote {
+  id: string;
+  organizationId: string;
+  contactId: string;
+  projectId: string | null;
+  status: QuoteStatus;
+  currency: string;
+  subtotalMinor: bigint;
+  taxMinor: bigint;
+  totalMinor: bigint;
+  lines: QuoteLine[];
+  validUntil: Date | null;
+  createdByMembershipId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}

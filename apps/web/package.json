@@ -15,6 +15,7 @@
   "dependencies": {
     "@agency/contracts": "workspace:*",
     "@agency/core": "workspace:*",
+    "@agency/mock": "workspace:*",
     "@tailwindcss/postcss": "4.3.4",
     "@tanstack/react-query": "5.105.3",
     "@tanstack/react-virtual": "3.14.25",

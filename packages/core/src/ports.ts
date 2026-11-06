@@ -46,7 +46,7 @@ export interface LLMPort {
     role: string;
     schema: z.ZodType<T>;
     messages: Array<{ role: string; content: string }>;
-    tools?: Array<{ name: string; parameters: z.ZodType<any> }>;
+    tools?: Array<{ name: string; parameters: z.ZodType }>;
   }): Promise<Result<T, { code: string; message: string }>>;
 }
 

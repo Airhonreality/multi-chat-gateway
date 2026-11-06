@@ -40,34 +40,42 @@ afterEach(() => {
 });
 
 describe("escenarios: activación", () => {
-  it("parseMockScenario acepta los nueve nombres y ausencia de valor", () => {
-    expect(MOCK_SCENARIOS).toHaveLength(9);
+  it("parseMockScenario acepta los diez nombres; ausencia o vacío equivalen a ninguno", () => {
+    expect(MOCK_SCENARIOS).toHaveLength(10);
     for (const name of MOCK_SCENARIOS) {
       expect(parseMockScenario(name)).toBe(name);
     }
-    expect(parseMockScenario(undefined)).toBeUndefined();
-    expect(parseMockScenario("")).toBeUndefined();
+    expect(parseMockScenario(undefined)).toBe("ninguno");
+    expect(parseMockScenario(null)).toBe("ninguno");
+    expect(parseMockScenario("")).toBe("ninguno");
+    expect(parseMockScenario("  ")).toBe("ninguno");
   });
 
   it("un escenario desconocido falla con mensaje que lista los válidos", () => {
     expect(() => parseMockScenario("ventana-cerrad")).toThrow(/escenario desconocido "ventana-cerrad"/);
     expect(() => parseMockScenario("ventana-cerrad")).toThrow(/llm-error/);
-    expect(() => new MockContainer({ env: { MOCK_SCENARIO: "nope" } })).toThrow(/MOCK_SCENARIO/);
   });
 
-  it("MOCK_SCENARIO del entorno activa el escenario; sin variable es el camino feliz", () => {
-    expect(new MockContainer({ env: { MOCK_SCENARIO: "llm-error" } }).scenario).toBe("llm-error");
-    expect(new MockContainer({ env: {} }).scenario).toBeUndefined();
+  it("el contenedor usa ninguno por defecto y no lee MOCK_SCENARIO del entorno", () => {
+    const previous = process.env.MOCK_SCENARIO;
+    process.env.MOCK_SCENARIO = "llm-error";
+    try {
+      expect(new MockContainer().scenario).toBe("ninguno");
+      expect(new MockContainer({ scenario: "llm-error" }).scenario).toBe("llm-error");
+    } finally {
+      if (previous === undefined) delete process.env.MOCK_SCENARIO;
+      else process.env.MOCK_SCENARIO = previous;
+    }
   });
 });
 
 describe("escenario inbox-vacia", () => {
   it("no siembra conversaciones; el camino feliz sí", async () => {
-    const vacia = new MockContainer({ scenario: "inbox-vacia", env: {} });
+    const vacia = new MockContainer({ scenario: "inbox-vacia" });
     await vacia.seedFixtures();
     expect(await vacia.conversations.listByOrganization(ORG_CARPINTERIA.id)).toHaveLength(0);
 
-    const feliz = new MockContainer({ env: {} });
+    const feliz = new MockContainer({});
     await feliz.seedFixtures();
     expect(await feliz.conversations.listByOrganization(ORG_CARPINTERIA.id)).toHaveLength(CONVERSATIONS.length);
   });
@@ -75,7 +83,7 @@ describe("escenario inbox-vacia", () => {
 
 describe("escenario cliente-enojado", () => {
   it("el analizador devuelve hostilidad y exige humano, validado con AnalyzerOutput", async () => {
-    const container = new MockContainer({ scenario: "cliente-enojado", env: {} });
+    const container = new MockContainer({ scenario: "cliente-enojado" });
     const res = await container.llm.generateStructured(analyzerInput("Hola, quiero el estado"));
     expect(res.ok).toBe(true);
     if (res.ok) {
@@ -88,7 +96,7 @@ describe("escenario cliente-enojado", () => {
 
 describe("escenario envio-fallido", () => {
   it("el canal falla primero con error transitorio, luego permanente, y después envía", async () => {
-    const container = new MockContainer({ scenario: "envio-fallido", env: {} });
+    const container = new MockContainer({ scenario: "envio-fallido" });
     const first = await container.channel.send(textMessage(CONV_ID, "10000000-0000-4000-8000-000000000001"), CTX);
     const second = await container.channel.send(textMessage(CONV_ID, "10000000-0000-4000-8000-000000000002"), CTX);
     const third = await container.channel.send(textMessage(CONV_ID, "10000000-0000-4000-8000-000000000003"), CTX);
@@ -103,7 +111,7 @@ describe("escenario envio-fallido", () => {
 
 describe("escenario envio-desconocido", () => {
   it("el envío devuelve resultado unknown sin id de proveedor; la reconciliación por clientRef lo ve", async () => {
-    const container = new MockContainer({ scenario: "envio-desconocido", env: {} });
+    const container = new MockContainer({ scenario: "envio-desconocido" });
     const clientRef = "20000000-0000-4000-8000-000000000001";
     const res = await container.channel.send(textMessage(CONV_ID, clientRef), CTX);
     expect(res.ok).toBe(true);
@@ -114,7 +122,7 @@ describe("escenario envio-desconocido", () => {
 
 describe("escenario ventana-cerrada", () => {
   it("rechaza texto fuera de la ventana de 24 h medida con el Clock y admite envío tras un inbound nuevo", async () => {
-    const container = new MockContainer({ scenario: "ventana-cerrada", env: {} });
+    const container = new MockContainer({ scenario: "ventana-cerrada" });
     await container.seedFixtures();
     const conv = CONVERSATIONS[0]!;
 
@@ -137,7 +145,7 @@ describe("escenario ventana-cerrada", () => {
 
 describe("escenario conflicto-automode", () => {
   it("detecta una ejecución de IA cuya versión esperada ya no coincide con la conversación", async () => {
-    const container = new MockContainer({ scenario: "conflicto-automode", env: {} });
+    const container = new MockContainer({ scenario: "conflicto-automode" });
     await container.seedFixtures();
     const conflicts = await container.findAutomodeConflicts();
     expect(conflicts).toHaveLength(1);
@@ -152,7 +160,7 @@ describe("escenario conflicto-automode", () => {
   });
 
   it("el camino feliz no tiene conflictos", async () => {
-    const container = new MockContainer({ env: {} });
+    const container = new MockContainer({});
     await container.seedFixtures();
     expect(await container.findAutomodeConflicts()).toHaveLength(0);
   });
@@ -160,7 +168,7 @@ describe("escenario conflicto-automode", () => {
 
 describe("escenario datos-desactualizados", () => {
   it("el conector devuelve registros con sourceUpdatedAt de hace 90 días", async () => {
-    const container = new MockContainer({ scenario: "datos-desactualizados", env: {} });
+    const container = new MockContainer({ scenario: "datos-desactualizados" });
     const records: SourceRecord[] = [];
     for await (const r of container.dataSource.pull({}, null)) records.push(r as SourceRecord);
 
@@ -172,7 +180,7 @@ describe("escenario datos-desactualizados", () => {
   });
 
   it("en el camino feliz los registros no están desactualizados", async () => {
-    const container = new MockContainer({ env: {} });
+    const container = new MockContainer({});
     const records: SourceRecord[] = [];
     for await (const r of container.dataSource.pull({}, null)) records.push(r as SourceRecord);
     expect(records.every((r) => !isStaleSource(r.sourceUpdatedAt, container.clock.now(), 30))).toBe(true);
@@ -182,7 +190,7 @@ describe("escenario datos-desactualizados", () => {
 describe("escenario llm-lento", () => {
   it("la respuesta no llega antes del retardo configurado y sigue siendo válida", async () => {
     vi.useFakeTimers();
-    const container = new MockContainer({ scenario: "llm-lento", env: {} });
+    const container = new MockContainer({ scenario: "llm-lento" });
     let settled = false;
     const pending = container.llm.generateStructured(analyzerInput("Hola")).then((r) => {
       settled = true;
@@ -202,7 +210,7 @@ describe("escenario llm-lento", () => {
 
 describe("escenario llm-error", () => {
   it("el LLM devuelve LLM_ERROR para cualquier rol", async () => {
-    const container = new MockContainer({ scenario: "llm-error", env: {} });
+    const container = new MockContainer({ scenario: "llm-error" });
     const analyzer = await container.llm.generateStructured(analyzerInput("Hola"));
     const generator = await container.llm.generateStructured({
       role: "generator",

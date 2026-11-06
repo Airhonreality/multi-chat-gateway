@@ -22,11 +22,10 @@ Nota: `pnpm-lock.yaml` de la raíz contiene estos cambios, pero también cambios
 
 ## Escenarios de mock
 
-- `packages/mock` define la variable `MOCK_SCENARIO` (`scenarios.ts`). La página de la bandeja **todavía no consume `MockContainer`**: usa fixtures locales en `apps/web/src/app/inbox/inbox-mock-page.tsx`.
-- Para que cada prueba use un escenario sin reiniciar el servidor, la página acepta `?escenario=<valor>`. El valor por defecto sale de `MOCK_SCENARIO` (`page.tsx` lo lee en el servidor).
-- Escenarios de datos, con el mismo nombre que en `packages/mock`: `inbox-vacia`, `envio-fallido`, `envio-desconocido`, `conflicto-automode`, `ia-escribiendo` (este último no está en `packages/mock`).
-- Escenarios solo de interfaz: `ui-cargando`, `ui-error`, `ui-desconectado`, `ui-volumen` (500 conversaciones).
-- **TODO (E3→E5):** sustituir los fixtures por el contenedor de `packages/mock` y usar `parseMockScenario` de `@agency/mock`.
+- Los escenarios de datos son los de `packages/mock` (`MOCK_SCENARIO`, leído solo al arrancar; ver `docs/decisions/e2-escenarios-mock.md`). La bandeja lee el contenedor y ya no usa fixtures locales.
+- Un escenario de datos exige su propio servidor. Las E2E levantan un servidor por escenario (puertos 3000 a 3007).
+- Los estados solo de interfaz se piden con `?ui=`: `cargando`, `error`, `desconectado`, `volumen` (500 conversaciones sintéticas) e `ia-escribiendo` (paso de la IA en curso). No son escenarios de datos y no tocan el contenedor.
+- Las acciones (enviar, reintentar, aprobar o rechazar borrador, cambiar modo, asignar) llaman a `/api/inbox/**`, que delega en casos de uso. Ver la sección 6 de la decisión E2.
 
 ## Estados de E3 (cobertura)
 
@@ -62,9 +61,10 @@ Storybook compila (`pnpm --filter web build-storybook`). Las capturas se generan
 ## Límites conocidos (no implementados en E3)
 
 - T5: mover la etapa del cliente en el panel de contexto. El panel solo muestra la etapa.
-- T6: crear cotización. Los textos existen en `strings.ts`, sin UI.
+- T6: crear cotización. El caso de uso `createQuote` existe en core; falta la UI.
 - Adjuntar archivos: muestra el aviso "no disponible", sin subida.
 - Escritura optimista con confirmación al cambiar automode: el cambio es inmediato, sin confirmación ni registro de motivo.
-- Datos de fixtures (contenido de mensajes, nombres de prueba) viven en `inbox-mock-page.tsx`, fuera de `strings.ts`. Son datos, no texto de interfaz.
-- `packages/mock` no alimenta la UI todavía; la UI en modo `live` no existe.
+- Los datos de la bandeja vienen del contenedor de `packages/mock`; los datos de `story-fixtures.ts` solo sirven a Storybook.
+- La UI en modo `live` no existe (se conecta en E5/E6).
+- "Comprobar estado" de un envío `unknown` no confirma nada: el puerto no permite consultarlo sin id de proveedor (ver decisión E2, sección 7).
 - `apps/web/src/app/api/realtime/stream/route.ts` (E6): se quitó el parámetro `channel` de la firma (la ruta no tiene segmento dinámico, así que `params` era `undefined` y la función fallaba). El `ReadableStream` devuelve la función de limpieza desde `start()`, que Node ignora: el heartbeat no se limpia al cerrar. Pendiente para E6.

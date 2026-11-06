@@ -1,0 +1,312 @@
+import type { OutboundMessageV1, MessageStatus, InboundEventV1 } from "@agency/contracts";
+import type {
+  AiDraft,
+  AiDraftReads,
+  AiDraftRepository,
+  ApplicationPorts,
+  CatalogItem,
+  ChannelPort,
+  Clock,
+  Contact,
+  Conversation,
+  IdGenerator,
+  InboundEvent,
+  Message,
+  OutboxItem,
+  Quote,
+  QuoteRepository,
+} from "../src";
+
+/*
+ * Dobles locales de los puertos para las pruebas de core. Core no puede importar
+ * @agency/mock (regla de capas), así que la semántica que importa al caso de uso
+ * (CAS de versión, idempotencia de ingesta, deduplicación del outbox) se repite aquí.
+ */
+
+export const ORG = "11111111-1111-4111-8111-111111111111";
+export const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
+export const CHANNEL = "33333333-3333-4333-8333-333333333333";
+export const MEMBERSHIP = "44444444-4444-4444-8444-444444444444";
+export const T0 = new Date("2024-06-01T10:00:00Z");
+
+export class FixedClock implements Clock {
+  constructor(private current: Date = T0) {}
+  now(): Date {
+    return new Date(this.current.getTime());
+  }
+  advanceHours(hours: number): void {
+    this.current = new Date(this.current.getTime() + hours * 3_600_000);
+  }
+}
+
+let counter = 0;
+export class SequentialIds implements IdGenerator {
+  next(): string {
+    counter += 1;
+    return `00000000-0000-4000-8000-${String(counter).padStart(12, "0")}`;
+  }
+}
+
+export function newConversation(over: Partial<Conversation> = {}): Conversation {
+  return {
+    id: "a0000000-0000-4000-8000-000000000001",
+    organizationId: ORG,
+    channelId: CHANNEL,
+    contactId: "c0000000-0000-4000-8000-000000000001",
+    identityId: "34600000001",
+    automode: "AI_ON",
+    automodeReason: null,
+    version: 1,
+    lastSeq: 2,
+    lastMessageAt: T0,
+    lastInboundAt: new Date(T0.getTime() - 2 * 3_600_000),
+    assigneeMembershipId: null,
+    status: "open",
+    unreadCount: 0,
+    createdAt: T0,
+    updatedAt: T0,
+    ...over,
+  };
+}
+
+export class FakeConversations {
+  items = new Map<string, Conversation>();
+
+  async findById(id: string, organizationId: string): Promise<Conversation | null> {
+    const c = this.items.get(id);
+    return c && c.organizationId === organizationId ? { ...c } : null;
+  }
+  async findByChannelIdentity(channelId: string, identityId: string): Promise<Conversation | null> {
+    for (const c of this.items.values()) {
+      if (c.channelId === channelId && c.identityId === identityId) return { ...c };
+    }
+    return null;
+  }
+  async save(conversation: Conversation): Promise<void> {
+    this.items.set(conversation.id, { ...conversation });
+  }
+  async incrementSeqAndVersion(
+    id: string,
+    organizationId: string,
+    expectedVersion: number | null,
+    automode?: "AI_ON" | null,
+  ): Promise<{ lastSeq: number; version: number } | null> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return null;
+    if (expectedVersion !== null && c.version !== expectedVersion) return null;
+    if (automode === "AI_ON" && c.automode !== "AI_ON") return null;
+    const next = { ...c, version: c.version + 1, lastSeq: c.lastSeq + 1 };
+    this.items.set(id, next);
+    return { lastSeq: next.lastSeq, version: next.version };
+  }
+}
+
+export class FakeMessages {
+  items = new Map<string, Message>();
+
+  async findById(id: string, organizationId: string): Promise<Message | null> {
+    const m = this.items.get(id);
+    return m && m.organizationId === organizationId ? { ...m } : null;
+  }
+  async findByConversation(conversationId: string, organizationId: string): Promise<Message[]> {
+    return [...this.items.values()]
+      .filter((m) => m.conversationId === conversationId && m.organizationId === organizationId)
+      .sort((a, b) => a.seq - b.seq);
+  }
+  /** Idempotente por (conversationId, clientRef), como el adaptador real. */
+  async save(message: Message): Promise<void> {
+    const dup = [...this.items.values()].some(
+      (m) => m.conversationId === message.conversationId && m.clientRef === message.clientRef,
+    );
+    if (!dup) this.items.set(message.id, { ...message });
+  }
+  async updateStatus(
+    id: string,
+    organizationId: string,
+    status: MessageStatus,
+    providerMessageId?: string | null,
+    error?: unknown | null,
+  ): Promise<void> {
+    const m = this.items.get(id);
+    if (!m || m.organizationId !== organizationId) return;
+    this.items.set(id, {
+      ...m,
+      status,
+      providerMessageId: providerMessageId === undefined ? m.providerMessageId : providerMessageId,
+      error: error === undefined ? m.error : error,
+    });
+  }
+}
+
+export class FakeOutbox {
+  items = new Map<string, OutboxItem>();
+  private n = 0;
+
+  async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<OutboxItem[]> {
+    const now = new Date();
+    const due = [...this.items.values()]
+      .filter((i) => (i.status === "pending" || i.status === "retry") && i.nextAttemptAt <= now)
+      .slice(0, limit);
+    return due.map((i) => {
+      const claimed = {
+        ...i,
+        status: "claimed" as const,
+        claimedBy,
+        claimedUntil: new Date(now.getTime() + ttlSeconds * 1000),
+      };
+      this.items.set(i.id, claimed);
+      return { ...claimed };
+    });
+  }
+  async markDone(id: string): Promise<void> {
+    this.patch(id, { status: "done" });
+  }
+  async markRetry(id: string, nextAttemptAt: Date, error?: unknown | null): Promise<void> {
+    this.patch(id, { status: "retry", nextAttemptAt, lastError: error ?? null });
+  }
+  async markDead(id: string, error?: unknown | null): Promise<void> {
+    this.patch(id, { status: "dead", lastError: error ?? null });
+  }
+  /** Idempotente por (kind, dedupeKey). */
+  async insert(item: Omit<OutboxItem, "id" | "createdAt" | "updatedAt">): Promise<string> {
+    for (const existing of this.items.values()) {
+      if (existing.kind === item.kind && existing.dedupeKey === item.dedupeKey) return existing.id;
+    }
+    this.n += 1;
+    const id = `f0000000-0000-4000-8000-${String(this.n).padStart(12, "0")}`;
+    const now = new Date();
+    this.items.set(id, { ...item, id, createdAt: now, updatedAt: now });
+    return id;
+  }
+  private patch(id: string, patch: Partial<OutboxItem>): void {
+    const item = this.items.get(id);
+    if (item) this.items.set(id, { ...item, ...patch, updatedAt: new Date() });
+  }
+}
+
+export class FakeInboundEvents {
+  items = new Map<string, InboundEvent>();
+  private byKey = new Map<string, string>();
+  private n = 0;
+
+  async insertIdempotent(event: Omit<InboundEvent, "id" | "receivedAt" | "attempts" | "lastError">) {
+    const key = `${event.channelId}:${event.providerEventId}`;
+    const existing = this.byKey.get(key);
+    if (existing) return { inserted: false, id: existing };
+    this.n += 1;
+    const id = `e0000000-0000-4000-8000-${String(this.n).padStart(12, "0")}`;
+    this.items.set(id, { ...event, id, receivedAt: new Date(), attempts: 0, lastError: null });
+    this.byKey.set(key, id);
+    return { inserted: true, id };
+  }
+  async markProcessed(id: string): Promise<void> {
+    const e = this.items.get(id);
+    if (e) this.items.set(id, { ...e, processedAt: new Date() });
+  }
+  async findUnprocessed(): Promise<InboundEvent[]> {
+    return [...this.items.values()].filter((e) => e.processedAt === null);
+  }
+}
+
+export class FakeContacts {
+  items = new Map<string, Contact>();
+  async findById(id: string, organizationId: string): Promise<Contact | null> {
+    const c = this.items.get(id);
+    return c && c.organizationId === organizationId ? { ...c } : null;
+  }
+  async upsert(contact: Contact): Promise<void> {
+    this.items.set(contact.id, { ...contact });
+  }
+}
+
+export class FakeAiDrafts implements AiDraftRepository, AiDraftReads {
+  items = new Map<string, AiDraft>();
+  async create(draft: Omit<AiDraft, "id" | "createdAt">): Promise<string> {
+    const id = new SequentialIds().next();
+    this.items.set(id, { ...draft, id, createdAt: T0 });
+    return id;
+  }
+  async updateStatus(id: string, status: string, decidedBy?: string | null): Promise<void> {
+    const d = this.items.get(id);
+    if (d) this.items.set(id, { ...d, status, decidedByMembershipId: decidedBy ?? null, decidedAt: T0 });
+  }
+  async findById(id: string, organizationId: string): Promise<AiDraft | null> {
+    const d = this.items.get(id);
+    return d && d.organizationId === organizationId ? { ...d } : null;
+  }
+}
+
+export class FakeCatalog {
+  items = new Map<string, CatalogItem>();
+  async search(): Promise<CatalogItem[]> {
+    return [...this.items.values()];
+  }
+  async getById(id: string, organizationId: string): Promise<CatalogItem | null> {
+    const i = this.items.get(id);
+    return i && i.organizationId === organizationId ? { ...i } : null;
+  }
+  async upsert(item: Omit<CatalogItem, "updatedAt">): Promise<void> {
+    this.items.set(item.id, { ...item, updatedAt: T0 });
+  }
+}
+
+export class FakeQuotes implements QuoteRepository {
+  items = new Map<string, Quote>();
+  async save(quote: Quote): Promise<void> {
+    this.items.set(quote.id, { ...quote });
+  }
+  async findById(id: string, organizationId: string): Promise<Quote | null> {
+    const q = this.items.get(id);
+    return q && q.organizationId === organizationId ? { ...q } : null;
+  }
+}
+
+/** Canal de prueba: éxito por defecto; `script` fija el resultado de cada envío en orden. */
+export class ScriptedChannel implements Pick<ChannelPort, "send"> {
+  sent: OutboundMessageV1[] = [];
+  script: Array<"ok" | "unknown" | "transient" | "permanent"> = [];
+
+  async send(msg: OutboundMessageV1) {
+    this.sent.push(msg);
+    const next = this.script.shift() ?? "ok";
+    if (next === "transient") {
+      return { ok: false as const, error: { code: "TRANSIENT", message: "transitorio", retryable: true } };
+    }
+    if (next === "permanent") {
+      return { ok: false as const, error: { code: "PERMANENT", message: "permanente", retryable: false } };
+    }
+    return { ok: true as const, value: { providerMessageId: next === "unknown" ? null : `p-${this.sent.length}` } };
+  }
+}
+
+export function inboundEvent(over: Partial<InboundEventV1> = {}): InboundEventV1 {
+  return {
+    schemaVersion: 1,
+    organizationId: ORG,
+    channelId: CHANNEL,
+    provider: "cloud-api",
+    providerEventId: "wamid.HBgL001",
+    providerMessageId: "wamid.HBgL001",
+    externalContactId: "34600000001",
+    contactDisplayName: "Lucía Martínez",
+    occurredAt: T0.toISOString(),
+    direction: "inbound",
+    content: { type: "text", text: "Hola, ¿cuánto cuesta una mesa?" },
+    ...over,
+  } as InboundEventV1;
+}
+
+export function emptyPorts() {
+  const conversations = new FakeConversations();
+  const messages = new FakeMessages();
+  const outbox = new FakeOutbox();
+  const inboundEvents = new FakeInboundEvents();
+  const contacts = new FakeContacts();
+  const aiDrafts = new FakeAiDrafts();
+  const catalog = new FakeCatalog();
+  const quotes = new FakeQuotes();
+  return { conversations, messages, outbox, inboundEvents, contacts, aiDrafts, catalog, quotes };
+}
+
+export type FakePorts = ReturnType<typeof emptyPorts>;
+export type { ApplicationPorts };

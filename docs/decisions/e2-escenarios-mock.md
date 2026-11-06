@@ -1,51 +1,89 @@
-# E2: escenarios del modo mock y ubicación de la suite de contrato
+# E2: escenarios del modo mock, casos de uso y ubicación de la suite de contrato
 
-Estado: aceptada (E2). Ámbito: `packages/mock`, `packages/contracts/test`.
+Estado: aceptada (cierre de E2). Ámbito: `packages/core`, `packages/mock`, `packages/contracts/test`, `apps/web` (cableado del contenedor).
 
 ## 1. Activación de escenarios
 
-- Variable de entorno `MOCK_SCENARIO` (o opción `scenario` de `MockContainer`, que tiene prioridad).
-- Valores válidos: `MOCK_SCENARIOS` en `packages/mock/src/scenarios.ts` (tipo `MockScenario`).
-- Sin variable o vacía: camino feliz.
-- Valor desconocido: `MockContainer` lanza `[mock] escenario desconocido "..." ... Valores válidos: ...`.
-- `packages/core/src/env.ts` no valida `MOCK_SCENARIO`. Su única responsabilidad es el arranque (`DATA_MODE`, `NODE_ENV`). Se mantuvo sin cambios para no tocar core.
+- **Única fuente:** la variable `MOCK_SCENARIO`, leída solo en el punto de entrada de la aplicación (`apps/web/src/lib/runtime.ts`). `packages/mock` y `packages/core` no leen `process.env`.
+- `MockContainer({ scenario })` recibe el escenario por parámetro. Sin valor es `"ninguno"` (camino feliz). La opción `env` se eliminó.
+- `bootMock({ env, scenario })` (`packages/mock/src/boot.ts`) valida el nivel 0 con `loadEnv`, exige `DATA_MODE=mock`, resuelve el escenario y siembra los fixtures. Es lo que usa la aplicación y lo que prueba `packages/mock/test/arranque-flujo.test.ts`.
+- Valores válidos: `MOCK_SCENARIOS` en `packages/mock/src/scenarios.ts`. Vacío, ausente o `"ninguno"` equivalen al camino feliz. Un valor desconocido lanza un error que lista los válidos.
+- `packages/core/src/env.ts` no valida `MOCK_SCENARIO`; solo valida `DATA_MODE`, `NODE_ENV` y el resto del nivel 0.
 
 ## 2. Efecto de cada escenario
 
 | Escenario | Efecto en el adaptador | Prueba |
 |---|---|---|
-| `inbox-vacia` | `seedFixtures()` no siembra conversaciones | `escenarios.test.ts` |
-| `cliente-enojado` | `SimulatedLLM` con guion `cliente-enojado` (analizador hostil, requiere humano) | idem |
-| `envio-fallido` | cola determinista del canal: transitorio, luego permanente, luego ok | idem |
-| `envio-desconocido` | tasa de `unknown` = 1; `statusOf(clientRef)` devuelve `unknown` | idem |
-| `ventana-cerrada` | reloj +25 h; el canal rechaza texto con `WINDOW_CLOSED` si el último inbound supera 24 h (medido con el `Clock`) | idem |
-| `conflicto-automode` | conversación con versión 3 y ejecución de IA con `expectedVersion` 2; `findAutomodeConflicts()` la detecta | idem |
-| `datos-desactualizados` | `SimulatedDataSource` con `sourceUpdatedAt` de hace 90 días; `isStaleSource` lo verifica | idem |
-| `llm-lento` | retardo de 2000 ms en `SimulatedLLM` | idem (fake timers) |
-| `llm-error` | `SimulatedLLM` devuelve `LLM_ERROR` | idem |
+| `ninguno` | Fixtures sin fallos inyectados | `arranque-flujo.test.ts` |
+| `inbox-vacia` | `seedFixtures()` no siembra conversaciones | `escenarios.test.ts`, E2E |
+| `cliente-enojado` | `SimulatedLLM` con guion hostil (requiere humano) | `escenarios.test.ts` |
+| `envio-fallido` | cola determinista del canal: transitorio, luego permanente, luego ok | `escenarios.test.ts`, E2E |
+| `envio-desconocido` | tasa de `unknown` = 1; `statusOf(clientRef)` devuelve `unknown` | `escenarios.test.ts`, E2E |
+| `ventana-cerrada` | reloj +25 h; texto fuera de 24 h se rechaza (`WINDOW_CLOSED`) | `escenarios.test.ts`, E2E |
+| `conflicto-automode` | conversación con versión 3 y ejecución de IA con `expectedVersion` 2 | `escenarios.test.ts`, E2E |
+| `datos-desactualizados` | `SimulatedDataSource` con registros de hace 90 días | `escenarios.test.ts` |
+| `llm-lento` | retardo de 2000 ms en `SimulatedLLM` | `escenarios.test.ts` |
+| `llm-error` | `SimulatedLLM` devuelve `LLM_ERROR` | `escenarios.test.ts` |
 
-Las salidas del LLM se validan con `safeParse` contra el esquema que pasa el llamador (`AnalyzerOutput`, `GeneratorOutput`, `JudgeOutput` de `@agency/contracts`). Una salida inválida devuelve `LLM_SCHEMA`.
+Las salidas del LLM se validan con `safeParse` contra el esquema del llamador. Una salida inválida devuelve `LLM_SCHEMA`.
 
-El envío `unknown` devuelve `ok: true` con `providerMessageId: null`, porque `ChannelPort` no tiene variante `unknown`. La reconciliación se hace por `clientRef`, no por id de proveedor.
+El envío `unknown` devuelve `ok: true` con `providerMessageId: null`, porque `ChannelPort` no tiene variante `unknown`. Se reconcilia por `clientRef`, no por id de proveedor.
 
-## 3. Suite de contrato: dónde vive
+## 3. Casos de uso (`packages/core/src/use-cases`)
+
+Funciones puras que reciben puertos por parámetro y devuelven `Result` con `UseCaseError` (código + mensaje).
+
+| Caso de uso | Qué garantiza | Errores principales |
+|---|---|---|
+| `ingestInbound` | Idempotente por (canal, id externo): un reenvío no crea otro mensaje. Crea contacto y conversación (modo HUMAN) si no existen. | `SCOPE_MISMATCH`, `SIGNATURE_INVALID` |
+| `dispatchMessage` | Mensaje saliente en cola + entrada en el outbox. La IA solo envía en AI_ON con la versión vigente; si el operador escribió a mitad, se cancela (`VERSION_CONFLICT`). | `WINDOW_CLOSED`, `CONCURRENT_UPDATE`, `EMPTY_BODY`, `NOT_FOUND` |
+| `relayOutbox` | Reclama elementos, envía por el canal y deja el mensaje en `sent`, `unknown` (sin id de proveedor) o `failed`. | — (los fallos quedan en el mensaje) |
+| `retryMessage` | Solo reintenta `failed`. Crea un mensaje nuevo con el mismo texto. | `MESSAGE_NOT_RETRYABLE`, `WINDOW_CLOSED` |
+| `setAutomode` | Activa o desactiva la IA. Si se pasa `expectedVersion` y no coincide, rechaza. Cada cambio avanza la versión. | `CONCURRENT_UPDATE`, `INVALID_TRANSITION` |
+| `approveAiDraft` | Aprueba un borrador pendiente; con `editedBody` envía el texto corregido con autoría humana. | `DRAFT_NOT_PENDING`, `EMPTY_BODY` |
+| `rejectAiDraft` | Rechaza un borrador pendiente sin enviar nada. | `DRAFT_NOT_PENDING` |
+| `assignConversation` | Asigna o quita el operador. No cambia modo ni versión. | `NOT_FOUND` |
+| `createQuote` | Borrador con líneas que copian el precio vigente del catálogo. Cambiar el catálogo después no altera la cotización. | `NO_CONTACT`, `CATALOG_ITEM_UNAVAILABLE`, `PRICE_UNAVAILABLE`, `CURRENCY_MISMATCH`, `INVALID_QUANTITY`, `EMPTY_QUOTE` |
+
+Decisiones:
+
+- **Reserva de seq con CAS.** Cada mensaje reserva su `seq` con `incrementSeqAndVersion`, que compara la versión. El operador sin versión explícita reintenta contra la versión actual; la IA no reintenta. Así un envío del operador no se pierde por una escritura concurrente.
+- **Borradores.** `AiDraftRepository` no tiene lectura por id. Se añadió `AiDraftReads` aparte para no tocar los adaptadores de `packages/db`, que implementan el puerto original.
+- **Cotizaciones.** `QuoteRepository` es nuevo y lo implementa solo el mock. Los totales van en unidades menores (`bigint`). El impuesto es 0 hasta el motor de reglas (F3).
+- **Máquinas de estado.** Se añadieron `aiDraftCanTransition` (pending → approved | rejected | superseded; approved → sent) y `isCustomerWindowOpen` (24 h desde el último inbound; sin inbound, cerrada). `failed` sigue siendo terminal por la máquina de mensajes; por eso el reintento crea un mensaje nuevo.
+- **Pruebas.** `packages/core/test` usa dobles locales (`fakes.ts`), porque core no puede importar mock. Cada caso de uso tiene un caso feliz y al menos un error. El test de carrera del envío del operador está en `messaging.test.ts`.
+
+## 4. Suite de contrato: dónde vive
 
 Decisión: la suite se queda en `packages/contracts/test/channel-contract.ts` y la importan los tests de `packages/mock`. Ninguna dependencia apunta a mock desde contracts.
 
-- Motivo: la regla de capas de `.dependency-cruiser.cjs` prohíbe que contracts importe de `packages/*` distinto de sí mismo. Mock ya depende de contracts. Invertir la dependencia la rompería.
-- `packages/mock/test/channel-contract.test.ts` ejecuta la suite contra el canal por defecto y contra los canales de los escenarios `envio-fallido`, `envio-desconocido` y `ventana-cerrada`.
-- Cambio de forma en la suite: los resultados de `send` y `fetchStatus` usan `value`, igual que `ChannelPort` en `packages/core/src/ports.ts`. Antes usaban `receipt` y `status`, que no coincidían con el puerto real.
-- Cuando existan adaptadores reales (cloud-api, instagram, baileys), cada uno importará la misma suite desde su propio paquete de tests.
+- Motivo: la regla de capas de `.dependency-cruiser.cjs` prohíbe que contracts importe de `packages/*` distinto de sí mismo.
+- `packages/mock/test/channel-contract.test.ts` ejecuta la suite contra el canal por defecto y contra los canales de `envio-fallido`, `envio-desconocido` y `ventana-cerrada`.
+- Los resultados de `send` y `fetchStatus` usan `value`, igual que `ChannelPort`.
 
-## 4. Fixtures
+## 5. Fixtures
 
-- 25 contactos (15 de carpintería, 10 de fundación) con UUID válidos. Antes, los contactos 11-25, el catálogo, las etapas y los proyectos usaban identificadores no hexadecimales que fallaban `z.string().uuid()`.
-- 100 productos con `priceMinor` en céntimos (bigint) y unidades `pieza`, `m2`, `ml`, `kit`, `hora`.
+- 25 contactos (15 de carpintería, 10 de fundación) con UUID válidos.
 - 3 proyectos y 4 etapas de pipeline.
-- 6 conversaciones de la organización de carpintería, con último inbound a 2-12 h del instante base.
+- 6 conversaciones de carpintería, con un inbound y una respuesta cada una (seq 1 y 2).
+- Un borrador pendiente en José Sánchez y otro en Raquel Fernández, para que cada prueba E2E use uno distinto.
+- Catálogo: 100 productos con precio en céntimos (`CATALOG`); `fixtures.test.ts` lo verifica.
 
-## 5. Límites conocidos
+## 6. Cableado en la aplicación
 
-- `packages/core/src/application.ts` solo contiene tipos. No hay casos de uso implementados, así que el mock no puede demostrar recibir, responder ni aprobar de extremo a extremo. Eso requiere implementar casos de uso en core, fuera del alcance de E2 según el encargo.
-- `apps/web` no consume `MockContainer` (usa fixtures locales). La prueba de arranque cubre `loadEnv` y el contenedor, no el proceso de la aplicación.
-- `tsconfig` de mock solo incluye `src/`; los tests no se comprueban con `tsc`. Vitest sí los ejecuta.
+- `apps/web/src/lib/runtime.ts` construye el contenedor una vez por proceso (`globalThis`), con `bootMock`.
+- La bandeja (`apps/web/src/app/inbox/page.tsx`) lee la vista del contenedor (`apps/web/src/lib/inbox-view.ts`).
+- Las acciones van por rutas en `apps/web/src/app/api/inbox/**`. Cada ruta valida el cuerpo con Zod, llama a un caso de uso y devuelve la vista. Tras responder, el relay del outbox se ejecuta en la misma petición (modo mock, síncrono).
+- Estados solo de interfaz (`?ui=cargando|error|desconectado|volumen|ia-escribiendo`): no son datos y no cambian el contenedor.
+- Los fixtures fijos de `apps/web/lib/mock-data.ts` se eliminaron (no tenían consumidores).
+- Para arrancar en local: `apps/web/.env.local` con `DATA_MODE=mock`, `CHANNEL_MODE=simulated`, `APP_URL=http://localhost:3000` y, si se quiere, `MOCK_SCENARIO=<escenario>`.
+
+## 7. Límites conocidos
+
+- **Escenarios en E2E:** cada escenario de datos tiene su servidor (puertos 3000 a 3007). `MOCK_SCENARIO` se fija al arrancar, así que no se puede cambiar en caliente. Cada servidor usa su propio directorio `.next/e2e-<puerto>` (`next.config.js`).
+- **Versión del cambio de modo:** `setAutomode` compara la versión y luego guarda. No hay CAS atómico para este cambio porque el puerto `ConversationRepository` no tiene un método de actualización condicional; añadirlo toca `packages/db` (pendiente de E5/E6).
+- **Identidad del canal:** `identityId` es el id externo del proveedor. La base real (`conversations.identity_id`) es un uuid; el mapeo a identidades de canal queda pendiente.
+- **Comprobar estado:** un envío `unknown` no tiene id de proveedor y el puerto no permite consultarlo por `clientRef`. El botón vuelve a leer la vista y el mensaje sigue `unknown`. El servidor rechaza reenviarlo (`MESSAGE_NOT_RETRYABLE`).
+- **Reintento automático:** el relay no reintenta solo; `failed` es terminal y el reintento lo decide el operador.
+- **Autenticación:** la demo usa una organización y un operador fijos (`DEMO_ORG_ID`, `DEMO_MEMBERSHIP_ID`).
+- `tsconfig` de `packages/mock` solo incluye `src/`; los tests no se comprueban con `tsc`. Vitest sí los ejecuta.

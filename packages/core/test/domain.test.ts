@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  aiDraftCanTransition,
+  isCustomerWindowOpen,
   canTransitionAutomode,
   messageCanTransition,
   outboxCanTransition,
@@ -49,5 +51,26 @@ describe("core: outbox transitions", () => {
 
   it("no permite dead -> pending", () => {
     expect(outboxCanTransition("dead", "pending")).toBe(false);
+  });
+});
+
+describe("core: ventana de 24 h, borradores de IA", () => {
+  const now = new Date("2024-06-02T10:00:00Z");
+
+  it("la ventana está abierta hasta 24 h desde el último inbound y cerrada después", () => {
+    expect(isCustomerWindowOpen(new Date("2024-06-01T10:00:00Z"), now)).toBe(true);
+    expect(isCustomerWindowOpen(new Date("2024-06-01T09:59:00Z"), now)).toBe(false);
+  });
+
+  it("sin inbound registrado la ventana está cerrada", () => {
+    expect(isCustomerWindowOpen(null, now)).toBe(false);
+  });
+
+  it("un borrador pendiente se aprueba, rechaza o reemplaza; los decididos no vuelven a pendiente", () => {
+    expect(aiDraftCanTransition("pending", "approved")).toBe(true);
+    expect(aiDraftCanTransition("pending", "rejected")).toBe(true);
+    expect(aiDraftCanTransition("approved", "pending")).toBe(false);
+    expect(aiDraftCanTransition("rejected", "approved")).toBe(false);
+    expect(aiDraftCanTransition("approved", "sent")).toBe(true);
   });
 });

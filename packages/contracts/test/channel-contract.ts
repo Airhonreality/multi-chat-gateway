@@ -106,7 +106,7 @@ export function channelContract<TSecrets>(
     });
 
     it("no descarta silenciosamente eventos no reconocidos", () => {
-      const result = adapter.parseInbound({ type: "unsupported" as any, rawType: "x" });
+      const result = adapter.parseInbound({ type: "unsupported", rawType: "x" });
       expect(result.ok).toBe(true);
     });
   });

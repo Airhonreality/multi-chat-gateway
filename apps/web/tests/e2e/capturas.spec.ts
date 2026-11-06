@@ -1,17 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
-import { conversationRowMatcher } from "./helpers";
+import { conversationRowMatcher, E2E_SERVERS } from "./helpers";
 
 /**
  * Genera las capturas de referencia de cada estado de E3 en docs/ux-review/capturas/.
- * Usa el reloj de Playwright: los temporizadores de carga y envío no avanzan hasta
- * runFor(), así cada captura muestra el estado transitorio exacto.
+ * Usa el reloj de Playwright (los temporizadores de la interfaz no avanzan hasta runFor()).
+ * Los estados transitorios de envío se fijan reteniendo la respuesta de la API con page.route.
  */
 const OUT_DIR = path.resolve(__dirname, "../../../../docs/ux-review/capturas");
 
 const composer = (page: Page) => page.getByRole("textbox", { name: "Escribe un mensaje…" });
 const sendButton = (page: Page) => page.getByRole("button", { name: "Enviar", exact: true });
+const messageWith = (page: Page, text: string) => page.getByTestId("message").filter({ hasText: text });
 const row = (page: Page, name: string) =>
   page.getByTestId("conversation-list").getByRole("button", { name: conversationRowMatcher(name) });
 
@@ -31,84 +32,91 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("captura 01: bandeja vacía", async ({ page }) => {
-  await page.goto("/inbox?escenario=inbox-vacia");
+  await page.goto(`${E2E_SERVERS.inboxVacia}/inbox`);
   await expect(page.getByText("No hay conversaciones.", { exact: true })).toBeVisible();
   await capture(page, "01-vacio.png");
 });
 
 test("captura 02: cargando", async ({ page }) => {
-  await page.goto("/inbox?escenario=ui-cargando");
+  await page.goto("/inbox?ui=cargando");
   await expect(page.getByRole("status").filter({ hasText: "Cargando conversaciones" })).toBeVisible();
   await capture(page, "02-cargando.png");
 });
 
 test("captura 03: error de carga", async ({ page }) => {
-  await page.goto("/inbox?escenario=ui-error");
+  await page.goto("/inbox?ui=error");
   await expect(page.getByRole("alert").filter({ hasText: "No se pudieron cargar" })).toBeVisible();
   await capture(page, "03-error.png");
 });
 
 test("captura 04: desconectado", async ({ page }) => {
-  await page.goto("/inbox?escenario=ui-desconectado");
+  await page.goto("/inbox?ui=desconectado");
   await expect(page.getByRole("alert").filter({ hasText: "No hay conexión" })).toBeVisible();
   await capture(page, "04-desconectado.png");
 });
 
 test("captura 05: ventana cerrada", async ({ page }) => {
-  await page.goto("/inbox");
-  await row(page, "Elena Gómez").click();
+  await page.goto(`${E2E_SERVERS.ventanaCerrada}/inbox`);
   await expect(page.getByText("Solo plantillas disponibles", { exact: true })).toBeVisible();
   await capture(page, "05-ventana-cerrada.png");
 });
 
 test("captura 06 y 07: envío en curso y enviado", async ({ page }) => {
+  // La respuesta de la API se retiene hasta soltarla: el estado "Enviando" queda fijado.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/inbox/conversations/*/messages", async (route) => {
+    await gate;
+    await route.continue();
+  });
+
   await page.goto("/inbox");
   await composer(page).fill("Le confirmo el precio de 450 EUR");
   await sendButton(page).click();
-  const msg = page.getByTestId("message").filter({ hasText: "Le confirmo el precio" });
+  const msg = messageWith(page, "Le confirmo el precio");
   await expect(msg).toHaveAttribute("data-status", "sending");
   await capture(page, "06-envio-en-curso.png");
 
-  await page.clock.runFor(1000);
+  release();
   await expect(msg).toHaveAttribute("data-status", "sent");
   await capture(page, "07-enviado.png");
 });
 
 test("captura 08: envío fallido con reintento", async ({ page }) => {
-  await page.goto("/inbox?escenario=envio-fallido");
+  await page.goto(`${E2E_SERVERS.capturaEnvioFallido}/inbox`);
   await composer(page).fill("Mensaje que fallará");
   await sendButton(page).click();
-  await page.clock.runFor(1000);
-  const msg = page.getByTestId("message").filter({ hasText: "Mensaje que fallará" });
+  const msg = messageWith(page, "Mensaje que fallará");
   await expect(msg).toHaveAttribute("data-status", "failed");
   await capture(page, "08-fallido.png");
 });
 
 test("captura 09: resultado desconocido", async ({ page }) => {
-  await page.goto("/inbox?escenario=envio-desconocido");
+  await page.goto(`${E2E_SERVERS.capturaEnvioDesconocido}/inbox`);
   await composer(page).fill("Mensaje sin confirmar");
   await sendButton(page).click();
-  await page.clock.runFor(1000);
-  const msg = page.getByTestId("message").filter({ hasText: "Mensaje sin confirmar" });
+  const msg = messageWith(page, "Mensaje sin confirmar");
   await expect(msg).toHaveAttribute("data-status", "unknown");
   await capture(page, "09-desconocido.png");
 });
 
 test("captura 10: borrador pendiente", async ({ page }) => {
   await page.goto("/inbox");
-  await row(page, "Miguel Torres").click();
+  await row(page, "José Sánchez").click();
   await expect(page.getByText("Borrador pendiente de aprobación", { exact: true })).toBeVisible();
   await capture(page, "10-borrador-pendiente.png");
 });
 
 test("captura 11: IA escribiendo", async ({ page }) => {
-  await page.goto("/inbox?escenario=ia-escribiendo");
+  await page.goto("/inbox?ui=ia-escribiendo");
   await expect(page.getByRole("status").filter({ hasText: "La IA está escribiendo" })).toBeVisible();
   await capture(page, "11-ia-escribiendo.png");
 });
 
 test("captura 12: conflicto de automode", async ({ page }) => {
-  await page.goto("/inbox?escenario=conflicto-automode");
+  await page.goto(`${E2E_SERVERS.conflictoAutomode}/inbox`);
   await expect(page.getByRole("alert").filter({ hasText: "Conflicto de modo automático" })).toBeVisible();
   await capture(page, "12-conflicto-automode.png");
 });
@@ -122,7 +130,7 @@ test("captura 13: paleta Ctrl/Cmd+K", async ({ page }) => {
 });
 
 test("captura 14: lista de volumen (500)", async ({ page }) => {
-  await page.goto("/inbox?escenario=ui-volumen");
+  await page.goto("/inbox?ui=volumen");
   await expect(row(page, "Ana García 1")).toBeVisible();
   await capture(page, "14-volumen-500.png");
 });

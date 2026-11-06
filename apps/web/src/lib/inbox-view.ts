@@ -1,0 +1,146 @@
+import { ORG_CARPINTERIA, type MockContainer } from "@agency/mock";
+import { isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
+import type {
+  Automode,
+  ContactContext,
+  ConversationItem,
+  MessageItem,
+} from "@/components/inbox/three-column-inbox";
+import { strings } from "@/lib/strings";
+
+/** Organización y operador de la demo. No hay autenticación en E3-E5. */
+export const DEMO_ORG_ID = ORG_CARPINTERIA.id;
+export const DEMO_MEMBERSHIP_ID = "44444444-4444-4444-8444-444444444444";
+
+/** Vista completa de la bandeja, tal como la consume la página y la API. */
+export interface InboxView {
+  conversations: ConversationItem[];
+  /** Versión de cada conversación: el cliente la devuelve al cambiar el modo. */
+  versions: Record<string, number>;
+  activeConversationId: string | null;
+  messages: MessageItem[];
+  contact: ContactContext | null;
+}
+
+const TIME_FORMAT = new Intl.DateTimeFormat("es-ES", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Europe/Madrid",
+});
+
+function timeLabel(at: Date | null): string {
+  return at ? TIME_FORMAT.format(at) : "";
+}
+
+export function segmentLabel(segment: string): string {
+  switch (segment) {
+    case "lead":
+      return strings.inbox.leads;
+    case "in_progress":
+      return strings.inbox.inProgress;
+    case "after_sale":
+      return strings.inbox.afterSale;
+    case "supplier":
+      return strings.inbox.suppliers;
+    default:
+      return strings.inbox.other;
+  }
+}
+
+function toMessageItem(m: Message): MessageItem {
+  const author: MessageItem["author"] =
+    m.direction === "inbound" ? "contact" : m.authorType === "ai" ? "ai" : m.authorType === "system" ? "system" : "human";
+  const base: MessageItem = { id: m.id, author, text: m.body ?? "", time: timeLabel(m.createdAt) };
+  if (m.direction === "outbound") base.status = m.status as MessageItem["status"];
+  return base;
+}
+
+function previewOf(messages: Message[]): string {
+  const last = messages.at(-1);
+  return last?.body ?? "";
+}
+
+/**
+ * Lee la bandeja del contenedor. Sin `conversationId` se abre la conversación más reciente.
+ * Los borradores pendientes de la IA se muestran como mensajes con `draftStatus`.
+ */
+export async function buildInboxView(
+  container: MockContainer,
+  conversationId: string | null,
+): Promise<InboxView> {
+  const now = container.clock.now();
+  const conversations = (await container.conversations.listByOrganization(DEMO_ORG_ID)).sort(
+    (a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0),
+  );
+  const conflicts = new Set((await container.findAutomodeConflicts()).map((c) => c.conversationId));
+
+  const items: ConversationItem[] = [];
+  const versions: Record<string, number> = {};
+  for (const conv of conversations) {
+    const contact = conv.contactId ? await container.contacts.findById(conv.contactId, DEMO_ORG_ID) : null;
+    const msgs = await container.messages.findByConversation(conv.id, DEMO_ORG_ID);
+    versions[conv.id] = conv.version;
+    items.push({
+      id: conv.id,
+      contactName: contact?.displayName ?? conv.identityId ?? "",
+      contactSegment: contact?.segment ?? "other",
+      preview: previewOf(msgs),
+      time: timeLabel(conv.lastMessageAt),
+      unreadCount: conv.unreadCount,
+      automode: conv.automode as Automode,
+      status: conv.status,
+      windowStatus: isCustomerWindowOpen(conv.lastInboundAt, now) ? "open" : "closed",
+      assignedToMe: conv.assigneeMembershipId !== null,
+      automodeConflict: conflicts.has(conv.id),
+    });
+  }
+
+  const activeId = conversationId ?? items[0]?.id ?? null;
+  if (!activeId) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null };
+
+  const active = conversations.find((c) => c.id === activeId) ?? null;
+  if (!active) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null };
+
+  const messages = (await container.messages.findByConversation(active.id, DEMO_ORG_ID)).map(toMessageItem);
+  const drafts = await container.aiDrafts.listByConversation(active.id, DEMO_ORG_ID);
+  for (const draft of drafts.filter((d) => d.status === "pending")) {
+    messages.push({
+      id: draft.id,
+      author: "ai",
+      text: draft.body,
+      time: timeLabel(draft.createdAt),
+      draftStatus: "pending",
+    });
+  }
+
+  return {
+    conversations: items,
+    versions,
+    activeConversationId: active.id,
+    messages,
+    contact: await contactContext(container, active),
+  };
+}
+
+async function contactContext(container: MockContainer, conv: Conversation): Promise<ContactContext | null> {
+  if (!conv.contactId) return null;
+  const contact: Contact | null = await container.contacts.findById(conv.contactId, DEMO_ORG_ID);
+  if (!contact) return null;
+  const stage = contact.stageId
+    ? (await container.pipelineStages.listByOrganization(DEMO_ORG_ID)).find((s) => s.id === contact.stageId)
+    : undefined;
+  const project = contact.projectId
+    ? (await container.projects.listByOrganization(DEMO_ORG_ID)).find((p) => p.id === contact.projectId)
+    : undefined;
+  return {
+    id: contact.id,
+    name: contact.displayName,
+    phone: contact.phoneE164,
+    email: contact.email,
+    segment: segmentLabel(contact.segment),
+    stage: stage?.name ?? null,
+    project: project?.name ?? null,
+    tags: contact.tags,
+    notes: contact.notesPinned,
+  };
+}

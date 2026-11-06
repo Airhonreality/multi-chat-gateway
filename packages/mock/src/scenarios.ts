@@ -1,12 +1,13 @@
 /**
  * Escenarios nombrados del modo mock (doc 07, E2).
  *
- * Activación: variable de entorno `MOCK_SCENARIO` (leída por MockContainer si
- * no se pasa `scenario` explícito). Sin variable, el mock arranca en el camino
- * feliz. Un valor desconocido lanza un error que enumera los valores válidos.
+ * Este módulo no lee variables de entorno. El punto de entrada de la aplicación
+ * (apps/web) lee `MOCK_SCENARIO` y lo pasa a `parseMockScenario` y a MockContainer.
+ * Sin valor, o con "ninguno", el mock arranca en el camino feliz.
  */
 
 export const MOCK_SCENARIOS = [
+  "ninguno",
   "inbox-vacia",
   "cliente-enojado",
   "envio-fallido",
@@ -32,6 +33,7 @@ export const LLM_SLOW_SCENARIO_MS = 2000;
 export const STALE_SOURCE_AGE_DAYS = 90;
 
 export const SCENARIO_DESCRIPTIONS: Record<MockScenario, string> = {
+  ninguno: "Camino feliz: datos de fixtures sin fallos inyectados.",
   "inbox-vacia": "La organización de prueba no tiene conversaciones.",
   "cliente-enojado": "El analizador LLM marca todo mensaje como hostil y requiere humano.",
   "envio-fallido": "Los dos primeros envíos fallan: transitorio y luego permanente.",
@@ -47,14 +49,17 @@ export function isMockScenario(value: string): value is MockScenario {
   return (MOCK_SCENARIOS as readonly string[]).includes(value);
 }
 
+/** Escenario por defecto: camino feliz. */
+export const DEFAULT_MOCK_SCENARIO: MockScenario = "ninguno";
+
 /**
- * Interpreta el valor de MOCK_SCENARIO. Vacío o ausente → undefined (camino feliz).
+ * Interpreta un valor de MOCK_SCENARIO. Ausente o vacío → "ninguno".
  * Valor desconocido → Error con la lista de valores válidos.
  */
-export function parseMockScenario(raw: string | null | undefined): MockScenario | undefined {
-  if (raw === null || raw === undefined) return undefined;
+export function parseMockScenario(raw: string | null | undefined): MockScenario {
+  if (raw === null || raw === undefined) return DEFAULT_MOCK_SCENARIO;
   const value = raw.trim();
-  if (value === "") return undefined;
+  if (value === "") return DEFAULT_MOCK_SCENARIO;
   if (isMockScenario(value)) return value;
   throw new Error(
     `[mock] escenario desconocido "${value}" en ${MOCK_SCENARIO_ENV}. ` +

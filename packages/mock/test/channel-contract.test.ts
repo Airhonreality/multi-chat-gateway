@@ -48,7 +48,7 @@ channelContract(
 const CHANNEL_SCENARIOS: MockScenario[] = ["envio-fallido", "envio-desconocido", "ventana-cerrada"];
 for (const scenario of CHANNEL_SCENARIOS) {
   describe(`contrato con escenario ${scenario}`, () => {
-    const container = new MockContainer({ scenario, env: {} });
+    const container = new MockContainer({ scenario });
     channelContract(() => container.channel, secrets, validFixtures, invalidFixtures);
   });
 }

@@ -10,8 +10,11 @@ import type {
   ProjectRepository,
   PipelineStageRepository,
   SecretRepository,
+  QuoteRepository,
+  AiDraftReads,
 } from "@agency/core";
 import type {
+  Quote,
   Conversation,
   Message,
   OutboxItem,
@@ -123,6 +126,10 @@ export class MemoryMessageRepository implements MessageRepository {
     if (providerMessageId !== undefined) m.providerMessageId = providerMessageId;
     if (error !== undefined) m.error = error;
     this.items.set(id, { ...m });
+    // findByConversation lee de la lista por conversación: debe ver el mismo cambio.
+    const list = this.byConversation.get(m.conversationId) ?? [];
+    const index = list.findIndex((x) => x.id === id);
+    if (index >= 0) list[index] = { ...m };
   }
 }
 
@@ -328,7 +335,7 @@ export class MemoryAiRunRepository implements AiRunRepository {
 
 // Repositorio de AI drafts en memoria
 
-export class MemoryAiDraftRepository implements AiDraftRepository {
+export class MemoryAiDraftRepository implements AiDraftRepository, AiDraftReads {
   private items = new Map<string, AiDraft>();
 
   async create(draft: Omit<AiDraft, "id" | "createdAt">): Promise<string> {
@@ -350,6 +357,36 @@ export class MemoryAiDraftRepository implements AiDraftRepository {
     d.decidedByMembershipId = decidedBy ?? null;
     d.decidedAt = decidedBy ? new Date() : null;
     this.items.set(id, { ...d });
+  }
+
+  /** Lectura para los casos de uso (AiDraftReads). */
+  async findById(id: string, organizationId: string): Promise<AiDraft | null> {
+    const d = this.items.get(id);
+    if (!d || d.organizationId !== organizationId) return null;
+    return { ...d };
+  }
+
+  /** Helper de mock (no es parte del puerto): borradores de una conversación. */
+  async listByConversation(conversationId: string, organizationId: string): Promise<AiDraft[]> {
+    return [...this.items.values()]
+      .filter((d) => d.conversationId === conversationId && d.organizationId === organizationId)
+      .map((d) => ({ ...d }));
+  }
+}
+
+// Repositorio de cotizaciones en memoria (no forma parte de ApplicationPorts)
+
+export class MemoryQuoteRepository implements QuoteRepository {
+  private items = new Map<string, Quote>();
+
+  async save(quote: Quote): Promise<void> {
+    this.items.set(quote.id, { ...quote, lines: quote.lines.map((l) => ({ ...l })) });
+  }
+
+  async findById(id: string, organizationId: string): Promise<Quote | null> {
+    const q = this.items.get(id);
+    if (!q || q.organizationId !== organizationId) return null;
+    return { ...q, lines: q.lines.map((l) => ({ ...l })) };
   }
 }
 

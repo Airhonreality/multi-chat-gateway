@@ -3,6 +3,7 @@ import type {
   CatalogItem,
   Contact,
   Conversation,
+  Message,
   DataSourcePort,
   IdGenerator,
   JobPort,
@@ -21,6 +22,7 @@ import {
   MemoryOutboxRepository,
   MemoryPipelineStageRepository,
   MemoryProjectRepository,
+  MemoryQuoteRepository,
   MemorySecretRepository,
 } from "./repos";
 import { SimulatedChannel, type ChannelOutcome } from "./channel";
@@ -41,11 +43,10 @@ import {
   PROJECTS,
 } from "./fixtures";
 import {
+  DEFAULT_MOCK_SCENARIO,
   LLM_SLOW_SCENARIO_MS,
   MOCK_BASE_TIME,
-  MOCK_SCENARIO_ENV,
   type MockScenario,
-  parseMockScenario,
 } from "./scenarios";
 import type { ChannelCapabilities } from "@agency/contracts";
 
@@ -53,12 +54,10 @@ const HOUR_MS = 60 * 60 * 1000;
 
 export interface MockContainerOptions {
   /**
-   * Escenario nombrado. Si se omite se lee `MOCK_SCENARIO` de `env`.
-   * Un valor desconocido lanza error.
+   * Escenario nombrado. Por defecto "ninguno" (camino feliz). El contenedor no lee
+   * variables de entorno: el punto de entrada de la aplicación lo resuelve.
    */
   scenario?: MockScenario;
-  /** Fuente de variables de entorno. Por defecto process.env. */
-  env?: Record<string, string | undefined>;
   channelCapabilities?: ChannelCapabilities;
   channelFailRate?: number;
   channelPermanentFailRate?: number;
@@ -76,7 +75,7 @@ export interface AutomodeConflict {
 }
 
 export class MockContainer implements ApplicationPorts {
-  readonly scenario: MockScenario | undefined;
+  readonly scenario: MockScenario;
 
   conversations: MemoryConversationRepository;
   messages: MemoryMessageRepository;
@@ -89,6 +88,7 @@ export class MockContainer implements ApplicationPorts {
   projects: MemoryProjectRepository;
   pipelineStages: MemoryPipelineStageRepository;
   secrets: MemorySecretRepository;
+  quotes: MemoryQuoteRepository;
 
   channel: SimulatedChannel;
   realtime: RealtimePort;
@@ -97,10 +97,10 @@ export class MockContainer implements ApplicationPorts {
   dataSource: DataSourcePort;
   secretsPort: SecretsPort;
   clock: ControllableClock;
-  idGenerator: IdGenerator;
+  ids: IdGenerator;
 
   constructor(options: MockContainerOptions = {}) {
-    this.scenario = options.scenario ?? parseMockScenario((options.env ?? process.env)[MOCK_SCENARIO_ENV]);
+    this.scenario = options.scenario ?? DEFAULT_MOCK_SCENARIO;
     const s = this.scenario;
 
     // Repositorios (puertos de datos)
@@ -115,12 +115,13 @@ export class MockContainer implements ApplicationPorts {
     this.projects = new MemoryProjectRepository();
     this.pipelineStages = new MemoryPipelineStageRepository();
     this.secrets = new MemorySecretRepository();
+    this.quotes = new MemoryQuoteRepository();
 
     // Reloj: parte del instante base de los fixtures. ventana-cerrada avanza 25 h
     // para que los inbound de fixtures queden fuera de la ventana de 24 h.
     this.clock = new ControllableClock(MOCK_BASE_TIME);
     if (s === "ventana-cerrada") this.clock.advance(25 * HOUR_MS);
-    this.idGenerator = { next: () => crypto.randomUUID() };
+    this.ids = { next: () => crypto.randomUUID() };
 
     // Canal: el escenario fija la cola determinista o la tasa de unknown.
     const outcomes: ChannelOutcome[] = s === "envio-fallido" ? ["transient", "permanent"] : [];
@@ -190,6 +191,8 @@ export class MockContainer implements ApplicationPorts {
 
     if (this.scenario === "inbox-vacia") return;
     await this.seedConversations(CONVERSATIONS);
+    await this.seedMessages();
+    await this.seedDrafts();
 
     if (this.scenario === "conflicto-automode") {
       const target = CONVERSATIONS[0];
@@ -226,6 +229,91 @@ export class MockContainer implements ApplicationPorts {
   }
 
   /**
+   * Un inbound del contacto (seq 1) y una respuesta (seq 2) por conversación. La autoría de la
+   * respuesta sigue al modo: IA si AI_ON, operador si HUMAN.
+   */
+  private async seedMessages(): Promise<void> {
+    for (const [index, conv] of CONVERSATIONS.entries()) {
+      const at = conv.lastInboundAt ?? conv.createdAt;
+      const inbound: Message = {
+        id: fixtureMessageId(index, 1),
+        organizationId: conv.organizationId,
+        conversationId: conv.id,
+        seq: 1,
+        direction: "inbound",
+        authorType: "contact",
+        authorMembershipId: null,
+        aiRunId: null,
+        contentType: "text",
+        body: `Hola, quisiera información sobre ${conv.contactName.split(" ")[0]}`,
+        content: { type: "text", text: `Hola, quisiera información sobre ${conv.contactName.split(" ")[0]}` },
+        status: "received",
+        providerMessageId: `wamid.seed.${index}.1`,
+        clientRef: `seed-${index}-1`,
+        error: null,
+        sentAt: null,
+        deliveredAt: null,
+        readAt: null,
+        createdAt: at,
+      };
+      const reply = "Le atendemos en breve.";
+      const outbound: Message = {
+        ...inbound,
+        id: fixtureMessageId(index, 2),
+        seq: 2,
+        direction: "outbound",
+        authorType: conv.automode === "AI_ON" ? "ai" : "human",
+        contentType: "text",
+        body: reply,
+        content: { type: "text", text: reply },
+        status: "sent",
+        providerMessageId: `wamid.seed.${index}.2`,
+        clientRef: `seed-${index}-2`,
+        sentAt: at,
+        deliveredAt: at,
+        createdAt: at,
+      };
+      await this.messages.save(inbound);
+      await this.messages.save(outbound);
+    }
+  }
+
+  /**
+   * Borradores pendientes de la IA: uno en José Sánchez (IA activa) y otro en Raquel Fernández
+   * (atendida por humano). Cada prueba E2E usa uno distinto para no pisarse.
+   */
+  private async seedDrafts(): Promise<void> {
+    const drafts: Array<{ conversationIndex: number; body: string; reason: string }> = [
+      {
+        conversationIndex: 4,
+        body: "Su proyecto estará listo en tres semanas. ¿Le envío el calendario de entrega?",
+        reason: "Consulta de plazo de entrega",
+      },
+      {
+        conversationIndex: 5,
+        body: "Le confirmo la fecha de entrega del pedido para la próxima semana.",
+        reason: "Confirmación de fecha",
+      },
+    ];
+    for (const draft of drafts) {
+      const target = CONVERSATIONS[draft.conversationIndex];
+      if (!target) continue;
+      await this.aiDrafts.create({
+        organizationId: target.organizationId,
+        conversationId: target.id,
+        messageId: null,
+        aiRunId: null,
+        reason: draft.reason,
+        body: draft.body,
+        actions: null,
+        status: "pending",
+        decidedByMembershipId: null,
+        decidedAt: null,
+      });
+    }
+  }
+
+  /**
    * Ejecuciones de IA en curso cuya versión esperada ya no coincide con la de la
    * conversación. Es la regla de CAS que el caso de uso aplicará en core.
    */
@@ -248,4 +336,10 @@ export class MockContainer implements ApplicationPorts {
     }
     return conflicts;
   }
+}
+
+/** Id determinista de un mensaje sembrado: índice de conversación y seq. */
+function fixtureMessageId(conversationIndex: number, seq: number): string {
+  const n = conversationIndex * 10 + seq;
+  return `f0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 }

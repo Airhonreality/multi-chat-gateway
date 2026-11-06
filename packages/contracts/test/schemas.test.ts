@@ -7,7 +7,6 @@ import {
   JudgeOutput,
   OutboundMessageV1,
   RealtimeEventV1,
-  z,
 } from "../src";
 
 describe("contracts: InboundEventV1", () => {
@@ -31,7 +30,7 @@ describe("contracts: InboundEventV1", () => {
 
   it("rechaza schemaVersion distinto de 1", () => {
     expect(() =>
-      InboundEventV1.parse({ ...{ schemaVersion: 2 } as any }),
+      InboundEventV1.parse({ schemaVersion: 2 }),
     ).toThrow();
   });
 

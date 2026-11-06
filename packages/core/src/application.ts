@@ -10,8 +10,10 @@ import type {
   Project,
   PipelineStage,
   Secret,
+  Quote,
 } from "./domain";
 import type { InboundEventV1, MessageStatus } from "@agency/contracts";
+import type { Result } from "./ports";
 
 /* ------------------------------------------------------------------ */
 /*  Repositorios (puertos de datos)                                   */
@@ -83,6 +85,19 @@ export interface AiDraftRepository {
   updateStatus(id: string, status: string, decidedBy?: string | null): Promise<void>;
 }
 
+/**
+ * Lectura de borradores. Va separada de AiDraftRepository para no romper los adaptadores
+ * que ya lo implementan; los casos de uso que deciden borradores la exigen.
+ */
+export interface AiDraftReads {
+  findById(id: string, organizationId: string): Promise<AiDraft | null>;
+}
+
+export interface QuoteRepository {
+  save(quote: Quote): Promise<void>;
+  findById(id: string, organizationId: string): Promise<Quote | null>;
+}
+
 export interface CatalogRepository {
   search(
     organizationId: string,
@@ -108,45 +123,132 @@ export interface SecretRepository {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Casos de uso                                                      */
+/*  Casos de uso: entradas, salidas y errores                         */
 /* ------------------------------------------------------------------ */
+
+export type UseCaseErrorCode =
+  | "NOT_FOUND"
+  | "SCOPE_MISMATCH"
+  | "SIGNATURE_INVALID"
+  | "CONCURRENT_UPDATE"
+  | "INVALID_TRANSITION"
+  | "WINDOW_CLOSED"
+  | "NO_CONTACT"
+  | "EMPTY_BODY"
+  | "EMPTY_QUOTE"
+  | "INVALID_QUANTITY"
+  | "CATALOG_ITEM_NOT_FOUND"
+  | "CATALOG_ITEM_UNAVAILABLE"
+  | "PRICE_UNAVAILABLE"
+  | "CURRENCY_MISMATCH"
+  | "DRAFT_NOT_PENDING"
+  | "MESSAGE_NOT_RETRYABLE";
+
+export interface UseCaseError {
+  code: UseCaseErrorCode;
+  message: string;
+}
+
+export type UseCaseResult<T> = Result<T, UseCaseError>;
 
 export interface IngestInboundInput {
   event: InboundEventV1;
   organizationId: string;
   channelId: string;
+  /** El llamador (adaptador de webhook) ya verificó la firma del proveedor. */
+  signatureVerified: boolean;
 }
 
 export interface IngestInboundOutput {
-  conversationId: string;
-  messageId: string;
+  /** null cuando el evento ya se había recibido (duplicado). */
+  conversationId: string | null;
+  messageId: string | null;
   isDuplicate: boolean;
   routedToAi: boolean;
 }
 
 export interface DispatchMessageInput {
+  organizationId: string;
   conversationId: string;
   intent: { kind: "text"; text: string };
   actor: "human" | "ai";
+  /** Versión que el llamador leyó. Si ya no coincide, el envío no se hace. */
   expectedVersion: number | null;
   actorMembershipId: string | null;
 }
 
 export interface DispatchMessageOutput {
-  messageId: string;
-  seq: number;
-  version: number;
+  messageId: string | null;
+  seq: number | null;
+  version: number | null;
   canceled: boolean;
+  /** Motivo de cancelación: AUTOMODE_HUMAN o VERSION_CONFLICT (solo actor ai). */
   reason: string | null;
 }
 
 export interface SetAutomodeInput {
-  conversationId: string;
   organizationId: string;
+  conversationId: string;
   automode: "AI_ON" | "HUMAN";
-  reason: string;
+  reason: string | null;
+  actorMembershipId: string | null;
+  expectedVersion: number | null;
+}
+
+export interface ApproveAiDraftInput {
+  organizationId: string;
+  draftId: string;
+  /** Texto corregido por el operador. Si es null se aprueba el borrador tal cual. */
+  editedBody: string | null;
   actorMembershipId: string | null;
 }
+
+export interface ApproveAiDraftOutput {
+  draftId: string;
+  messageId: string;
+  edited: boolean;
+}
+
+export interface RetryMessageInput {
+  organizationId: string;
+  messageId: string;
+  actorMembershipId: string | null;
+}
+
+export interface RetryMessageOutput {
+  /** Nuevo mensaje saliente con el mismo texto. El fallido es un estado terminal. */
+  messageId: string;
+}
+
+export interface RelayOutboxInput {
+  workerId: string;
+  limit: number;
+}
+
+export interface RelayOutboxOutput {
+  claimed: number;
+  sent: number;
+  unknown: number;
+  failed: number;
+}
+
+export interface CreateQuoteInput {
+  organizationId: string;
+  conversationId: string;
+  lines: Array<{ catalogItemId: string; quantity: number }>;
+  validUntil: Date | null;
+  actorMembershipId: string | null;
+}
+
+export interface CreateQuoteOutput {
+  quote: Quote;
+}
+
+/** Puertos que usan los casos de uso de mensajería (subconjunto de ApplicationPorts). */
+export type MessagingPorts = Pick<
+  ApplicationPorts,
+  "conversations" | "messages" | "outbox"
+>;
 
 export interface ApplicationPorts {
   conversations: ConversationRepository;

@@ -8,6 +8,8 @@ import type {
   MessageItem,
 } from "@/components/inbox/three-column-inbox";
 import type { InboxView } from "@/lib/inbox-view";
+import type { ContactSearchResult } from "@/components/inbox/crm-types";
+import { strings } from "@/lib/strings";
 import type { UiState } from "@/lib/inbox-ui-states";
 import { useConversationStream } from "@/lib/use-conversation-stream";
 
@@ -118,6 +120,30 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
     void mutate(`/api/inbox/conversations/${id}/assign`, { assigned: !current?.assignedToMe });
   };
 
+  const handleSearchContacts = useCallback(async (query: string): Promise<ContactSearchResult> => {
+    const res = await fetch(`/api/crm/search?q=${encodeURIComponent(query)}`);
+    if (!res.ok) throw new Error(`search ${res.status}`);
+    return (await res.json()) as ContactSearchResult;
+  }, []);
+
+  const handleMoveContactStage = async (
+    contactId: string,
+    toStageId: string,
+    expectedStageId: string | null,
+  ): Promise<string | null> => {
+    const res = await fetch(`/api/crm/contacts/${contactId}/stage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ toStageId, expectedStageId }),
+    });
+    if (!res.ok) {
+      const json = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+      return json?.error?.message ?? strings.palette.moveStageError;
+    }
+    await reload(view.activeConversationId);
+    return null;
+  };
+
   const handleDismissConflict = (id: string) => {
     setView((prev) => ({
       ...prev,
@@ -140,6 +166,8 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
       onDismissConflict={handleDismissConflict}
       onReload={() => setStatus("loading")}
       status={status}
+      onSearchContacts={handleSearchContacts}
+      onMoveContactStage={handleMoveContactStage}
     />
   );
 }

@@ -12,6 +12,7 @@ import {
   index,
   uniqueIndex,
   primaryKey,
+  check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -385,12 +386,17 @@ export const contacts = pgTable("contacts", {
   projectId: uuid("project_id"),
   segment: contactSegmentEnum("segment").notNull().default("other"),
   notesPinned: text("notes_pinned"),
+  ownerMembershipId: uuid("owner_membership_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("contacts_org_phone_unique")
     .on(t.organizationId, t.phoneE164)
     .where(sql`phone_e164 is not null`),
+  // Búsqueda global (CRM): por etapa, por nombre (prefijo y orden) y por etiqueta.
+  index("contacts_org_stage_idx").on(t.organizationId, t.stageId),
+  index("contacts_org_name_idx").on(t.organizationId, sql`lower(${t.displayName})`),
+  index("contacts_tags_gin_idx").using("gin", t.tags),
 ]);
 
 export const contactIdentities = pgTable(
@@ -827,6 +833,8 @@ export const projects = pgTable("projects", {
   kind: projectKindEnum("kind").notNull(),
   status: projectStatusEnum("status").notNull().default("planned"),
   metadata: jsonb("metadata").notNull().default({}),
+  contactId: uuid("contact_id").references(() => contacts.id, { onDelete: "set null" }),
+  stageId: uuid("stage_id").references(() => pipelineStages.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -868,7 +876,9 @@ export const notes = pgTable("notes", {
   authorMembershipId: uuid("author_membership_id"),
   body: text("body").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  index("notes_org_contact_created_idx").on(t.organizationId, t.contactId, t.createdAt),
+]);
 
 export const tags = pgTable("tags", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -876,7 +886,9 @@ export const tags = pgTable("tags", {
     .notNull()
     .references(() => organizations.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-});
+}, (t) => [
+  uniqueIndex("tags_org_name_unique").on(t.organizationId, t.name),
+]);
 
 export const contactTags = pgTable(
   "contact_tags",
@@ -888,7 +900,31 @@ export const contactTags = pgTable(
       .notNull()
       .references(() => tags.id, { onDelete: "cascade" }),
   },
-  (t) => [primaryKey({ columns: [t.contactId, t.tagId] })]
+  (t) => [
+    primaryKey({ columns: [t.contactId, t.tagId] }),
+    index("contact_tags_tag_idx").on(t.tagId),
+  ]
+);
+
+/** Segmentos guardados: filtro JSON y último recuento (se recalcula al cambiar datos). */
+export const segments = pgTable(
+  "segments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    filter: jsonb("filter").notNull().default({}),
+    memberCount: integer("member_count").notNull().default(0),
+    computedAt: timestamp("computed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("segments_org_name_unique").on(t.organizationId, t.name),
+    check("segments_member_count_nonneg", sql`member_count >= 0`),
+  ],
 );
 
 /* ------------------------------------------------------------------ */
@@ -909,7 +945,9 @@ export const auditLog = pgTable("audit_log", {
   after: jsonb("after"),
   correlationId: text("correlation_id"),
   occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  index("audit_log_org_entity_idx").on(t.organizationId, t.entityType, t.entityId),
+]);
 
 /* ------------------------------------------------------------------ */
 /*  Sección 12: Secretos cifrados                                     */
@@ -977,6 +1015,7 @@ export const schema = {
   notes,
   tags,
   contactTags,
+  segments,
   auditLog,
   secrets,
 } as const;

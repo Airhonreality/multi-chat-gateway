@@ -9,27 +9,41 @@ import {
   MemoryAiRunRepository,
   MemoryAiDraftRepository,
   MemoryCatalogRepository,
-  MemoryProjectRepository,
   MemoryPipelineStageRepository,
   MemorySecretRepository,
+  MemoryAuditRepository,
+  MemoryCrmContactRepository,
+  MemoryNoteRepository,
+  MemorySegmentRepository,
+  MemoryStageChangeRepository,
+  MemoryProjectRepository as MemoryProjects,
 } from "../src/repos";
 
 // Implementación en memoria de la suite de contrato de repositorios (E5).
 async function makeMockHarness(): Promise<RepositoryHarness> {
   const stages = new MemoryPipelineStageRepository();
+  // Los repositorios CRM comparten almacén con contactos, proyectos y auditoría, como en la base.
+  const contacts = new MemoryContactRepository();
+  const projects = new MemoryProjects();
+  const audit = new MemoryAuditRepository();
   return {
     repos: {
       conversations: new MemoryConversationRepository(),
       messages: new MemoryMessageRepository(),
       outbox: new MemoryOutboxRepository(),
       inboundEvents: new MemoryInboundEventRepository(),
-      contacts: new MemoryContactRepository(),
+      contacts,
       aiRuns: new MemoryAiRunRepository(),
       aiDrafts: new MemoryAiDraftRepository(),
       catalog: new MemoryCatalogRepository(),
-      projects: new MemoryProjectRepository(),
+      projects,
       pipelineStages: stages,
       secrets: new MemorySecretRepository(),
+      crmContacts: new MemoryCrmContactRepository(contacts, stages),
+      crmStages: new MemoryStageChangeRepository(contacts, projects, audit),
+      notes: new MemoryNoteRepository(),
+      audit,
+      segments: new MemorySegmentRepository(),
     },
     prepare: async () => {},
     seedStages: async (list) => {

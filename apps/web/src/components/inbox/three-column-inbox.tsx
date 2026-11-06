@@ -9,6 +9,7 @@ import { ConversationList } from "./conversation-list";
 import { ConversationView } from "./conversation-view";
 import { ContextPanel } from "./context-panel";
 import { CommandPalette } from "./command-palette";
+import type { ContactSearchResult } from "./crm-types";
 
 export type ConversationStatus = "open" | "snoozed" | "closed";
 export type Automode = "AI_ON" | "HUMAN";
@@ -69,6 +70,9 @@ export interface ThreeColumnInboxProps {
   onDismissConflict: (id: string) => void;
   onReload: () => void;
   status: InboxStatus;
+  /** CRM (Cmd+K): búsqueda de contactos y cambio de etapa. Opcionales: sin ellos no hay sección de contactos. */
+  onSearchContacts?: (query: string) => Promise<ContactSearchResult>;
+  onMoveContactStage?: (contactId: string, toStageId: string, expectedStageId: string | null) => Promise<string | null>;
 }
 
 export function ThreeColumnInbox({
@@ -85,6 +89,8 @@ export function ThreeColumnInbox({
   onDismissConflict,
   onReload,
   status,
+  onSearchContacts,
+  onMoveContactStage,
 }: ThreeColumnInboxProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [listOpen, setListOpen] = useState(true);
@@ -279,6 +285,8 @@ export function ThreeColumnInbox({
           onSelectConversation={onSelectConversation}
           onToggleAutomode={onToggleAutomode}
           onAssign={onAssign}
+          onSearchContacts={onSearchContacts}
+          onMoveContactStage={onMoveContactStage}
         />
       )}
     </div>

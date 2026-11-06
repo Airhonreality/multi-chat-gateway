@@ -168,7 +168,8 @@ test.describe("Cmd+K", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await page.getByRole("combobox").fill("Carlos");
-    await page.getByRole("option", { name: /Carlos Ruiz/ }).click();
+    // La conversación va antes que el contacto homónimo en la paleta: se elige la primera opción.
+    await page.getByRole("option", { name: /Carlos Ruiz/ }).first().click();
 
     await expect(dialog).toHaveCount(0);
     await expect(conversationHeading(page, "Carlos Ruiz")).toBeVisible();

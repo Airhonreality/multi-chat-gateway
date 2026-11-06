@@ -13,7 +13,22 @@ import type {
   SecretRepository,
   QuoteRepository,
   AiDraftReads,
+  AuditEntry,
+  AuditRepository,
+  ContactSearchHit,
+  CrmContactRepository,
+  ContactSearchQuery,
+  Note,
+  NoteRepository,
+  PipelineStageKind,
+  Segment,
+  SegmentFilter,
+  SegmentRepository,
+  StageChangeCommand,
+  StageChangeRepository,
+  SegmentSubject,
 } from "@agency/core";
+import { compareSearchHits, matchesSegmentFilter, scoreContactMatch } from "@agency/core";
 import type {
   Quote,
   Conversation,
@@ -300,7 +315,8 @@ export class MemoryInboundEventRepository implements InboundEventRepository {
 // Repositorio de contactos en memoria
 
 export class MemoryContactRepository implements ContactRepository {
-  private items = new Map<string, Contact>();
+  /** Público solo para que los repositorios CRM del mock compartan el almacén. */
+  readonly items = new Map<string, Contact>();
 
   async findById(id: string, organizationId: string): Promise<Contact | null> {
     const c = this.items.get(id);
@@ -454,7 +470,8 @@ export class MemoryCatalogRepository implements CatalogRepository {
 // Repositorio de proyectos en memoria
 
 export class MemoryProjectRepository implements ProjectRepository {
-  private items = new Map<string, Project>();
+  /** Público solo para que los repositorios CRM del mock compartan el almacén. */
+  readonly items = new Map<string, Project>();
 
   async listByOrganization(organizationId: string): Promise<Project[]> {
     return [...this.items.values()].filter((p) => p.organizationId === organizationId);
@@ -513,5 +530,182 @@ export class MemorySecretRepository implements SecretRepository {
     } as unknown as Secret;
     this.items.set(id, full);
     return id;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CRM comercial (packages/core/src/crm/ports.ts)
+// ---------------------------------------------------------------------------
+
+/** Auditoría en memoria. Solo se añade: un registro no se modifica ni se borra. */
+export class MemoryAuditRepository implements AuditRepository {
+  private items: AuditEntry[] = [];
+
+  async append(entry: AuditEntry): Promise<void> {
+    this.items.push({ ...entry });
+  }
+
+  async listByEntity(organizationId: string, entityType: string, entityId: string): Promise<AuditEntry[]> {
+    return this.items
+      .filter((e) => e.organizationId === organizationId && e.entityType === entityType && e.entityId === entityId)
+      .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
+      .map((e) => ({ ...e }));
+  }
+}
+
+export class MemoryNoteRepository implements NoteRepository {
+  private items = new Map<string, Note>();
+
+  async add(note: Note): Promise<void> {
+    this.items.set(note.id, { ...note });
+  }
+
+  async listByContact(organizationId: string, contactId: string, limit: number): Promise<Note[]> {
+    return [...this.items.values()]
+      .filter((n) => n.organizationId === organizationId && n.contactId === contactId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
+      .slice(0, limit)
+      .map((n) => ({ ...n }));
+  }
+}
+
+export class MemorySegmentRepository implements SegmentRepository {
+  private items = new Map<string, Segment>();
+
+  async list(organizationId: string): Promise<Segment[]> {
+    return [...this.items.values()]
+      .filter((s) => s.organizationId === organizationId)
+      .sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1))
+      .map((s) => ({ ...s, filter: { ...s.filter } }));
+  }
+
+  async findById(id: string, organizationId: string): Promise<Segment | null> {
+    const s = this.items.get(id);
+    return s && s.organizationId === organizationId ? { ...s, filter: { ...s.filter } } : null;
+  }
+
+  async save(segment: Segment): Promise<void> {
+    const prev = this.items.get(segment.id);
+    this.items.set(segment.id, { ...segment, filter: { ...segment.filter }, updatedAt: segment.updatedAt, createdAt: prev?.createdAt ?? segment.createdAt });
+  }
+
+  async saveCount(id: string, organizationId: string, memberCount: number, computedAt: Date): Promise<void> {
+    const s = this.items.get(id);
+    if (!s || s.organizationId !== organizationId) return;
+    this.items.set(id, { ...s, memberCount, computedAt });
+  }
+}
+
+/** Cambio de etapa: la fila y la auditoría se escriben en el mismo paso síncrono (atómico en memoria). */
+export class MemoryStageChangeRepository implements StageChangeRepository {
+  constructor(
+    private readonly contacts: MemoryContactRepository,
+    private readonly projects: MemoryProjectRepository,
+    private readonly audit: MemoryAuditRepository,
+  ) {}
+
+  async applyStageChange(change: StageChangeCommand): Promise<boolean> {
+    if (change.target.kind === "contact") {
+      const c = this.contacts.items.get(change.target.contactId);
+      if (!c || c.organizationId !== change.organizationId || (c.stageId ?? null) !== change.expectedStageId) {
+        return false;
+      }
+      this.contacts.items.set(c.id, {
+        ...c,
+        stageId: change.nextStageId,
+        segment: change.nextSegment ?? c.segment,
+        updatedAt: change.at,
+      });
+    } else {
+      const p = this.projects.items.get(change.target.projectId);
+      if (!p || p.organizationId !== change.organizationId || (p.stageId ?? null) !== change.expectedStageId) {
+        return false;
+      }
+      this.projects.items.set(p.id, { ...p, stageId: change.nextStageId, updatedAt: change.at });
+    }
+    await this.audit.append(change.audit);
+    return true;
+  }
+}
+
+/** Contactos con búsqueda y filtros de segmento en memoria. Mismas reglas que packages/db. */
+export class MemoryCrmContactRepository implements CrmContactRepository {
+  constructor(
+    private readonly contacts: MemoryContactRepository,
+    private readonly stages: MemoryPipelineStageRepository,
+  ) {}
+
+  async setTags(organizationId: string, contactId: string, tags: string[]): Promise<boolean> {
+    const c = this.contacts.items.get(contactId);
+    if (!c || c.organizationId !== organizationId) return false;
+    this.contacts.items.set(contactId, { ...c, tags: [...tags] });
+    return true;
+  }
+
+  async setOwner(organizationId: string, contactId: string, membershipId: string | null): Promise<boolean> {
+    const c = this.contacts.items.get(contactId);
+    if (!c || c.organizationId !== organizationId) return false;
+    this.contacts.items.set(contactId, { ...c, ownerMembershipId: membershipId });
+    return true;
+  }
+
+  async search(organizationId: string, query: ContactSearchQuery): Promise<ContactSearchHit[]> {
+    const stageById = await this.stageIndex(organizationId);
+    const hits: ContactSearchHit[] = [];
+    for (const c of this.orgContacts(organizationId)) {
+      const stage = c.stageId ? stageById.get(c.stageId) : undefined;
+      const score = scoreContactMatch(query.text, {
+        displayName: c.displayName,
+        phoneE164: c.phoneE164,
+        tags: c.tags,
+        stageName: stage?.name ?? null,
+      });
+      if (score === 0) continue;
+      hits.push({
+        contactId: c.id,
+        displayName: c.displayName,
+        phoneE164: c.phoneE164,
+        segment: c.segment as ContactSearchHit["segment"],
+        stageId: stage?.id ?? null,
+        stageName: stage?.name ?? null,
+        stageKind: (stage?.kind as PipelineStageKind | undefined) ?? null,
+        score,
+      });
+    }
+    return hits.sort(compareSearchHits).slice(0, query.limit);
+  }
+
+  async countMatching(organizationId: string, filter: SegmentFilter): Promise<number> {
+    return (await this.matching(organizationId, filter)).length;
+  }
+
+  async listMatching(organizationId: string, filter: SegmentFilter, limit: number): Promise<Contact[]> {
+    return (await this.matching(organizationId, filter))
+      .sort((a, b) => (a.displayName === b.displayName ? (a.id < b.id ? -1 : 1) : a.displayName < b.displayName ? -1 : 1))
+      .slice(0, limit)
+      .map((c) => ({ ...c }));
+  }
+
+  private orgContacts(organizationId: string) {
+    return [...this.contacts.items.values()].filter((c) => c.organizationId === organizationId);
+  }
+
+  private async stageIndex(organizationId: string) {
+    const list = await this.stages.listByOrganization(organizationId);
+    return new Map(list.map((s) => [s.id, s]));
+  }
+
+  private async matching(organizationId: string, filter: SegmentFilter) {
+    const stageById = await this.stageIndex(organizationId);
+    return this.orgContacts(organizationId).filter((c) => {
+      const stageKind = c.stageId ? stageById.get(c.stageId)?.kind : undefined;
+      const subject: SegmentSubject = {
+        stageKind: (stageKind as PipelineStageKind | undefined) ?? null,
+        tags: c.tags,
+        segment: c.segment as SegmentSubject["segment"],
+        ownerMembershipId: c.ownerMembershipId ?? null,
+      };
+      return matchesSegmentFilter(filter, subject);
+    });
   }
 }

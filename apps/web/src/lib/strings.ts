@@ -164,6 +164,17 @@ export const strings = {
     shortcutsHint:
       "Ctrl/Cmd+K: buscar · Alt+↑ / Alt+↓: conversación anterior o siguiente · Ctrl/Cmd+Shift+A: cambiar modo",
     close: "Cerrar",
+    contacts: "Contactos",
+    contactsHint: "Escribe al menos dos letras para buscar por nombre, teléfono, etiqueta o etapa.",
+    contactsEmpty: "Ningún contacto coincide.",
+    contactSearchError: "No se pudo buscar contactos. Inténtalo de nuevo.",
+    searching: "Buscando…",
+    moveStage: "Mover etapa",
+    moveStageFor: "Mover etapa de",
+    currentStage: "Etapa actual",
+    stageNotAllowed: "No permitido desde la etapa actual",
+    back: "Volver a la búsqueda",
+    moveStageError: "No se pudo mover la etapa.",
   },
   context: {
     heading: "Ficha del contacto",

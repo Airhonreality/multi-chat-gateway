@@ -26,6 +26,7 @@ import type {
 import type { MessageStatus } from "@agency/contracts";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
+import { createCrmRepositories } from "./crm-repositories";
 
 /*
  * Convención de acceso:
@@ -552,6 +553,7 @@ export class DrizzleContactRepository implements ContactRepository {
       projectId: contact.projectId,
       segment: contact.segment as ContactRow["segment"],
       notesPinned: contact.notesPinned,
+      ownerMembershipId: contact.ownerMembershipId ?? null,
     };
     await withTenant(this.db, contact.organizationId, (tx) =>
       tx
@@ -577,6 +579,7 @@ function mapContact(row: ContactRow): Contact {
     projectId: row.projectId,
     segment: row.segment,
     notesPinned: row.notesPinned,
+    ownerMembershipId: row.ownerMembershipId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -781,6 +784,8 @@ export class DrizzleProjectRepository implements ProjectRepository {
       kind: project.kind as ProjectRow["kind"],
       status: project.status as ProjectRow["status"],
       metadata: project.metadata as Record<string, unknown>,
+      contactId: project.contactId ?? null,
+      stageId: project.stageId ?? null,
     };
     await withTenant(this.db, project.organizationId, (tx) =>
       tx
@@ -802,6 +807,8 @@ function mapProject(row: ProjectRow): Project {
     kind: row.kind,
     status: row.status,
     metadata: row.metadata,
+    contactId: row.contactId,
+    stageId: row.stageId,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -907,7 +914,7 @@ function mapSecret(row: SecretRow): Secret {
 // ---------------------------------------------------------------------------
 
 /** Conjunto de repositorios Drizzle, con la misma forma que `ApplicationPorts` de core. */
-export interface DrizzleRepositories {
+export interface DrizzleRepositories extends ReturnType<typeof createCrmRepositories> {
   conversations: DrizzleConversationRepository;
   messages: DrizzleMessageRepository;
   outbox: DrizzleOutboxRepository;
@@ -934,5 +941,6 @@ export function createRepositories(db: Db): DrizzleRepositories {
     projects: new DrizzleProjectRepository(db),
     pipelineStages: new DrizzlePipelineStageRepository(db),
     secrets: new DrizzleSecretRepository(db),
+    ...createCrmRepositories(db),
   };
 }

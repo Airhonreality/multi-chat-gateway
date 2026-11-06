@@ -13,6 +13,11 @@ import type {
 import {
   MemoryAiDraftRepository,
   MemoryAiRunRepository,
+  MemoryAuditRepository,
+  MemoryCrmContactRepository,
+  MemoryNoteRepository,
+  MemorySegmentRepository,
+  MemoryStageChangeRepository,
   MemoryCatalogRepository,
   MemoryContactRepository,
   MemoryConversationRepository,
@@ -88,6 +93,11 @@ export class MockContainer implements ApplicationPorts {
   pipelineStages: MemoryPipelineStageRepository;
   secrets: MemorySecretRepository;
   quotes: MemoryQuoteRepository;
+  crmContacts: MemoryCrmContactRepository;
+  crmStages: MemoryStageChangeRepository;
+  notes: MemoryNoteRepository;
+  audit: MemoryAuditRepository;
+  segments: MemorySegmentRepository;
 
   channel: SimulatedChannel;
   realtime: InProcessRealtime;
@@ -123,6 +133,11 @@ export class MockContainer implements ApplicationPorts {
     this.secrets = new MemorySecretRepository();
     this.quotes = new MemoryQuoteRepository();
     this.outbox = new MemoryOutboxRepository(this.clock);
+    this.audit = new MemoryAuditRepository();
+    this.crmContacts = new MemoryCrmContactRepository(this.contacts, this.pipelineStages);
+    this.crmStages = new MemoryStageChangeRepository(this.contacts, this.projects, this.audit);
+    this.notes = new MemoryNoteRepository();
+    this.segments = new MemorySegmentRepository();
 
     // Canal: el escenario fija la cola determinista o la tasa de unknown.
     // envio-fallido: dos envíos permanentes; el operador reintenta dos veces y el tercero sale.

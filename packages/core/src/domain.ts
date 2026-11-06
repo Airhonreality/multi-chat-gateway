@@ -93,6 +93,8 @@ export interface Contact {
   projectId: string | null;
   segment: string;
   notesPinned: string | null;
+  /** Operador responsable del contacto (CRM). Opcional: los contactos previos no lo tienen. */
+  ownerMembershipId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -169,6 +171,10 @@ export interface Project {
   kind: string;
   status: string;
   metadata: unknown;
+  /** Contacto al que pertenece el proyecto (CRM). */
+  contactId?: string | null;
+  /** Etapa del proyecto en el pipeline (CRM). */
+  stageId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -293,4 +299,198 @@ export interface Quote {
   createdByMembershipId: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/* ------------------------------------------------------------------ */
+/*  CRM comercial: pipeline, segmentos, notas, etiquetas, auditoría   */
+/* ------------------------------------------------------------------ */
+
+export const PIPELINE_STAGE_KINDS = [
+  "lead",
+  "quote",
+  "in_production",
+  "delivered",
+  "closed_won",
+  "closed_lost",
+] as const;
+export type PipelineStageKind = (typeof PIPELINE_STAGE_KINDS)[number];
+
+export const CONTACT_SEGMENTS = ["lead", "in_progress", "after_sale", "supplier", "other"] as const;
+export type ContactSegment = (typeof CONTACT_SEGMENTS)[number];
+
+/**
+ * Máquina de estados del pipeline, por tipo de etapa. Una organización define sus etapas con
+ * nombre propio; el tipo (`kind`) es lo que gobierna las transiciones. `null` = contacto sin etapa.
+ * Sin etapa solo se entra en `lead`. `closed_won` es terminal. `closed_lost` se puede reabrir.
+ */
+const STAGE_TRANSITIONS: Record<PipelineStageKind | "none", readonly PipelineStageKind[]> = {
+  none: ["lead"],
+  lead: ["quote", "closed_lost"],
+  quote: ["lead", "in_production", "closed_lost"],
+  in_production: ["quote", "delivered", "closed_lost"],
+  delivered: ["in_production", "closed_won"],
+  closed_won: [],
+  closed_lost: ["lead"],
+};
+
+export function canTransitionStage(from: PipelineStageKind | null, to: PipelineStageKind): boolean {
+  return STAGE_TRANSITIONS[from ?? "none"].includes(to);
+}
+
+/** Tipos de etapa a los que se puede pasar desde `from` (para mostrar opciones válidas). */
+export function allowedStageTargets(from: PipelineStageKind | null): readonly PipelineStageKind[] {
+  return STAGE_TRANSITIONS[from ?? "none"];
+}
+
+/**
+ * Segmento de la bandeja derivado de la etapa. `supplier` es una clasificación manual y no
+ * cambia al mover de etapa.
+ */
+export function segmentForStageKind(kind: PipelineStageKind, current: ContactSegment): ContactSegment {
+  if (current === "supplier") return current;
+  switch (kind) {
+    case "lead":
+      return "lead";
+    case "quote":
+    case "in_production":
+      return "in_progress";
+    case "delivered":
+    case "closed_won":
+      return "after_sale";
+    case "closed_lost":
+      return "other";
+  }
+}
+
+export interface Note {
+  id: string;
+  organizationId: string;
+  contactId: string;
+  conversationId: string | null;
+  authorMembershipId: string | null;
+  body: string;
+  createdAt: Date;
+}
+
+/** Registro de auditoría de un cambio de negocio. `before`/`after` guardan el estado de-a. */
+export interface AuditEntry {
+  id: string;
+  organizationId: string;
+  actorType: "user" | "system" | "ai" | "channel";
+  actorId: string;
+  action: string;
+  entityType: string | null;
+  entityId: string | null;
+  before: unknown | null;
+  after: unknown | null;
+  correlationId: string | null;
+  occurredAt: Date;
+}
+
+/**
+ * Filtro guardado de un segmento. Cada criterio presente debe cumplirse; un criterio vacío o
+ * ausente no restringe. Las etiquetas se comparan normalizadas (ver `normalizeTag`).
+ */
+export interface SegmentFilter {
+  /** El contacto está en una etapa de alguno de estos tipos. */
+  stageKinds?: PipelineStageKind[];
+  /** El contacto tiene todas estas etiquetas. */
+  tagsAll?: string[];
+  /** Segmento de bandeja del contacto. */
+  segments?: ContactSegment[];
+  /** Operador responsable del contacto. */
+  ownerMembershipId?: string;
+}
+
+export interface Segment {
+  id: string;
+  organizationId: string;
+  name: string;
+  filter: SegmentFilter;
+  /** Último recuento calculado al cambiar datos (o al listar). */
+  memberCount: number;
+  computedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Resultado de búsqueda global de contactos. */
+export interface ContactSearchHit {
+  contactId: string;
+  displayName: string;
+  phoneE164: string | null;
+  segment: ContactSegment;
+  stageId: string | null;
+  stageName: string | null;
+  stageKind: PipelineStageKind | null;
+  /** 3 coincidencia exacta del nombre, 2 prefijo del nombre, 1 otra coincidencia. */
+  score: number;
+}
+
+/** Forma normalizada de una etiqueta: minúsculas, espacios colapsados. */
+export function normalizeTag(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** Forma normalizada de un texto de búsqueda (misma regla que las etiquetas). */
+export function normalizeSearchText(raw: string): string {
+  return normalizeTag(raw);
+}
+
+/** Datos del contacto que necesita el filtro de segmento. */
+export interface SegmentSubject {
+  stageKind: PipelineStageKind | null;
+  tags: string[];
+  segment: ContactSegment;
+  ownerMembershipId: string | null;
+}
+
+/** Predicado de segmento en memoria. Debe coincidir con la consulta SQL de packages/db. */
+export function matchesSegmentFilter(filter: SegmentFilter, subject: SegmentSubject): boolean {
+  if (filter.stageKinds && filter.stageKinds.length > 0) {
+    if (subject.stageKind === null || !filter.stageKinds.includes(subject.stageKind)) return false;
+  }
+  if (filter.tagsAll && filter.tagsAll.length > 0) {
+    if (!filter.tagsAll.every((tag) => subject.tags.includes(tag))) return false;
+  }
+  if (filter.segments && filter.segments.length > 0) {
+    if (!filter.segments.includes(subject.segment)) return false;
+  }
+  if (filter.ownerMembershipId !== undefined) {
+    if (subject.ownerMembershipId !== filter.ownerMembershipId) return false;
+  }
+  return true;
+}
+
+/**
+ * Puntuación de búsqueda global para un contacto (0 = no coincide). `query` ya viene normalizado.
+ * Reglas: nombre exacto (3), nombre con prefijo (2); nombre que contiene el texto, teléfono que
+ * contiene al menos 3 dígitos del texto, etiqueta exacta o nombre de etapa que contiene el texto (1).
+ */
+export function scoreContactMatch(
+  query: string,
+  subject: { displayName: string; phoneE164: string | null; tags: string[]; stageName: string | null },
+): number {
+  if (query === "") return 0;
+  const name = subject.displayName.toLowerCase();
+  if (name === query) return 3;
+  if (name.startsWith(query)) return 2;
+  if (name.includes(query)) return 1;
+  const digits = query.replace(/\D/g, "");
+  if (digits.length >= 3 && subject.phoneE164 !== null && subject.phoneE164.replace(/\D/g, "").includes(digits)) {
+    return 1;
+  }
+  if (subject.tags.includes(query)) return 1;
+  if (subject.stageName !== null && subject.stageName.toLowerCase().includes(query)) return 1;
+  return 0;
+}
+
+/** Orden determinista de resultados: puntuación, nombre (orden de código) e id. */
+export function compareSearchHits(
+  a: { score: number; displayName: string; contactId: string },
+  b: { score: number; displayName: string; contactId: string },
+): number {
+  if (a.score !== b.score) return b.score - a.score;
+  if (a.displayName !== b.displayName) return a.displayName < b.displayName ? -1 : 1;
+  return a.contactId < b.contactId ? -1 : a.contactId > b.contactId ? 1 : 0;
 }

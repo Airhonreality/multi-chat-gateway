@@ -13,6 +13,9 @@ import type {
   PipelineStage,
   Project,
   Secret,
+  AuditEntry,
+  Note,
+  Segment,
 } from "../src";
 
 /**
@@ -192,6 +195,57 @@ function secret(w: ContractWorld, name: string, orgId = w.orgA): Omit<Secret, "i
     keyVersion: 1,
     fingerprint: "1234",
   } as Omit<Secret, "id" | "createdAt">;
+}
+
+const CRM_MEMBER = randomUUID();
+
+function crmContact(w: ContractWorld, over: Partial<Contact> = {}): Contact {
+  return contact(w, { tags: [], segment: "lead", stageId: null, ...over });
+}
+
+function auditEntry(w: ContractWorld, entityId: string, over: Partial<AuditEntry> = {}): AuditEntry {
+  return {
+    id: randomUUID(),
+    organizationId: w.orgA,
+    actorType: "user",
+    actorId: CRM_MEMBER,
+    action: "contact.stage.changed",
+    entityType: "contact",
+    entityId,
+    before: { stageId: null },
+    after: { stageId: "x" },
+    correlationId: null,
+    occurredAt: new Date(),
+    ...over,
+  };
+}
+
+function segment(w: ContractWorld, over: Partial<Segment> = {}): Segment {
+  const now = new Date();
+  return {
+    id: randomUUID(),
+    organizationId: w.orgA,
+    name: `Segmento ${randomUUID().slice(0, 8)}`,
+    filter: {},
+    memberCount: 0,
+    computedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...over,
+  };
+}
+
+function note(w: ContractWorld, contactId: string, body: string, createdAt: Date, over: Partial<Note> = {}): Note {
+  return {
+    id: randomUUID(),
+    organizationId: w.orgA,
+    contactId,
+    conversationId: null,
+    authorMembershipId: CRM_MEMBER,
+    body,
+    createdAt,
+    ...over,
+  };
 }
 
 export function repositoryContract(name: string, makeHarness: () => Promise<RepositoryHarness>): void {
@@ -589,6 +643,227 @@ export function repositoryContract(name: string, makeHarness: () => Promise<Repo
         const name = `source.key.${randomUUID()}`;
         await r.secrets.save(secret(w, name));
         expect(await r.secrets.getByName(w.orgB, name)).toBeNull();
+      });
+    });
+    describe("CRM: etapas y auditoría", () => {
+      let lead: PipelineStage;
+      let quote: PipelineStage;
+      let otherOrgStage: PipelineStage;
+
+      beforeEach(async () => {
+        lead = { id: randomUUID(), organizationId: w.orgA, name: "Lead", position: 1, kind: "lead" };
+        quote = { id: randomUUID(), organizationId: w.orgA, name: "Presupuesto", position: 2, kind: "quote" };
+        otherOrgStage = { id: randomUUID(), organizationId: w.orgB, name: "Lead B", position: 1, kind: "lead" };
+        await h.seedStages([lead, quote, otherOrgStage]);
+      });
+
+      it("applyStageChange: solo cambia la etapa si la esperada coincide, y audita cada cambio aplicado", async () => {
+        const c = crmContact(w);
+        await r.contacts.upsert(c);
+        const at = new Date();
+        const first = await r.crmStages.applyStageChange({
+          organizationId: w.orgA,
+          target: { kind: "contact", contactId: c.id },
+          expectedStageId: null,
+          nextStageId: lead.id,
+          nextSegment: "lead",
+          audit: auditEntry(w, c.id, { before: { stageId: null }, after: { stageId: lead.id } }),
+          at,
+        });
+        expect(first).toBe(true);
+
+        const stale = await r.crmStages.applyStageChange({
+          organizationId: w.orgA,
+          target: { kind: "contact", contactId: c.id },
+          expectedStageId: null,
+          nextStageId: quote.id,
+          nextSegment: "in_progress",
+          audit: auditEntry(w, c.id),
+          at,
+        });
+        expect(stale).toBe(false);
+
+        const found = await r.contacts.findById(c.id, w.orgA);
+        expect(found!.stageId).toBe(lead.id);
+        const audit = await r.audit.listByEntity(w.orgA, "contact", c.id);
+        expect(audit).toHaveLength(1);
+        expect(audit[0]!.before).toEqual({ stageId: null });
+        expect(audit[0]!.after).toEqual({ stageId: lead.id });
+      });
+
+      it("applyStageChange: dos cambios simultáneos con la misma etapa esperada, exactamente uno gana", async () => {
+        const c = crmContact(w, { stageId: lead.id });
+        await r.contacts.upsert(c);
+        const change = (to: PipelineStage) => ({
+          organizationId: w.orgA,
+          target: { kind: "contact" as const, contactId: c.id },
+          expectedStageId: lead.id,
+          nextStageId: to.id,
+          nextSegment: "in_progress" as const,
+          audit: auditEntry(w, c.id),
+          at: new Date(),
+        });
+        const results = await Promise.all([r.crmStages.applyStageChange(change(quote)), r.crmStages.applyStageChange(change(quote))]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+        expect(await r.audit.listByEntity(w.orgA, "contact", c.id)).toHaveLength(1);
+      });
+
+      it("applyStageChange: otra organización no puede mover el contacto ni deja auditoría", async () => {
+        const c = crmContact(w, { stageId: lead.id });
+        await r.contacts.upsert(c);
+        const ok = await r.crmStages.applyStageChange({
+          organizationId: w.orgB,
+          target: { kind: "contact", contactId: c.id },
+          expectedStageId: lead.id,
+          nextStageId: otherOrgStage.id,
+          nextSegment: null,
+          audit: auditEntry(w, c.id, { organizationId: w.orgB }),
+          at: new Date(),
+        });
+        expect(ok).toBe(false);
+        expect((await r.contacts.findById(c.id, w.orgA))!.stageId).toBe(lead.id);
+        expect(await r.audit.listByEntity(w.orgB, "contact", c.id)).toEqual([]);
+      });
+
+      it("auditoría: listByEntity devuelve solo la entidad pedida, la más reciente primero", async () => {
+        const c = crmContact(w);
+        const other = crmContact(w);
+        const base = Date.now();
+        await r.audit.append(auditEntry(w, c.id, { occurredAt: new Date(base - 5000) }));
+        await r.audit.append(auditEntry(w, c.id, { occurredAt: new Date(base) }));
+        await r.audit.append(auditEntry(w, other.id, { occurredAt: new Date(base + 1000) }));
+        const list = await r.audit.listByEntity(w.orgA, "contact", c.id);
+        expect(list.map((e) => e.occurredAt.getTime())).toEqual([base, base - 5000]);
+        expect(await r.audit.listByEntity(w.orgB, "contact", c.id)).toEqual([]);
+      });
+
+      it("proyectos ligados a contacto con etapa: el cambio de etapa del proyecto se audita", async () => {
+        const c = crmContact(w);
+        await r.contacts.upsert(c);
+        const p = project(w, { contactId: c.id, stageId: lead.id });
+        await r.projects.save(p);
+        const ok = await r.crmStages.applyStageChange({
+          organizationId: w.orgA,
+          target: { kind: "project", projectId: p.id },
+          expectedStageId: lead.id,
+          nextStageId: quote.id,
+          nextSegment: null,
+          audit: auditEntry(w, p.id, { entityType: "project", action: "project.stage.changed" }),
+          at: new Date(),
+        });
+        expect(ok).toBe(true);
+        const saved = (await r.projects.listByOrganization(w.orgA)).find((x) => x.id === p.id);
+        expect(saved!.stageId).toBe(quote.id);
+        expect(saved!.contactId).toBe(c.id);
+        expect(await r.audit.listByEntity(w.orgA, "project", p.id)).toHaveLength(1);
+      });
+    });
+
+    describe("CRM: búsqueda, filtros, segmentos, notas y etiquetas", () => {
+      it("setTags normaliza y reemplaza las etiquetas; la búsqueda encuentra por etiqueta", async () => {
+        const c = crmContact(w, { displayName: "Marta Solís" });
+        await r.contacts.upsert(c);
+        expect(await r.crmContacts.setTags(w.orgA, c.id, ["urgente", "presupuesto"])).toBe(true);
+        expect(await r.crmContacts.setTags(w.orgA, c.id, ["fabricante"])).toBe(true);
+        expect((await r.contacts.findById(c.id, w.orgA))!.tags).toEqual(["fabricante"]);
+        expect(await r.crmContacts.setTags(w.orgA, randomUUID(), ["x"])).toBe(false);
+
+        const hits = await r.crmContacts.search(w.orgA, { text: "fabricante", limit: 10 });
+        expect(hits.map((h) => h.contactId)).toEqual([c.id]);
+        expect(await r.crmContacts.search(w.orgA, { text: "urgente", limit: 10 })).toEqual([]);
+        expect(await r.crmContacts.search(w.orgB, { text: "fabricante", limit: 10 })).toEqual([]);
+      });
+
+      it("setOwner asigna y quita el operador; el filtro por operador lo refleja", async () => {
+        const c = crmContact(w);
+        await r.contacts.upsert(c);
+        expect(await r.crmContacts.setOwner(w.orgA, c.id, CRM_MEMBER)).toBe(true);
+        expect(await r.crmContacts.countMatching(w.orgA, { ownerMembershipId: CRM_MEMBER })).toBe(1);
+        expect(await r.crmContacts.setOwner(w.orgA, c.id, null)).toBe(true);
+        expect(await r.crmContacts.countMatching(w.orgA, { ownerMembershipId: CRM_MEMBER })).toBe(0);
+        expect(await r.crmContacts.setOwner(w.orgB, c.id, CRM_MEMBER)).toBe(false);
+      });
+
+      it("search: coincidencia exacta antes que prefijo, prefijo antes que contenido, y orden por nombre", async () => {
+        await r.contacts.upsert(crmContact(w, { displayName: "Juana Pérez" }));
+        await r.contacts.upsert(crmContact(w, { displayName: "Ana Ruiz" }));
+        await r.contacts.upsert(crmContact(w, { displayName: "Ana" }));
+        await r.contacts.upsert(crmContact(w, { displayName: "Pedro B" }));
+        await r.contacts.upsert(crmContact(w, { displayName: "Pedro A" }));
+        const hits = await r.crmContacts.search(w.orgA, { text: "ana", limit: 10 });
+        expect(hits.map((h) => [h.displayName, h.score])).toEqual([
+          ["Ana", 3],
+          ["Ana Ruiz", 2],
+          ["Juana Pérez", 1],
+        ]);
+        const pedro = await r.crmContacts.search(w.orgA, { text: "pedro", limit: 10 });
+        expect(pedro.map((h) => h.displayName)).toEqual(["Pedro A", "Pedro B"]);
+      });
+
+      it("search: encuentra por teléfono (3 dígitos o más), por nombre de etapa y respeta el límite", async () => {
+        const lead: PipelineStage = { id: randomUUID(), organizationId: w.orgA, name: "Lead", position: 1, kind: "lead" };
+        const quote: PipelineStage = { id: randomUUID(), organizationId: w.orgA, name: "Presupuesto", position: 2, kind: "quote" };
+        await h.seedStages([lead, quote]);
+        const byPhone = crmContact(w, { displayName: "Sin relación", phoneE164: "+34611222333" });
+        const byStage = crmContact(w, { displayName: "Otro", stageId: quote.id });
+        await r.contacts.upsert(byPhone);
+        await r.contacts.upsert(byStage);
+        await r.contacts.upsert(crmContact(w, { displayName: "Ana 1" }));
+        await r.contacts.upsert(crmContact(w, { displayName: "Ana 2" }));
+
+        expect((await r.crmContacts.search(w.orgA, { text: "611222", limit: 10 })).map((h) => h.contactId)).toEqual([byPhone.id]);
+        expect(await r.crmContacts.search(w.orgA, { text: "12", limit: 10 })).toEqual([]);
+        const stageHits = await r.crmContacts.search(w.orgA, { text: "presupuesto", limit: 10 });
+        expect(stageHits.map((h) => [h.contactId, h.stageKind])).toEqual([[byStage.id, "quote"]]);
+        expect(await r.crmContacts.search(w.orgA, { text: "ana", limit: 1 })).toHaveLength(1);
+      });
+
+      it("countMatching y listMatching: filtran por tipo de etapa, etiqueta y segmento de bandeja", async () => {
+        const quote: PipelineStage = { id: randomUUID(), organizationId: w.orgA, name: "Presupuesto", position: 2, kind: "quote" };
+        const lead: PipelineStage = { id: randomUUID(), organizationId: w.orgA, name: "Lead", position: 1, kind: "lead" };
+        await h.seedStages([quote, lead]);
+        const inQuote = crmContact(w, { displayName: "En presupuesto", stageId: quote.id, tags: ["urgente"], segment: "in_progress" });
+        const inLead = crmContact(w, { displayName: "Nuevo", stageId: lead.id, segment: "lead" });
+        const noStage = crmContact(w, { displayName: "Sin etapa", segment: "other" });
+        for (const c of [inQuote, inLead, noStage]) await r.contacts.upsert(c);
+
+        expect(await r.crmContacts.countMatching(w.orgA, { stageKinds: ["quote"] })).toBe(1);
+        expect(await r.crmContacts.countMatching(w.orgA, { stageKinds: ["quote", "lead"] })).toBe(2);
+        expect(await r.crmContacts.countMatching(w.orgA, { tagsAll: ["urgente"] })).toBe(1);
+        expect(await r.crmContacts.countMatching(w.orgA, { tagsAll: ["urgente", "otra"] })).toBe(0);
+        expect(await r.crmContacts.countMatching(w.orgA, { segments: ["lead", "other"] })).toBe(2);
+        expect(await r.crmContacts.countMatching(w.orgA, {})).toBe(3);
+        const listed = await r.crmContacts.listMatching(w.orgA, { stageKinds: ["lead"] }, 10);
+        expect(listed.map((c) => c.id)).toEqual([inLead.id]);
+        expect(await r.crmContacts.countMatching(w.orgB, {})).toBe(0);
+      });
+
+      it("segmentos: se listan por nombre, guardan filtro y recuento, y no cruzan organizaciones", async () => {
+        const b = segment(w, { name: "Presupuestos" });
+        const a = segment(w, { name: "Activos", filter: { stageKinds: ["quote"], tagsAll: ["urgente"] } });
+        await r.segments.save(b);
+        await r.segments.save(a);
+        await r.segments.saveCount(a.id, w.orgA, 4, new Date());
+        const list = await r.segments.list(w.orgA);
+        expect(list.map((s) => s.name)).toEqual(["Activos", "Presupuestos"]);
+        expect(list[0]!.memberCount).toBe(4);
+        expect(list[0]!.filter).toEqual({ stageKinds: ["quote"], tagsAll: ["urgente"] });
+        expect(await r.segments.findById(a.id, w.orgB)).toBeNull();
+        expect(await r.segments.list(w.orgB)).toEqual([]);
+      });
+
+      it("notas: de la más reciente a la más antigua, sin cruzar contactos ni organizaciones", async () => {
+        const c = crmContact(w);
+        const other = crmContact(w);
+        await r.contacts.upsert(c);
+        await r.contacts.upsert(other);
+        const base = Date.now();
+        await r.notes.add(note(w, c.id, "primera", new Date(base - 1000)));
+        await r.notes.add(note(w, c.id, "segunda", new Date(base)));
+        await r.notes.add(note(w, other.id, "ajena", new Date(base + 1000)));
+        const list = await r.notes.listByContact(w.orgA, c.id, 10);
+        expect(list.map((n) => n.body)).toEqual(["segunda", "primera"]);
+        expect(await r.notes.listByContact(w.orgB, c.id, 10)).toEqual([]);
       });
     });
   });

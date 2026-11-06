@@ -21,6 +21,7 @@ const STATUS_BY_CODE: Record<UseCaseErrorCode, number> = {
   PRICE_UNAVAILABLE: 422,
   CURRENCY_MISMATCH: 422,
   MESSAGE_NOT_RETRYABLE: 422,
+  INVALID_INPUT: 422,
 };
 
 /** Respuesta de error con el código de caso de uso. */

@@ -14,6 +14,7 @@ import type {
 } from "./domain";
 import type { InboundEventV1, MessageStatus } from "@agency/contracts";
 import type { Result } from "./ports";
+import type { CrmPorts } from "./crm/ports";
 
 /* ------------------------------------------------------------------ */
 /*  Repositorios (puertos de datos)                                   */
@@ -154,7 +155,8 @@ export type UseCaseErrorCode =
   | "PRICE_UNAVAILABLE"
   | "CURRENCY_MISMATCH"
   | "DRAFT_NOT_PENDING"
-  | "MESSAGE_NOT_RETRYABLE";
+  | "MESSAGE_NOT_RETRYABLE"
+  | "INVALID_INPUT";
 
 export interface UseCaseError {
   code: UseCaseErrorCode;
@@ -262,7 +264,7 @@ export type MessagingPorts = Pick<
   "conversations" | "messages" | "outbox"
 >;
 
-export interface ApplicationPorts {
+export interface ApplicationPorts extends CrmPorts {
   conversations: ConversationRepository;
   messages: MessageRepository;
   outbox: OutboxRepository;

@@ -1,6 +1,29 @@
 # Estado del proyecto — Agency Core (modo local)
 
-Última actualización: E1-E6 completados, pruebas de E5/E6 verificadas.
+Última actualización: 2026-11-06, HEAD `fe9660d`. Verificado: typecheck, test, lint y depcruise en verde.
+
+## Estado real por etapa (corregido el 2026-11-06)
+
+Las etapas E1 a E12 tienen código y pruebas, pero **no todas las puertas se cumplen**. Lo que sigue es lo que falta de verdad:
+
+| Etapa | Puerta | Estado real |
+|-------|--------|-------------|
+| E1 | CI, depcruise, gitleaks | CI y depcruise listos. **gitleaks no ejecutado** (binario ausente, sin sudo). CI no ejecutado en GitHub. |
+| E2 | Arranque mock, casos de uso, contrato | **Cumplida.** |
+| E3 | E2E y Storybook en mock | **Cumplida** en mock. UI sin aprobación de E4. |
+| E4 | Firma del equipo de usabilidad | **Pendiente humano.** Ningún agente puede firmarla. |
+| E5 | UI funciona con `DATA_MODE=live` sin cambios | **No cumplida.** `apps/web/src/lib/runtime.ts` dice que live no tiene adaptadores de bandeja. Las repos Drizzle existen y pasan la suite de contrato, pero el contenedor de la app no las usa. Falta `MessageReceiptRepository` en `packages/db`. |
+| E6 | Jobs y realtime | Cumplida en dev con SSE local. **Ably diferido a E12** (decisión del titular). Inngest CLI real no ejecutado. |
+| E7 | Canal cloud-api | Adaptador y webhook con fixtures. **Sin Meta real.** Estados de entrega aplicados por `providerMessageId`, pero sin persistencia real. Un recibo que llega antes de guardar el wamid se pierde. |
+| E8 | Baileys (opcional) | **No iniciado.** Requiere número desechable y aceptación de riesgo del titular. |
+| E9 | Motor de IA | Pipeline y `ai-pipeline` conectados con LLM simulado. Proveedor real sin ejecutar. Evals con modelo real y Langfuse pendientes. |
+| E10 | Fuentes y precios | Conectores de fixture, `source-sync` real y cotizaciones congeladas. Fuentes reales pendientes. |
+| E11 | CRM | Dominio, migración y búsqueda probados en mock y db. **Modo live no conectado.** UI de notas, etiquetas y operador pendiente. |
+| E12 | Despliegue y endurecimiento | Checklist, `/admin/health`, runbooks, seguridad (setup-keys, guardas, aislamiento). **Better Auth sin driver de Neon: live responde 401.** Asistente `/setup` pendiente. Instalación real no ejecutada. |
+
+**Lo que el titular debe hacer:** cuentas (Vercel, Neon, Inngest, Meta, LLM), `DATABASE_URL` y driver de Neon, alta de usuarios, confirmar mapa de roles, claves reales (`INNGEST_SIGNING_KEY`, `WHATSAPP_APP_SECRET`), firma de E4, decidir E8 y Ably.
+
+**Para tener un producto usable con datos reales falta:** cablear el contenedor `live` a las repos de `packages/db`, implementar `MessageReceiptRepository`, y el driver de Neon. Esto es el siguiente bloque de trabajo.
 
 ## Capas completadas (en verde)
 

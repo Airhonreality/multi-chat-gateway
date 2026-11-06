@@ -253,16 +253,3 @@ export function sourceSyncJob(sourceId: string): {
 } {
   return { status: NOT_IMPLEMENTED_STATUS, sourceId, synced: 0 };
 }
-
-/**
- * Stub de ai-pipeline (E9). El motor de IA aún no existe en el repositorio: el trabajo se acepta,
- * se registra como no implementado y no envía nada. E9 sustituye este cuerpo por la llamada
- * al motor (contexto, analizador, generador, validador, política y despacho con CAS).
- */
-export function aiPipelineJob(runId: string): {
-  status: typeof NOT_IMPLEMENTED_STATUS;
-  runId: string;
-  dispatched: false;
-} {
-  return { status: NOT_IMPLEMENTED_STATUS, runId, dispatched: false };
-}

@@ -1,4 +1,4 @@
-import { attachMockJobHandlers, type InProcessJobPort, type MockContainer } from "@agency/mock";
+import { attachAiRunHandler, attachMockJobHandlers, type InProcessJobPort, type MockContainer } from "@agency/mock";
 
 const attached = new WeakSet<MockContainer>();
 
@@ -14,5 +14,6 @@ export function ensureMockJobs(container: MockContainer): void {
     throw new Error("[jobs] el contenedor mock no expone el JobPort en proceso");
   }
   attachMockJobHandlers(container.jobs as InProcessJobPort, container);
+  attachAiRunHandler(container.jobs as InProcessJobPort, container);
   attached.add(container);
 }

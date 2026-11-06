@@ -32,7 +32,8 @@ import {
 import { SimulatedChannel, type ChannelOutcome } from "./channel";
 import { InProcessRealtime } from "./realtime";
 import { InProcessJobPort } from "./jobs";
-import { SimulatedAiBudget, SimulatedLLM } from "./llm";
+import { MemoryAiRunDedupe } from "./ai";
+import { SimulatedAiBudget, SimulatedDocumentSearch, SimulatedLLM } from "./llm";
 import { SimulatedDataSource } from "./sources";
 import { DevSecretsPort } from "./secrets";
 import { ControllableClock } from "./clock";
@@ -105,6 +106,10 @@ export class MockContainer implements ApplicationPorts {
   llm: LLMPort;
   /** Consumo diario de IA en memoria (lo lee /admin/health). */
   aiBudget: SimulatedAiBudget = new SimulatedAiBudget();
+  /** Búsqueda documental simulada para el pipeline de IA. */
+  documents: SimulatedDocumentSearch = new SimulatedDocumentSearch();
+  /** Deduplicación de ejecuciones de IA por id de evento (ai.run.requested). */
+  aiRunDedupe: MemoryAiRunDedupe = new MemoryAiRunDedupe();
   dataSource: DataSourcePort;
   secretsPort: SecretsPort;
   clock: ControllableClock;

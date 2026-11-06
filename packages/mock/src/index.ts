@@ -40,7 +40,6 @@ export {
   JOB_NAMES,
   JobFailedError,
   NOT_IMPLEMENTED_STATUS,
-  aiPipelineJob,
   attachMockJobHandlers,
   buildSimulatedInbound,
   conversationChannel,
@@ -57,6 +56,18 @@ export {
 } from "./jobs";
 export { REALTIME_BUFFER_SIZE } from "./realtime";
 export { SimulatedLLM } from "./llm";
+export {
+  AI_RUN_EVENT,
+  MOCK_AI_CONFIG,
+  MOCK_AI_PERSONA,
+  MOCK_PRICING,
+  MemoryAiRunDedupe,
+  AiPipelineJobFailedError,
+  aiPipelineJob,
+  attachAiRunHandler,
+  type AiJobDeps,
+  type AiRunJobData,
+} from "./ai";
 export {
   SimulatedDataSource,
   MemorySourceStore,

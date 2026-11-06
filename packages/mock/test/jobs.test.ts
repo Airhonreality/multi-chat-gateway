@@ -11,7 +11,6 @@ import {
   InProcessJobPort,
   InProcessRealtime,
   NOT_IMPLEMENTED_STATUS,
-  aiPipelineJob,
   processInboundJob,
   sourceSyncJob,
 } from "../src";
@@ -154,12 +153,8 @@ describe("E6 · reintentos del relay con el reloj del contenedor", () => {
   });
 });
 
-describe("E6 · stubs explícitos de source-sync y ai-pipeline", () => {
+describe("E6 · stub explícito de source-sync", () => {
   it("source-sync no sincroniza y lo declara", () => {
     expect(sourceSyncJob("src-1")).toEqual({ status: NOT_IMPLEMENTED_STATUS, sourceId: "src-1", synced: 0 });
-  });
-
-  it("ai-pipeline no despacha nada hasta E9", () => {
-    expect(aiPipelineJob("run-1")).toEqual({ status: NOT_IMPLEMENTED_STATUS, runId: "run-1", dispatched: false });
   });
 });

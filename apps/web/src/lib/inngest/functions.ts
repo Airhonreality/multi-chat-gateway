@@ -17,7 +17,7 @@ import { getRuntime } from "@/lib/runtime";
  *  - outbox-relay: reclama con lease; un elemento ya cerrado no se envía de nuevo.
  *  - inbound-reconcile: reprocesa solo eventos sin processed_at, sin duplicar mensajes.
  *  - source-sync: caso de uso de E10 (lotes reanudables, filas inválidas por fila).
- *  - ai-pipeline: stub explícito (NOT_IMPLEMENTED), ver docs/decisions/e6.
+ *  - ai-pipeline: pipeline de IA de core con LLM simulado en mock; idempotente por id de evento (E9).
  */
 
 /**
@@ -74,10 +74,23 @@ export const sourceSync = inngest.createFunction(
 );
 
 export const aiPipeline = inngest.createFunction(
-  { id: "ai-pipeline", triggers: [{ event: "ai.run.requested" }] },
+  {
+    id: "ai-pipeline",
+    triggers: [{ event: "ai.run.requested" }],
+    // Una conversación ejecuta un pipeline a la vez: dos respuestas en paralelo se pisarían (CAS).
+    concurrency: { key: "event.data.conversationId", limit: 1 },
+  },
   async ({ event, step }) => {
-    const runId = String((event.data as { runId?: unknown }).runId ?? "");
-    return step.run("pipeline", () => aiPipelineJob(runId));
+    const data = event.data as { organizationId?: unknown; conversationId?: unknown };
+    const { container } = await getRuntime();
+    // El id del evento es la clave de deduplicación: el mismo evento no ejecuta dos veces.
+    const eventKey = typeof event.id === "string" ? event.id : "";
+    const job = {
+      eventKey,
+      organizationId: String(data.organizationId ?? ""),
+      conversationId: String(data.conversationId ?? ""),
+    };
+    return step.run("pipeline", () => aiPipelineJob(container, job));
   },
 );
 

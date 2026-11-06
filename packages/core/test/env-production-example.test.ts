@@ -39,6 +39,8 @@ const SECRET_KEYS = [
   "SENTRY_DSN",
   "LANGFUSE_PUBLIC_KEY",
   "LANGFUSE_SECRET_KEY",
+  "WHATSAPP_APP_SECRET",
+  "WHATSAPP_VERIFY_TOKEN",
 ] as const;
 
 /** Valores no vacíos permitidos: modo fijo de producción y placeholders obvios. */

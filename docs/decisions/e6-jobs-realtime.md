@@ -9,7 +9,7 @@ Estado: aceptada (cierre de E6 en modo local). Ámbito: `packages/core/src/jobs`
 | Ably en cuenta de desarrollo (canales `org:{id}:inbox`, `conv:{id}`, token restringido) | **Fuera.** Realtime por SSE propio, en proceso, con buffer por canal. El endpoint `/api/realtime/token` sigue devolviendo un token simulado. | Decisión del proyecto (`estado.md`): realtime SSE local, sin cuentas externas. |
 | Servidor de desarrollo de Inngest (`inngest dev`) | El cliente y las 5 funciones están registradas en `/api/inngest` (GET responde en modo dev). **El CLI no se ejecutó**: el paquete `inngest-cli` no descarga su binario en este entorno. | Sin sudo ni red para el binario. Pendiente de verificar con el CLI real. |
 | `source-sync` | Stub explícito: `sourceSyncJob` devuelve `NOT_IMPLEMENTED` y no sincroniza nada. Probado en `packages/mock/test/jobs.test.ts`. | Los conectores son E10. |
-| `ai-pipeline` | Stub explícito: `aiPipelineJob` devuelve `NOT_IMPLEMENTED` y `dispatched: false`. | El motor de IA es E9; no se implementa aquí. |
+| `ai-pipeline` | **Cerrado en E9** (§10): `aiPipelineJob` ejecuta el pipeline de core con LLM simulado y es idempotente por id de evento. | — |
 | Escenario `envio-fallido`: transitorio, luego permanente, luego correcto | Ahora: permanente, permanente, correcto (contrato en §9). | Con backoff, un transitorio no se reintenta dentro de la misma petición del operador (el relay de la ruta solo reclama elementos vencidos). Los transitorios se prueban con `setFailRate` y el reloj controlable en `packages/core/test/jobs.test.ts` y `packages/mock/test/jobs.test.ts`. |
 
 ## 2. Reintentos del relay
@@ -51,13 +51,13 @@ Estado: aceptada (cierre de E6 en modo local). Ámbito: `packages/core/src/jobs`
 | `outbox-relay` | cron cada 10 min y `outbox.kick` | `outboxRelayJob` (relay con reintentos) |
 | `inbound-reconcile` | cron cada minuto | `inboundReconcileJob` |
 | `source-sync` | `source.sync` | stub `NOT_IMPLEMENTED` |
-| `ai-pipeline` | `ai.run.requested` | stub `NOT_IMPLEMENTED` |
+| `ai-pipeline` | `ai.run.requested`, concurrencia 1 por `conversationId` | `aiPipelineJob` (pipeline de IA, §10) |
 
 Cada función envuelve el trabajo compartido de `@agency/mock` en `step.run`. El cliente usa `isDev` ligado a `NODE_ENV` (en producción exige `INNGEST_SIGNING_KEY`).
 
 ## 7. Límites conocidos
 
-- Ningún productor live emite todavía `inbound.received` ni `outbox.kick`: el webhook real es E7.
+- Ningún productor live emite `outbox.kick`. El webhook de WhatsApp (E7, §10) persiste de forma síncrona y no emite `inbound.received`. Ningún productor emite `ai.run.requested` tras un mensaje entrante.
 - En mock, los reintentos avanzan con el reloj controlable. Sin avanzar el reloj, un transitorio deja el mensaje en `sending` hasta el siguiente intento. Ningún camino de la interfaz produce transitorios: solo los inyectan las pruebas.
 - Un envío del operador no publica `message.created` en realtime; otra pestaña no lo ve hasta recargar.
 - La lista de conversaciones solo se refresca por eventos de la conversación activa.
@@ -93,3 +93,33 @@ No hay transitorio en el escenario, así que el reintento automático no se acti
 - El diseño de doc 03 (§6.4, "Por qué no SSE propio") descarta el SSE propio porque Vercel no mantiene conexiones persistentes de forma fiable. El bus de E6 (`InProcessRealtime`) guarda el buffer en memoria del proceso: en un despliegue serverless, cada instancia tendría su propio buffer y los eventos no llegarían entre instancias. Por eso el SSE propio solo es válido para mock o un proceso único, no para la instancia de producción.
 
 Opciones para el titular: (1) adoptar Ably según doc 03 y implementar el endpoint de token restringido; (2) mantener SSE propio solo si la instancia se despliega en un proceso persistente, lo que contradice doc 03 y debe quedar registrado como nueva decisión. En ambos casos hay que ajustar `env.ts` y la plantilla. Hasta decidir, no se implementa ninguna de las dos.
+
+## 10. Cierre de ai-pipeline y del webhook de WhatsApp (E7)
+
+**ai-pipeline (cerrado).** `aiPipelineJob` (`packages/mock/src/ai.ts`) llama a `runAiRequest` (`packages/core/src/use-cases/ai-run.ts`), que ejecuta `runAiPipeline` con los puertos del contenedor y el LLM simulado. La decisión (enviar, borrador o escalar) la aplica el pipeline con `dispatchMessage`. La función Inngest `ai-pipeline` (`apps/web/src/lib/inngest/functions.ts`) usa el id del evento como clave de deduplicación y tiene concurrencia 1 por `conversationId`. En mock, `attachAiRunHandler` registra `ai.run.requested` en el JobPort en proceso.
+
+- Idempotencia: `AiRunDedupePort` reserva el id del evento. Un evento repetido devuelve `duplicate` y no envía nada. Un error reintentable o una excepción liberan la reserva para que el reintento ejecute.
+- Adaptador en mock: `MemoryAiRunDedupe`, en memoria. **Pendiente (E5/E7):** restricción única en base de datos. No se añadió al `AiRunRepository` para no tocar `packages/db`.
+- Configuración de mock (`MOCK_AI_CONFIG`): precios de prueba y límite diario ilustrativo. El modelo y los precios reales dependen del proveedor (E9, §5 de e9-motor-ia.md).
+- Pruebas: `packages/mock/test/ai-run.test.ts` (envío con ventana abierta, borrador con ventana cerrada, duplicado, error reintentable y clave vacía).
+
+**Webhook de WhatsApp (cerrado en mock).** Ruta `apps/web/src/app/api/webhooks/whatsapp/route.ts`; lógica en `apps/web/src/lib/webhooks/whatsapp.ts`. Usa `handleWebhookPost` y `handleWebhookVerification` de `@agency/channel-cloud-api` y `processInboundJob` como puerto de persistencia.
+
+| Caso | Respuesta |
+|---|---|
+| GET con `hub.verify_token` correcto y `hub.mode=subscribe` | 200 con el `hub.challenge` en texto plano |
+| GET con modo distinto de `subscribe`, verify token incorrecto o `WHATSAPP_VERIFY_TOKEN` vacío | 403 |
+| POST sin firma, con firma falsa o sin `WHATSAPP_APP_SECRET` | 401, sin persistir |
+| POST con cuerpo mayor de 1 MB | 413 |
+| POST válido | 200, mensaje persistido |
+| POST reenviado (mismo id de mensaje de Meta) | 200, sin duplicar |
+| Persistencia lanza | 503 sin detalles; el reintento de Meta persiste una sola vez |
+
+- Secretos: solo desde el entorno (`WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`). Están declarados vacíos en `.env.production.example`. Nunca se escriben en el repositorio. Las pruebas usan valores de prueba en `apps/web/playwright.config.ts`.
+- Autenticación: **excepción documentada.** La ruta no usa sesión: el POST se autentica por firma y el GET por verify token. Si el middleware de sesión existe en la instancia, debe excluir `/api/webhooks/whatsapp`. El middleware no se tocó en E7.
+- Pruebas: `apps/web/tests/e2e/webhook-whatsapp.spec.ts`. Cinco pruebas en proceso (a–e) con persistencia real del contenedor mock, y tres HTTP contra el servidor base (GET challenge, GET 403, POST 401).
+
+**Pendiente (no verificado):**
+- Estados de entrega (`sent`, `delivered`, `read`, `failed`): el sink `applyStatus` no hace nada aún. El webhook responde 200 para ellos. Hace falta buscar el mensaje por `providerMessageId` en el repositorio.
+- La ruta no usa Inngest: persiste de forma síncrona. Un mensaje entrante no dispara `ai.run.requested`.
+- Base de datos real, Meta real, App Secret y verify token reales, ventana de reintentos de Meta y CLI de Inngest: sin verificar.

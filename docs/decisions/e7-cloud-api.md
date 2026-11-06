@@ -73,3 +73,20 @@ pnpm --filter @agency/channel-cloud-api test        # 113 pruebas
 pnpm --filter @agency/channel-cloud-api lint
 pnpm depcruise                                       # desde la raíz
 ```
+
+## 7. Cierre de la ruta de webhook (E6/E7, en mock)
+
+La ruta `apps/web/src/app/api/webhooks/whatsapp/route.ts` conecta el handler de `@agency/channel-cloud-api` con el puerto de persistencia del contenedor. Lógica y pruebas detalladas en `docs/decisions/e6-jobs-realtime.md`, §10.
+
+Puntos cerrados:
+- **Suscripción (GET):** `hub.challenge` con el verify token de `WHATSAPP_VERIFY_TOKEN`; 403 en otro caso.
+- **Firma (POST):** `X-Hub-Signature-256` sobre los bytes exactos; 401 sin persistir. Con `WHATSAPP_APP_SECRET` vacío, falla cerrado.
+- **Persistencia:** cada mensaje pasa por `processInboundJob`, idempotente por id de mensaje de Meta. 200 solo con todo persistido.
+- **Fallo de persistencia:** 503 sin detalles; el reintento de Meta no duplica.
+- **Secretos:** solo desde el entorno. Las claves están vacías en `.env.production.example`.
+- **Excepción de autenticación:** la ruta se autentica por firma o verify token, no por sesión.
+
+Pendiente:
+- `applyStatus` (estados `sent`, `delivered`, `read`, `failed`) no aplica nada todavía; el webhook responde 200 para ellos. Hace falta buscar mensajes por `providerMessageId`.
+- Ningún mensaje entrante dispara `ai.run.requested`.
+- Sin verificar: Meta real, App Secret y verify token reales, ventana de reintentos de Meta y base de datos real.

@@ -62,6 +62,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@agency/channel-cloud-api':
+        specifier: workspace:*
+        version: link:../../packages/channel-cloud-api
       '@agency/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

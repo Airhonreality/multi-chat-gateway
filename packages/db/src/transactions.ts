@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { channelIdentityId } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import { casAdvanceConversation } from "./repositories";
 import * as schema from "./schema";
@@ -195,13 +196,14 @@ export async function ingestInboundText(db: Db, input: IngestTextInput): Promise
       }
     }
 
-    // Un hilo por identidad y canal.
+    // Un hilo por identidad y canal. `identity_id` es el uuid estable de core (no el id externo).
+    const conversationIdentity = channelIdentityId(input.organizationId, input.externalContactId);
     let [conversation] = await tx
       .select()
       .from(schema.conversations)
       .where(and(
         eq(schema.conversations.channelId, input.channelId),
-        eq(schema.conversations.identityId, identity.id),
+        eq(schema.conversations.identityId, conversationIdentity),
       ));
     if (!conversation) {
       [conversation] = await tx
@@ -210,7 +212,7 @@ export async function ingestInboundText(db: Db, input: IngestTextInput): Promise
           organizationId: input.organizationId,
           channelId: input.channelId,
           contactId: identity.contactId,
-          identityId: identity.id,
+          identityId: conversationIdentity,
         })
         .onConflictDoNothing({ target: [schema.conversations.channelId, schema.conversations.identityId] })
         .returning();

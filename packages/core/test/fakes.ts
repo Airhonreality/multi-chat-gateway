@@ -99,6 +99,19 @@ export class FakeConversations {
     this.items.set(id, next);
     return { lastSeq: next.lastSeq, version: next.version };
   }
+  async setAutomodeIfVersion(
+    id: string,
+    organizationId: string,
+    expectedVersion: number,
+    automode: "AI_ON" | "HUMAN",
+    reason: string | null,
+  ): Promise<{ version: number } | null> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId || c.version !== expectedVersion) return null;
+    const next = { ...c, automode, automodeReason: reason, version: c.version + 1 };
+    this.items.set(id, next);
+    return { version: next.version };
+  }
 }
 
 export class FakeMessages {

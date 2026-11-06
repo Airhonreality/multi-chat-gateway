@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { computeSignature, verifyMetaSignature } from "../src/signature";
 import { verifySubscription } from "../src/subscription";
-import { TEST_SECRETS, loadFixture } from "./helpers";
+import { CloudApiChannel } from "../src/channel";
+import { TEST_SECRETS, loadFixture, makeConfig } from "./helpers";
 
 const body = JSON.stringify({ object: "whatsapp_business_account", entry: [] });
 const secret = TEST_SECRETS.appSecret;
@@ -101,5 +102,26 @@ describe("verificación de suscripción del webhook (GET)", () => {
 
   it("nunca acepta si el token configurado está vacío", () => {
     expect(verifySubscription({ "hub.mode": "subscribe", "hub.verify_token": "", "hub.challenge": "1" }, "").status).toBe(403);
+  });
+});
+
+describe("adaptador de producción: firmas falsas rechazadas (sin arnés)", () => {
+  // Verificación a través de CloudApiChannel, la misma ruta que usa el webhook real.
+  const channel = new CloudApiChannel(makeConfig());
+  const verify = (value: string) =>
+    channel.verifyInbound({ headers: { "x-hub-signature-256": value }, body }, TEST_SECRETS);
+
+  it("acepta la firma HMAC real del cuerpo con el App Secret configurado", () => {
+    expect(verify(computeSignature(TEST_SECRETS.appSecret, body)).ok).toBe(true);
+  });
+
+  it.each([
+    ["el marcador literal sha256=valid", "sha256=valid"],
+    ["el marcador sha256=tamperado", "sha256=tamperado"],
+    ["un digest de ceros con formato correcto", "sha256=" + "0".repeat(64)],
+    ["una firma HMAC con otro secreto", computeSignature("OTRO-SECRETO-FALSO", body)],
+    ["una firma HMAC de otro cuerpo", computeSignature(TEST_SECRETS.appSecret, body + " ")],
+  ])("rechaza %s", (_label, value) => {
+    expect(verify(value).ok).toBe(false);
   });
 });

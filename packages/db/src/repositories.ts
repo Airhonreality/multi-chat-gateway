@@ -139,6 +139,39 @@ export class DrizzleConversationRepository implements ConversationRepository {
       return res ? { lastSeq: res.lastSeq, version: res.version } : null;
     });
   }
+
+  /**
+   * CAS del cambio de modo: `UPDATE ... WHERE version = $expected`. Si no hay filas afectadas,
+   * hubo conflicto y se devuelve null sin modificar nada.
+   */
+  async setAutomodeIfVersion(
+    id: string,
+    organizationId: string,
+    expectedVersion: number,
+    automode: "AI_ON" | "HUMAN",
+    reason: string | null,
+  ): Promise<{ version: number } | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const now = new Date();
+      const rows = await tx
+        .update(schema.conversations)
+        .set({
+          automode,
+          automodeReason: reason,
+          automodeChangedAt: now,
+          version: sql`${schema.conversations.version} + 1`,
+          updatedAt: now,
+        })
+        .where(and(
+          eq(schema.conversations.id, id),
+          eq(schema.conversations.organizationId, organizationId),
+          eq(schema.conversations.version, expectedVersion),
+        ))
+        .returning({ version: schema.conversations.version });
+      const [row] = rows;
+      return row ? { version: Number(row.version) } : null;
+    });
+  }
 }
 
 /** Paso CAS reutilizable dentro de una transacción ya abierta con contexto de tenant. */

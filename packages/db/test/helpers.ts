@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { type DbClient, openDatabase } from "../src/connection";
 import { migrateDatabase } from "../src/migrate";
 import * as schema from "../src/schema";
+import { channelIdentityId } from "@agency/core";
 
 // Plantilla migrada una vez por proceso; cada prueba trabaja sobre una copia (clone) aislada.
 let template: Promise<PGlite> | null = null;
@@ -57,17 +58,17 @@ export async function createConversation(
     .values({ organizationId: orgId, displayName: "Cliente" })
     .returning({ id: schema.contacts.id });
   const externalId = `+3460${randomUUID().replace(/\D/g, "").slice(0, 7)}`;
-  const [identity] = await db
+  // Vínculo contacto-identidad externa (contact_identities). La conversación usa el uuid estable.
+  await db
     .insert(schema.contactIdentities)
-    .values({ organizationId: orgId, contactId: contact!.id, channelId, externalId })
-    .returning({ id: schema.contactIdentities.id });
+    .values({ organizationId: orgId, contactId: contact!.id, channelId, externalId });
   const [conversation] = await db
     .insert(schema.conversations)
     .values({
       organizationId: orgId,
       channelId,
       contactId: contact!.id,
-      identityId: identity!.id,
+      identityId: channelIdentityId(orgId, externalId),
       automode: opts.automode ?? "AI_ON",
       version: opts.version ?? 0,
     })
@@ -76,7 +77,7 @@ export async function createConversation(
     orgId,
     channelId,
     contactId: contact!.id,
-    identityId: identity!.id,
+    identityId: channelIdentityId(orgId, externalId),
     conversationId: conversation!.id,
     externalId,
   };

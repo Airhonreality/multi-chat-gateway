@@ -53,6 +53,35 @@ describe("setAutomode: activar y desactivar IA", () => {
     expect(res).toMatchObject({ ok: false, error: { code: "INVALID_TRANSITION" } });
   });
 
+  it("dos cambios simultáneos con la misma versión: exactamente uno gana y el otro es CONCURRENT_UPDATE", async () => {
+    const { ports, conv, deps } = setup("AI_ON");
+    const input = { organizationId: ORG, conversationId: conv.id, automode: "HUMAN" as const, reason: null, actorMembershipId: MEMBERSHIP, expectedVersion: 4 };
+    const [a, b] = await Promise.all([setAutomode(input, deps), setAutomode({ ...input, reason: "B" }, deps)]);
+    const results = [a, b];
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok && r.error.code === "CONCURRENT_UPDATE")).toHaveLength(1);
+    expect(await ports.conversations.findById(conv.id, ORG)).toMatchObject({ automode: "HUMAN", version: 5 });
+  });
+
+  it("sin versión fijada, un cambio que compite se reintenta contra la versión actual", async () => {
+    const { ports, conv, deps } = setup("AI_ON");
+    // Otro escritor avanza la versión entre la lectura y el CAS: el caso de uso relee y gana.
+    const original = ports.conversations.setAutomodeIfVersion.bind(ports.conversations);
+    let interfered = false;
+    ports.conversations.setAutomodeIfVersion = async (...args) => {
+      if (!interfered) {
+        interfered = true;
+        await ports.conversations.save({ ...(await ports.conversations.findById(conv.id, ORG))!, version: 5 });
+      }
+      return original(...args);
+    };
+    const res = await setAutomode(
+      { organizationId: ORG, conversationId: conv.id, automode: "HUMAN", reason: null, actorMembershipId: MEMBERSHIP, expectedVersion: null },
+      deps,
+    );
+    expect(res).toEqual({ ok: true, value: { conversationId: conv.id, automode: "HUMAN", version: 6 } });
+  });
+
   it("no encuentra la conversación de otra organización (NOT_FOUND)", async () => {
     const { conv, deps } = setup("AI_ON");
     const res = await setAutomode(

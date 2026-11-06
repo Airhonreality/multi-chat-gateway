@@ -14,35 +14,50 @@ export interface SetAutomodeOutput {
  * conversación cambió (p. ej. el operador escribió), la operación se rechaza con
  * CONCURRENT_UPDATE. Cada cambio avanza la versión, lo que invalida las ejecuciones de IA en vuelo.
  */
+const AUTOMODE_RETRIES = 3;
+
 export async function setAutomode(
   input: SetAutomodeInput,
   deps: Pick<ApplicationPorts, "conversations"> & RuntimeDeps,
 ): Promise<UseCaseResult<SetAutomodeOutput>> {
-  const conversation = await deps.conversations.findById(input.conversationId, input.organizationId);
-  if (!conversation) return err({ code: "NOT_FOUND", message: "Conversación no encontrada" });
+  const reason = input.reason?.trim() ? input.reason.trim() : null;
 
-  if (input.expectedVersion !== null && input.expectedVersion !== conversation.version) {
-    return err({
-      code: "CONCURRENT_UPDATE",
-      message: "La conversación cambió mientras decidías; revisa el estado actual",
-    });
-  }
-  if (!canTransitionAutomode(conversation.automode, input.automode)) {
-    return err({
-      code: "INVALID_TRANSITION",
-      message: `La conversación ya está en modo ${input.automode}`,
-    });
-  }
+  for (let attempt = 0; attempt < AUTOMODE_RETRIES; attempt++) {
+    const conversation = await deps.conversations.findById(input.conversationId, input.organizationId);
+    if (!conversation) return err({ code: "NOT_FOUND", message: "Conversación no encontrada" });
 
-  const version = conversation.version + 1;
-  await deps.conversations.save({
-    ...conversation,
-    automode: input.automode,
-    automodeReason: input.reason?.trim() ? input.reason.trim() : null,
-    version,
-    updatedAt: deps.clock.now(),
+    if (input.expectedVersion !== null && input.expectedVersion !== conversation.version) {
+      return err({
+        code: "CONCURRENT_UPDATE",
+        message: "La conversación cambió mientras decidías; revisa el estado actual",
+      });
+    }
+    if (!canTransitionAutomode(conversation.automode, input.automode)) {
+      return err({
+        code: "INVALID_TRANSITION",
+        message: `La conversación ya está en modo ${input.automode}`,
+      });
+    }
+
+    // CAS atómico sobre la versión leída. Si otra escritura se intercala, la fila no coincide
+    // y no se aplica nada. Con versión fijada por el operador, el conflicto se devuelve tal cual;
+    // sin versión fijada se vuelve a leer y se reintenta, como el envío del operador.
+    const saved = await deps.conversations.setAutomodeIfVersion(
+      conversation.id,
+      input.organizationId,
+      conversation.version,
+      input.automode,
+      reason,
+    );
+    if (saved) {
+      return ok({ conversationId: conversation.id, automode: input.automode, version: saved.version });
+    }
+    if (input.expectedVersion !== null) break;
+  }
+  return err({
+    code: "CONCURRENT_UPDATE",
+    message: "La conversación cambió mientras decidías; revisa el estado actual",
   });
-  return ok({ conversationId: conversation.id, automode: input.automode, version });
 }
 
 export interface AssignConversationInput {

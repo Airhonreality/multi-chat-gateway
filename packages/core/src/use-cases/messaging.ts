@@ -18,6 +18,7 @@ import type {
 } from "../application";
 import type { ChannelPort, Clock, IdGenerator } from "../ports";
 import { err, ok } from "../ports";
+import { channelIdentityId } from "../identity";
 import {
   aiDraftCanTransition,
   isCustomerWindowOpen,
@@ -177,7 +178,8 @@ export async function ingestInbound(
 
   const now = deps.clock.now();
   const occurredAt = new Date(event.occurredAt);
-  let conversation = await deps.conversations.findByChannelIdentity(channelId, event.externalContactId);
+  const identityId = channelIdentityId(organizationId, event.externalContactId);
+  let conversation = await deps.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
 
   if (!conversation) {
@@ -201,7 +203,7 @@ export async function ingestInbound(
       organizationId,
       channelId,
       contactId,
-      identityId: event.externalContactId,
+      identityId,
       automode: "HUMAN",
       automodeReason: null,
       version: 0,

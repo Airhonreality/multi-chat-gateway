@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
 import { channelContract } from "@agency/contracts/test/channel-contract";
 import type { ChannelProvider } from "@agency/contracts";
 import { SimulatedChannel } from "../src/channel";
@@ -7,6 +8,10 @@ import { CHANNELS } from "../src/fixtures";
 import type { MockScenario } from "../src/scenarios";
 
 const secrets: Record<string, unknown> = {};
+
+// Firma HMAC-SHA256 real del cuerpo con un secreto de prueba del mock (formato de Meta).
+const MOCK_SIGNING_SECRET = "secreto-de-prueba-mock";
+const signRequest = (body: string) => "sha256=" + createHmac("sha256", MOCK_SIGNING_SECRET).update(body).digest("hex");
 
 const validFixtures = CHANNELS.map((ch) => ({
   provider: ch.provider as ChannelProvider,
@@ -42,6 +47,7 @@ channelContract(
   secrets,
   validFixtures,
   invalidFixtures,
+  signRequest,
 );
 
 // Los canales que producen los escenarios de fallo también deben cumplir el contrato.
@@ -49,7 +55,7 @@ const CHANNEL_SCENARIOS: MockScenario[] = ["envio-fallido", "envio-desconocido",
 for (const scenario of CHANNEL_SCENARIOS) {
   describe(`contrato con escenario ${scenario}`, () => {
     const container = new MockContainer({ scenario });
-    channelContract(() => container.channel, secrets, validFixtures, invalidFixtures);
+    channelContract(() => container.channel, secrets, validFixtures, invalidFixtures, signRequest);
   });
 }
 

@@ -32,14 +32,14 @@ El `WebhookSink` que implementa el composition root debe:
 ## Pruebas
 
 ```bash
-pnpm --filter @agency/channel-cloud-api typecheck   # src/
+pnpm --filter @agency/channel-cloud-api typecheck   # src/ y test/ (tsconfig.test.json)
 pnpm --filter @agency/channel-cloud-api test        # incluye la suite de contrato compartida
 pnpm --filter @agency/channel-cloud-api lint
 ```
 
 La suite de contrato (`packages/contracts/test/channel-contract.ts`) se ejecuta desde `test/channel-contract.test.ts`,
-con un fetch simulado. El arnés sustituye el marcador `sha256=valid` de la suite por una firma HMAC real del cuerpo;
-ninguna otra firma se modifica.
+con un fetch simulado. La suite recibe `signRequest(body)` del llamador: aquí es el HMAC-SHA256 real con el App Secret
+de prueba. No hay sustitución de marcadores en el arnés.
 
 ## Fixtures: son sintéticos
 

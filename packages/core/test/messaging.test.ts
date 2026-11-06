@@ -7,6 +7,7 @@ import {
   relayOutbox,
   retryMessage,
 } from "../src";
+import { channelIdentityId } from "../src/identity";
 import {
   CHANNEL,
   FixedClock,
@@ -69,7 +70,7 @@ describe("ingestInbound: recibir mensaje entrante", () => {
   });
 
   it("en una conversación con IA activa indica que la respuesta va a la IA", async () => {
-    const { deps, conv } = setup(newConversation({ automode: "AI_ON", contactId: null, identityId: "34600000001", channelId: CHANNEL }));
+    const { deps, conv } = setup(newConversation({ automode: "AI_ON", contactId: null, identityId: channelIdentityId(ORG, "34600000001"), channelId: CHANNEL }));
     const res = await ingestInbound(
       { event: inboundEvent(), organizationId: ORG, channelId: CHANNEL, signatureVerified: true },
       deps,

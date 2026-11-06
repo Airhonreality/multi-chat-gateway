@@ -26,7 +26,7 @@ Mutación comprobada: si el handler respondiera `200` ante un fallo de persisten
 
 Fixtures en `packages/channel-cloud-api/fixtures/`: texto, estado `delivered`, estado `read`, estado `failed` y respuesta a botón de plantilla. Son sintéticos (ver README del paquete).
 
-Arnés de la suite de contrato: la suite marca una firma válida con `sha256=valid`. El arnés de prueba la sustituye por la firma HMAC real del cuerpo. Ninguna otra firma se modifica, así que la verificación de producción sigue siendo estricta.
+Arnés de la suite de contrato: la suite recibe `signRequest(body)` de su llamador (obligatorio). El llamador de cloud-api pasa el HMAC real con el App Secret de prueba; el arnés ya no sustituye ningún marcador. Pruebas explícitas de rechazo de firmas falsas (`sha256=valid`, `sha256=tamperado`, digest de ceros, otro secreto, otro cuerpo) en `test/signature.test.ts`, a través de `CloudApiChannel.verifyInbound`.
 
 ## 3. Qué NO se probó
 
@@ -56,10 +56,8 @@ Arnés de la suite de contrato: la suite marca una firma válida con `sha256=val
 ## 5. Hallazgos para otras áreas (no editados aquí)
 
 - **Suite de contrato (`packages/contracts/test/channel-contract.ts`):**
-  - Importa `z` desde `../src`, pero `packages/contracts/src/index.ts` no lo exporta. Typecheck de ese archivo falla con TS2305.
-  - Su caso "firma válida" usa el literal `sha256=valid`, incompatible con HMAC real. Haría falta un hook de firma en el arnés (`signRequest`).
-  - Con `exactOptionalPropertyTypes` y el tipo de `verifyInbound` del arnés, `result.code` no existe en la rama `ok: true` (TS2339). Los `expect(...).toBe(valor, mensaje)` pasan dos argumentos y los tipos de vitest solo admiten uno (TS2554). Dentro de la clausura de `fetchStatus`, TS no estrecha el método opcional (TS2722 y TS18048).
-  - Por esos errores, el `tsconfig` del paquete excluye `test/` del typecheck, igual que `packages/mock`.
+  - **Resuelto:** `z` se importa de `zod` (solo tipos). El caso "firma válida" usa `signRequest` inyectado. Los errores de tipos de `result.code`, del `expect(valor, mensaje)` y de `fetchStatus` están corregidos.
+- **Resuelto:** `packages/channel-cloud-api` tiene `tsconfig.test.json` (incluye `test/`) y el script `typecheck` lo ejecuta. `packages/mock` sigue sin esa comprobación.
 - **Core (`packages/core/src/ports.ts`):**
   - `SendContext` no lleva destinatario ni fecha del último inbound. El adaptador usa `resolveRecipient` inyectado. Conviene que el caso de uso lo aporte.
   - `ChannelPort.parseInbound` no devuelve estados. Los estados salen por `parseWebhook`. Un método `parseStatuses` en el puerto lo haría explícito.
@@ -70,7 +68,7 @@ Arnés de la suite de contrato: la suite marca una firma válida con `sha256=val
 
 ```bash
 export PATH=/home/airhon/.local/bin:$PATH
-pnpm --filter @agency/channel-cloud-api typecheck   # src/ (tests excluidos, igual que mock; ver hallazgos)
+pnpm --filter @agency/channel-cloud-api typecheck   # src/ y test/ (tsconfig.test.json)
 pnpm --filter @agency/channel-cloud-api test        # 113 pruebas
 pnpm --filter @agency/channel-cloud-api lint
 pnpm depcruise                                       # desde la raíz

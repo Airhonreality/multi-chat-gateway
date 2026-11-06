@@ -81,9 +81,9 @@ Decisión: la suite se queda en `packages/contracts/test/channel-contract.ts` y 
 ## 7. Límites conocidos
 
 - **Escenarios en E2E:** cada escenario de datos tiene su servidor (puertos 3000 a 3007). `MOCK_SCENARIO` se fija al arrancar, así que no se puede cambiar en caliente. Cada servidor usa su propio directorio `.next/e2e-<puerto>` (`next.config.js`).
-- **Versión del cambio de modo:** `setAutomode` compara la versión y luego guarda. No hay CAS atómico para este cambio porque el puerto `ConversationRepository` no tiene un método de actualización condicional; añadirlo toca `packages/db` (pendiente de E5/E6).
-- **Identidad del canal:** `identityId` es el id externo del proveedor. La base real (`conversations.identity_id`) es un uuid; el mapeo a identidades de canal queda pendiente.
+- **Versión del cambio de modo (resuelto):** `setAutomode` usa `ConversationRepository.setAutomodeIfVersion`, un CAS `UPDATE ... WHERE version = $expected` (mock y db). Con versión fijada, un conflicto devuelve `CONCURRENT_UPDATE`; sin versión, relee y reintenta. Pruebas: contrato de repositorios (mock y db) y `automode.test.ts`, incluida la carrera de dos cambios con la misma versión.
+- **Identidad del canal (resuelto):** `identityId` ya no es el id externo. `channelIdentityId(organizationId, externalId)` (`packages/core/src/identity.ts`) deriva un uuid v5 estable con `node:crypto`. Lo usan el caso de uso de ingesta, la ingesta de db y los fixtures del mock. La unicidad por canal la sigue dando la clave `(channel_id, identity_id)`. Pruebas: vector RFC 4122, estabilidad, y `identity.test.ts` en core y db (la base acepta el uuid y rechaza el id externo crudo).
 - **Comprobar estado:** un envío `unknown` no tiene id de proveedor y el puerto no permite consultarlo por `clientRef`. El botón vuelve a leer la vista y el mensaje sigue `unknown`. El servidor rechaza reenviarlo (`MESSAGE_NOT_RETRYABLE`).
 - **Reintento automático:** el relay no reintenta solo; `failed` es terminal y el reintento lo decide el operador.
 - **Autenticación:** la demo usa una organización y un operador fijos (`DEMO_ORG_ID`, `DEMO_MEMBERSHIP_ID`).
-- `tsconfig` de `packages/mock` solo incluye `src/`; los tests no se comprueban con `tsc`. Vitest sí los ejecuta.
+- `tsconfig` de `packages/mock` solo incluye `src/`; los tests no se comprueban con `tsc`. Vitest sí los ejecuta. (Pendiente; `packages/channel-cloud-api` ya tiene `tsconfig.test.json`.)

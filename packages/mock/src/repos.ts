@@ -81,6 +81,23 @@ export class MemoryConversationRepository implements ConversationRepository {
     this.items.set(id, { ...c });
     return { lastSeq: c.lastSeq, version: c.version };
   }
+
+  async setAutomodeIfVersion(
+    id: string,
+    organizationId: string,
+    expectedVersion: number,
+    automode: "AI_ON" | "HUMAN",
+    reason: string | null,
+  ): Promise<{ version: number } | null> {
+    // Comprobación y escritura sin await entre ambas: en un único hilo es atómica.
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return null;
+    if (c.version !== expectedVersion) return null;
+    const now = new Date();
+    const next = { ...c, automode, automodeReason: reason, version: c.version + 1, updatedAt: now };
+    this.items.set(id, next);
+    return { version: next.version };
+  }
 }
 
 // Repositorio de mensajes en memoria

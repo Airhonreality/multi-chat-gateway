@@ -12,6 +12,7 @@ import type {
   ProjectKind,
   ProjectStatus,
 } from "@agency/contracts";
+import { channelIdentityId } from "@agency/core";
 import { MOCK_BASE_TIME } from "./scenarios";
 
 // Tipos de fixture
@@ -381,7 +382,7 @@ export const CONVERSATIONS: ConversationFixture[] = CONTACTS.filter(
       organizationId: ORG_CARPINTERIA.id,
       channelId: CHANNELS[0]!.id,
       contactId: c.id,
-      identityId: c.phoneE164,
+      identityId: channelIdentityId(ORG_CARPINTERIA.id, c.phoneE164 ?? c.id),
       automode: aiOn ? "AI_ON" : "HUMAN",
       automodeReason: aiOn ? null : "El operador tomó el hilo",
       version: 1,

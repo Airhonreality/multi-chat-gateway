@@ -32,6 +32,18 @@ export interface ConversationRepository {
     expectedVersion: number | null,
     automode?: "AI_ON" | null,
   ): Promise<{ lastSeq: number; version: number } | null>;
+  /**
+   * CAS del cambio de modo de IA: cambia `automode` y `automodeReason` y avanza `version` solo si
+   * la fila sigue en `expectedVersion`. Devuelve la nueva versión, o null si hubo conflicto
+   * (versión distinta u otra organización). Una sola sentencia condicional, sin leer antes.
+   */
+  setAutomodeIfVersion(
+    id: string,
+    organizationId: string,
+    expectedVersion: number,
+    automode: "AI_ON" | "HUMAN",
+    reason: string | null,
+  ): Promise<{ version: number } | null>;
 }
 
 export interface MessageRepository {

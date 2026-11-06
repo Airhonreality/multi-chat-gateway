@@ -271,6 +271,45 @@ export function repositoryContract(name: string, makeHarness: () => Promise<Repo
         expect(await r.conversations.incrementSeqAndVersion(c.id, w.orgB, null)).toBeNull();
         expect((await r.conversations.findById(c.id, w.orgA))!.version).toBe(0);
       });
+
+      it("setAutomodeIfVersion: con la versión esperada cambia modo, motivo y avanza versión", async () => {
+        const c = conversation(w, { version: 2, automode: "AI_ON", automodeReason: null });
+        await r.conversations.save(c);
+        expect(await r.conversations.setAutomodeIfVersion(c.id, w.orgA, 2, "HUMAN", "Cliente pide humano")).toEqual({ version: 3 });
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({
+          automode: "HUMAN",
+          automodeReason: "Cliente pide humano",
+          version: 3,
+        });
+      });
+
+      it("setAutomodeIfVersion: con versión obsoleta devuelve conflicto y no modifica la fila", async () => {
+        const c = conversation(w, { version: 2, automode: "AI_ON" });
+        await r.conversations.save(c);
+        expect(await r.conversations.setAutomodeIfVersion(c.id, w.orgA, 1, "HUMAN", null)).toBeNull();
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ automode: "AI_ON", version: 2 });
+      });
+
+      it("setAutomodeIfVersion: otra organización no puede cambiar el modo", async () => {
+        const c = conversation(w, { version: 0, automode: "AI_ON" });
+        await r.conversations.save(c);
+        expect(await r.conversations.setAutomodeIfVersion(c.id, w.orgB, 0, "HUMAN", null)).toBeNull();
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ automode: "AI_ON", version: 0 });
+      });
+
+      it("setAutomodeIfVersion: dos cambios simultáneos con la misma versión, exactamente uno gana", async () => {
+        const c = conversation(w, { version: 4, automode: "AI_ON" });
+        await r.conversations.save(c);
+        const [a, b] = await Promise.all([
+          r.conversations.setAutomodeIfVersion(c.id, w.orgA, 4, "HUMAN", "operador A"),
+          r.conversations.setAutomodeIfVersion(c.id, w.orgA, 4, "HUMAN", "operador B"),
+        ]);
+        const winners = [a, b].filter((x) => x !== null);
+        expect(winners).toEqual([{ version: 5 }]);
+        const after = await r.conversations.findById(c.id, w.orgA);
+        expect(after).toMatchObject({ automode: "HUMAN", version: 5 });
+        expect(["operador A", "operador B"]).toContain(after!.automodeReason);
+      });
     });
 
     describe("mensajes", () => {

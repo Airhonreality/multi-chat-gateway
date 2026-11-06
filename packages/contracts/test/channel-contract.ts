@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 import {
   ChannelCapabilities,
   ChannelProvider,
   InboundEventV1,
   OutboundMessageV1,
   RealtimeEventV1,
-  z,
 } from "../src";
 
 /**
@@ -33,11 +33,20 @@ export interface ChannelAdapter<Secrets = unknown> {
   ): Promise<{ ok: true; value: string } | { ok: false; error: string }>;
 }
 
+/**
+ * `signRequest(body)` devuelve el valor de la cabecera de firma (`X-Hub-Signature-256` en Meta)
+ * para el cuerpo dado. La suite no conoce el esquema de firma: cada llamador inyecta el suyo
+ * (HMAC real con su secreto de prueba). Un adaptador de producción debe aceptar esa firma y
+ * rechazar cualquier otra.
+ */
+export type SignRequest = (body: string) => string;
+
 export function channelContract<TSecrets>(
   makeAdapter: (secrets: TSecrets) => ChannelAdapter<TSecrets>,
   secrets: TSecrets,
   validWebhookFixtures: Array<{ provider: ChannelProvider; payload: unknown }>,
   invalidWebhookFixtures: Array<{ provider: ChannelProvider; payload: unknown }>,
+  signRequest: SignRequest,
 ) {
   const adapter = makeAdapter(secrets);
 
@@ -54,12 +63,10 @@ export function channelContract<TSecrets>(
     it("acepta una firma válida", () => {
       const valid = validWebhookFixtures[0];
       if (!valid) return;
-      const req = {
-        headers: { "x-hub-signature-256": "sha256=valid" },
-        body: JSON.stringify(valid.payload),
-      };
+      const body = JSON.stringify(valid.payload);
+      const req = { headers: { "x-hub-signature-256": signRequest(body) }, body };
       const result = adapter.verifyInbound(req, secrets);
-      expect(result.ok).toBe(true);
+      expect(result.ok, "una firma real del cuerpo debe aceptarse").toBe(true);
     });
 
     it("rechaza una firma alterada", () => {
@@ -68,8 +75,7 @@ export function channelContract<TSecrets>(
         body: '{"a":1}',
       };
       const result = adapter.verifyInbound(req, secrets);
-      expect(result.ok).toBe(false);
-      expect(result.code).toBeDefined();
+      expect(result).toEqual(expect.objectContaining({ ok: false, code: expect.any(String) }));
     });
 
     it("rechaza payload fuera de ventana de tiempo (cuando aplique)", () => {
@@ -85,7 +91,7 @@ export function channelContract<TSecrets>(
     it("parsea fixtures válidos a InboundEventV1", () => {
       for (const fx of validWebhookFixtures) {
         const result = adapter.parseInbound(fx.payload);
-        expect(result.ok).toBe(true, `falló parseo de ${fx.provider}`);
+        expect(result.ok, `falló parseo de ${fx.provider}`).toBe(true);
         if (result.ok) {
           for (const ev of result.events) {
             const parsed = InboundEventV1.safeParse(ev);
@@ -98,7 +104,7 @@ export function channelContract<TSecrets>(
     it("rechaza payloads inválidos con errores de Zod", () => {
       for (const fx of invalidWebhookFixtures) {
         const result = adapter.parseInbound(fx.payload);
-        expect(result.ok).toBe(false, `debe rechazar ${fx.provider}`);
+        expect(result.ok, `debe rechazar ${fx.provider}`).toBe(false);
         if (!result.ok) {
           expect(result.errors.length).toBeGreaterThan(0);
         }
@@ -147,10 +153,11 @@ export function channelContract<TSecrets>(
     });
   });
 
-  if (adapter.fetchStatus) {
+  const fetchStatus = adapter.fetchStatus;
+  if (fetchStatus) {
     describe("channel contract: fetchStatus (reconciliación)", () => {
       it("produce transiciones válidas de estado de mensaje", async () => {
-        const res = await adapter.fetchStatus("msg-inexistente");
+        const res = await fetchStatus.call(adapter, "msg-inexistente");
         expect(res.ok || !!res.error).toBe(true);
       });
     });

@@ -10,13 +10,11 @@ import { JSON_FIXTURE_NAMES } from "./fixture-names";
 
 /*
  * La suite de contrato compartida (packages/contracts/test/channel-contract.ts) se ejecuta aquí,
- * como hace packages/mock/test. Dos adaptaciones del arnés, sin tocar la suite ni el adaptador:
+ * como hace packages/mock/test. La firma válida la inyecta este llamador: HMAC-SHA256 real del
+ * cuerpo con el App Secret de prueba. El adaptador no recibe ningún trato especial; las firmas
+ * falsas las rechaza la verificación de producción (ver signature.test.ts).
  *
- * 1. La suite marca una firma válida con el literal "sha256=valid". Un adaptador real no puede
- *    aceptarlo, así que el arnés sustituye ese marcador por la firma HMAC correcta del cuerpo.
- *    Cualquier otra firma se pasa tal cual: "sha256=tamperado" debe seguir rechazándose.
- * 2. La suite llama a send(msg, {}). El arnés completa conversationId desde el propio mensaje,
- *    como haría el caso de uso real.
+ * El arnés solo completa conversationId en send(msg, {}), como haría el caso de uso real.
  */
 
 async function validFixturePayloads() {
@@ -71,17 +69,13 @@ const invalidFixtures: Array<{ provider: ChannelProvider; payload: unknown }> = 
   },
 ];
 
-function harnessAdapter(config: CloudApiConfig, secrets: CloudApiSecrets) {
+function harnessAdapter(config: CloudApiConfig) {
   const channel = new CloudApiChannel(config);
   return {
     provider: channel.provider,
     capabilities: channel.capabilities,
     verifyInbound(req: { headers: Record<string, string>; body: string }, s: CloudApiSecrets) {
-      const headers = { ...req.headers };
-      if (headers["x-hub-signature-256"] === "sha256=valid") {
-        headers["x-hub-signature-256"] = computeSignature(secrets.appSecret, req.body);
-      }
-      return channel.verifyInbound({ headers, body: req.body }, s);
+      return channel.verifyInbound(req, s);
     },
     parseInbound: (payload: unknown) => channel.parseInbound(payload),
     send(msg: OutboundMessageV1, ctx: unknown) {
@@ -93,40 +87,46 @@ function harnessAdapter(config: CloudApiConfig, secrets: CloudApiSecrets) {
 
 const validFixtures = await validFixturePayloads();
 
+const signRequest = (body: string) => computeSignature(TEST_SECRETS.appSecret, body);
+
 // Escenario feliz: envío aceptado por Graph API simulada.
 channelContract(
-  (s) => harnessAdapter(makeConfig(), s),
+  () => harnessAdapter(makeConfig()),
   TEST_SECRETS,
   validFixtures,
   invalidFixtures,
+  signRequest,
 );
 
 // Escenario de fallo de envío: Graph API responde 500 y la suite exige error clasificado.
 describe("contrato con envío fallido (Graph 500)", () => {
   channelContract(
-    (s) => harnessAdapter(makeConfig({ fetch: fakeFetch(500, { error: { message: "caída simulada", code: 1 } }) }), s),
+    () => harnessAdapter(makeConfig({ fetch: fakeFetch(500, { error: { message: "caída simulada", code: 1 } }) })),
     TEST_SECRETS,
     validFixtures,
     invalidFixtures,
+    signRequest,
   );
 });
 
 // Escenario de fallo de red: sin respuesta del proveedor.
 describe("contrato con red caída", () => {
   channelContract(
-    (s) => harnessAdapter(makeConfig({ fetch: throwingFetch() }), s),
+    () => harnessAdapter(makeConfig({ fetch: throwingFetch() })),
     TEST_SECRETS,
     validFixtures,
     invalidFixtures,
+    signRequest,
   );
 });
 
 // Escenario de ventana cerrada: sin inbound en 24 h, la suite exige error tipado.
 describe("contrato con ventana cerrada", () => {
   channelContract(
-    (s) => harnessAdapter(makeConfig({ lastInboundAt: null }), s),
+    () => harnessAdapter(makeConfig({ lastInboundAt: null })),
     TEST_SECRETS,
     validFixtures,
     invalidFixtures,
+    signRequest,
   );
 });

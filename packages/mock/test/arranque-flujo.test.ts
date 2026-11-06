@@ -6,7 +6,7 @@ import {
   setAutomode,
 } from "@agency/core";
 import { bootMock } from "../src/boot";
-import { CHANNELS, CONVERSATIONS, ORG_CARPINTERIA } from "../src/fixtures";
+import { CHANNELS, CONTACTS, CONVERSATIONS, ORG_CARPINTERIA } from "../src/fixtures";
 
 const ENV = {
   NODE_ENV: "test",
@@ -44,7 +44,8 @@ describe("arranque en DATA_MODE=mock: recibir -> responder -> ver estado", () =>
           provider: "cloud-api",
           providerEventId: "wamid.arranque.1",
           providerMessageId: "wamid.arranque.1",
-          externalContactId: conv.identityId!,
+          // id externo del proveedor (teléfono); el caso de uso deriva el identityId estable.
+          externalContactId: CONTACTS.find((c) => c.id === conv.contactId)!.phoneE164 ?? conv.contactId!,
           contactDisplayName: conv.contactName,
           occurredAt: container.clock.now().toISOString(),
           direction: "inbound",

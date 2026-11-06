@@ -247,6 +247,11 @@ export function nextDeliveryStatus(current: MessageStatus, incoming: DeliveryRec
   return messageCanTransition(current, incoming) ? incoming : null;
 }
 
+/** Clave de orden de la bandeja: el último mensaje, o la creación si el hilo aún no tiene mensajes. */
+export function conversationSortAt(c: Pick<Conversation, "lastMessageAt" | "createdAt">): Date {
+  return c.lastMessageAt ?? c.createdAt;
+}
+
 export function outboxCanTransition(from: OutboxStatus, to: OutboxStatus): boolean {
   const allowed: Record<OutboxStatus, OutboxStatus[]> = {
     pending: ["claimed", "done"],

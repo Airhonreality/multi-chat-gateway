@@ -13,6 +13,7 @@ import type {
   Quote,
   DeliveryReceipt,
 } from "./domain";
+import type { PageRequest } from "./pagination";
 import type { InboundEventV1, MessageStatus } from "@agency/contracts";
 import type { Result, UnitOfWork } from "./ports";
 import type { CrmPorts } from "./crm/ports";
@@ -23,6 +24,11 @@ import type { CrmPorts } from "./crm/ports";
 
 export interface ConversationRepository {
   findById(id: string, organizationId: string): Promise<Conversation | null>;
+  /**
+   * Conversaciones de la organización ordenadas por `conversationSortAt` desc y luego id desc.
+   * Sin `page` devuelve todas; con `page`, la página siguiente según `page.after` (keyset).
+   */
+  listByOrganization(organizationId: string, page?: PageRequest): Promise<Conversation[]>;
   findByChannelIdentity(
     channelId: string,
     identityId: string,
@@ -74,6 +80,30 @@ export interface MessageReceiptRepository {
     organizationId: string,
     patch: { status: MessageStatus; deliveredAt: Date | null; readAt: Date | null; error: unknown | null },
   ): Promise<void>;
+  /**
+   * Serializa las escrituras de un mismo id de proveedor dentro de la unidad de trabajo actual
+   * (bloqueo de transacción en Postgres; no-op en memoria). Lo toman el webhook de estados y el
+   * relay al guardar el wamid, así que ninguno ve a medias al otro.
+   */
+  lockProviderMessageId(organizationId: string, providerMessageId: string): Promise<void>;
+  /**
+   * Guarda un recibo cuyo mensaje aún no tiene id de proveedor (llegó antes que el relay). Es
+   * idempotente por (organización, id de proveedor, estado): un reenvío del mismo recibo no
+   * duplica nada.
+   */
+  recordPending(organizationId: string, providerMessageId: string, receipt: PendingReceipt): Promise<void>;
+  /**
+   * Devuelve y borra los recibos pendientes de ese id de proveedor, ordenados por `occurredAt`.
+   * Una segunda llamada devuelve lista vacía: cada recibo se aplica una sola vez.
+   */
+  takePending(organizationId: string, providerMessageId: string): Promise<PendingReceipt[]>;
+}
+
+/** Recibo de entrega guardado a la espera del id de proveedor del mensaje. */
+export interface PendingReceipt {
+  status: DeliveryReceipt;
+  occurredAt: Date;
+  errorCode: string | null;
 }
 
 export interface OutboxRepository {
@@ -120,6 +150,11 @@ export interface AiDraftRepository {
  */
 export interface AiDraftReads {
   findById(id: string, organizationId: string): Promise<AiDraft | null>;
+  /**
+   * Borradores de una conversación, del más reciente al más antiguo (createdAt desc, id desc).
+   * Sin `page` devuelve todos; con `page`, keyset igual que los listados de conversaciones.
+   */
+  listByConversation(conversationId: string, organizationId: string, page?: PageRequest): Promise<AiDraft[]>;
 }
 
 export interface QuoteRepository {
@@ -261,10 +296,12 @@ export interface ApplyDeliveryStatusInput {
 
 export interface ApplyDeliveryStatusOutput {
   /**
-   * applied: transición aplicada. unchanged: recibo repetido o retrasado (no retrocede).
-   * unknown_message: no hay mensaje con ese id de proveedor. ignored: el mensaje no es saliente.
+   * applied: el recibo cambió el estado. unchanged: recibo repetido o retrasado (no retrocede).
+   * pending: no hay mensaje con ese id de proveedor todavía; el recibo queda guardado y se aplica
+   * cuando el relay guarde el wamid. ignored: el mensaje no es saliente.
+   * unknown_message: ya no se produce; se conserva en la unión para no romper consumidores antiguos.
    */
-  outcome: "applied" | "unchanged" | "unknown_message" | "ignored";
+  outcome: "applied" | "unchanged" | "pending" | "unknown_message" | "ignored";
   messageId: string | null;
   conversationId: string | null;
   status: MessageStatus | null;
@@ -329,7 +366,7 @@ export interface ApplicationPorts extends CrmPorts, UowPorts {
   inboundEvents: InboundEventRepository;
   contacts: ContactRepository;
   aiRuns: AiRunRepository;
-  aiDrafts: AiDraftRepository;
+  aiDrafts: AiDraftRepository & AiDraftReads;
   catalog: CatalogRepository;
   projects: ProjectRepository;
   pipelineStages: PipelineStageRepository;

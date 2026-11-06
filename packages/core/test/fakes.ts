@@ -13,6 +13,7 @@ import type {
   InboundEvent,
   Message,
   OutboxItem,
+  PendingReceipt,
   Quote,
   QuoteRepository,
   TxRepos,
@@ -149,6 +150,36 @@ export class FakeMessages {
       providerMessageId: providerMessageId === undefined ? m.providerMessageId : providerMessageId,
       error: error === undefined ? m.error : error,
     });
+  }
+
+  /** Recibos a la espera del id de proveedor (mismo contrato que MessageReceiptRepository). */
+  pending: Array<{ organizationId: string; providerMessageId: string; receipt: PendingReceipt }> = [];
+
+  async findByProviderMessageId(providerMessageId: string, organizationId: string): Promise<Message | null> {
+    for (const m of this.items.values()) {
+      if (m.providerMessageId === providerMessageId && m.organizationId === organizationId) return { ...m };
+    }
+    return null;
+  }
+  async applyReceipt(
+    id: string,
+    organizationId: string,
+    patch: { status: MessageStatus; deliveredAt: Date | null; readAt: Date | null; error: unknown | null },
+  ): Promise<void> {
+    const m = this.items.get(id);
+    if (m && m.organizationId === organizationId) this.items.set(id, { ...m, ...patch });
+  }
+  async lockProviderMessageId(): Promise<void> {}
+  async recordPending(organizationId: string, providerMessageId: string, receipt: PendingReceipt): Promise<void> {
+    const dup = this.pending.some(
+      (p) => p.organizationId === organizationId && p.providerMessageId === providerMessageId && p.receipt.status === receipt.status,
+    );
+    if (!dup) this.pending.push({ organizationId, providerMessageId, receipt: { ...receipt } });
+  }
+  async takePending(organizationId: string, providerMessageId: string): Promise<PendingReceipt[]> {
+    const taken = this.pending.filter((p) => p.organizationId === organizationId && p.providerMessageId === providerMessageId);
+    this.pending = this.pending.filter((p) => !taken.includes(p));
+    return taken.map((p) => ({ ...p.receipt })).sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
   }
 }
 

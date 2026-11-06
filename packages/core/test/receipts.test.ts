@@ -3,33 +3,11 @@ import {
   applyDeliveryStatus,
   nextDeliveryStatus,
   type Message,
-  type MessageReceiptRepository,
 } from "../src";
-import { ORG, T0 } from "./fakes";
+import { FakeMessages, ORG, T0 } from "./fakes";
 
 const CONV = "a0000000-0000-4000-8000-000000000001";
 const WAMID = "wamid.HBgLOUT001";
-
-/** Repositorio de recibos en memoria: busca por id de proveedor y aplica el parche. */
-class FakeReceipts implements MessageReceiptRepository {
-  items = new Map<string, Message>();
-
-  async findByProviderMessageId(providerMessageId: string, organizationId: string): Promise<Message | null> {
-    for (const m of this.items.values()) {
-      if (m.providerMessageId === providerMessageId && m.organizationId === organizationId) return { ...m };
-    }
-    return null;
-  }
-
-  async applyReceipt(
-    id: string,
-    organizationId: string,
-    patch: Parameters<MessageReceiptRepository["applyReceipt"]>[2],
-  ): Promise<void> {
-    const m = this.items.get(id);
-    if (m && m.organizationId === organizationId) this.items.set(id, { ...m, ...patch });
-  }
-}
 
 function outbound(over: Partial<Message> = {}): Message {
   return {
@@ -59,7 +37,7 @@ function outbound(over: Partial<Message> = {}): Message {
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 
 function setup(message: Message = outbound()) {
-  const receipts = new FakeReceipts();
+  const receipts = new FakeMessages();
   receipts.items.set(message.id, message);
   const apply = (status: "sent" | "delivered" | "read" | "failed", minutes = 1, errorCode: string | null = null) =>
     applyDeliveryStatus(
@@ -130,12 +108,14 @@ describe("applyDeliveryStatus", () => {
     expect(receipts.items.get(message.id)?.deliveredAt).toEqual(at(1));
   });
 
-  it("un estado de un mensaje desconocido responde ok con unknown_message y no falla", async () => {
+  it("un estado de un mensaje desconocido se guarda como pendiente y no falla", async () => {
+    const receipts = new FakeMessages();
     const res = await applyDeliveryStatus(
       { organizationId: ORG, providerMessageId: "wamid.NO-EXISTE", status: "read", occurredAt: T0, errorCode: null },
-      { uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts: new FakeReceipts() }) } as never },
+      { uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts }) } as never },
     );
-    expect(res).toEqual({ ok: true, value: { outcome: "unknown_message", messageId: null, conversationId: null, status: null } });
+    expect(res).toEqual({ ok: true, value: { outcome: "pending", messageId: null, conversationId: null, status: null } });
+    expect(receipts.pending).toHaveLength(1);
   });
 
   it("un mensaje de otra organización no se encuentra", async () => {
@@ -150,7 +130,7 @@ describe("applyDeliveryStatus", () => {
       },
       { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts }) } as never },
     );
-    expect(res.ok && res.value.outcome).toBe("unknown_message");
+    expect(res.ok && res.value.outcome).toBe("pending");
     expect(receipts.items.get(message.id)?.status).toBe("sent");
   });
 

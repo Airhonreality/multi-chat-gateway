@@ -1,5 +1,6 @@
-import { eq, and, sql, ilike, or, asc, desc } from "drizzle-orm";
+import { eq, and, sql, ilike, or, lt, asc, desc, type AnyColumn, type SQL } from "drizzle-orm";
 import type {
+  AiDraftReads,
   ConversationRepository,
   MessageRepository,
   MessageReceiptRepository,
@@ -28,7 +29,11 @@ import type {
   Quote,
   QuoteLine,
   Secret,
+  DeliveryReceipt,
+  PageRequest,
+  PendingReceipt,
 } from "@agency/core";
+import { assertPageRequest } from "@agency/core";
 import type { MessageStatus } from "@agency/contracts";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
@@ -59,6 +64,17 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+/**
+ * Condición keyset (sortAt desc, id desc): filas estrictamente posteriores al cursor. La clave se
+ * trunca a milisegundos, igual que la comparación en JS (core/pagination.ts).
+ */
+function keysetAfter(sortAt: SQL, id: AnyColumn, page?: PageRequest): SQL | undefined {
+  const after = page?.after;
+  if (!after) return undefined;
+  const at = sql`${after.sortAt.toISOString()}::timestamptz`;
+  return or(sql`${sortAt} < ${at}`, and(sql`${sortAt} = ${at}`, lt(id, after.id)));
+}
+
 // ---------------------------------------------------------------------------
 // Conversaciones
 // ---------------------------------------------------------------------------
@@ -73,6 +89,25 @@ export class DrizzleConversationRepository implements ConversationRepository {
         .from(schema.conversations)
         .where(eq(schema.conversations.id, id));
       return row ? mapConversation(row) : null;
+    });
+  }
+
+  /**
+   * Bandeja: orden por último mensaje (o creación si no hay mensajes) desc y luego id desc. Con
+   * `page`, keyset sobre esa misma clave; sin `page`, todas las conversaciones de la organización.
+   */
+  async listByOrganization(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
+    if (page) assertPageRequest(page);
+    const c = schema.conversations;
+    const sortAt = sql`date_trunc('milliseconds', coalesce(${c.lastMessageAt}, ${c.createdAt}))`;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const base = tx
+        .select()
+        .from(c)
+        .where(and(eq(c.organizationId, organizationId), keysetAfter(sortAt, c.id, page)))
+        .orderBy(desc(sortAt), desc(c.id));
+      const rows = page ? await base.limit(page.limit) : await base;
+      return rows.map(mapConversation);
     });
   }
 
@@ -107,6 +142,9 @@ export class DrizzleConversationRepository implements ConversationRepository {
           assigneeMembershipId: conversation.assigneeMembershipId,
           status: conversation.status,
           unreadCount: conversation.unreadCount,
+          // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
+          createdAt: conversation.createdAt,
+          updatedAt: conversation.updatedAt,
         })
         .onConflictDoUpdate({
           target: schema.conversations.id,
@@ -512,7 +550,8 @@ export class DrizzleInboundEventRepository implements InboundEventRepository {
       .from(schema.inboundEvents)
       .where(and(
         sql`${schema.inboundEvents.processedAt} is null`,
-        sql`${schema.inboundEvents.receivedAt} < ${cutoff}`,
+        // Fecha como texto ISO con cast: un Date suelto en sql`` no lo serializa postgres.js (prepare: false).
+        sql`${schema.inboundEvents.receivedAt} < ${cutoff.toISOString()}::timestamptz`,
       ));
     return rows.map(mapInboundEvent);
   }
@@ -679,7 +718,7 @@ function mapAiRun(row: AiRunRow): AiRun {
   };
 }
 
-export class DrizzleAiDraftRepository implements AiDraftRepository {
+export class DrizzleAiDraftRepository implements AiDraftRepository, AiDraftReads {
   constructor(private readonly db: Db) {}
 
   async create(draft: Omit<AiDraft, "id" | "createdAt">): Promise<string> {
@@ -709,6 +748,22 @@ export class DrizzleAiDraftRepository implements AiDraftRepository {
     return withTenant(this.db, organizationId, async (tx) => {
       const [row] = await tx.select().from(schema.aiDrafts).where(eq(schema.aiDrafts.id, id));
       return row ? mapAiDraft(row) : null;
+    });
+  }
+
+  /** Borradores de la conversación, del más reciente al más antiguo; keyset si hay página. */
+  async listByConversation(conversationId: string, organizationId: string, page?: PageRequest): Promise<AiDraft[]> {
+    if (page) assertPageRequest(page);
+    const d = schema.aiDrafts;
+    const sortAt = sql`date_trunc('milliseconds', ${d.createdAt})`;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const base = tx
+        .select()
+        .from(d)
+        .where(and(eq(d.conversationId, conversationId), keysetAfter(sortAt, d.id, page)))
+        .orderBy(desc(sortAt), desc(d.id));
+      const rows = page ? await base.limit(page.limit) : await base;
+      return rows.map(mapAiDraft);
     });
   }
 
@@ -992,6 +1047,48 @@ function mapSecret(row: SecretRow): Secret {
 
 export class DrizzleMessageReceiptRepository implements MessageReceiptRepository {
   constructor(private readonly db: Db) {}
+
+  /**
+   * Bloqueo de transacción por (organización, id de proveedor). Lo toman el webhook y el relay
+   * dentro de su unidad de trabajo; se libera al confirmar o deshacer esa transacción.
+   */
+  async lockProviderMessageId(organizationId: string, providerMessageId: string): Promise<void> {
+    const key = `${organizationId}:${providerMessageId}`;
+    await withTenant(this.db, organizationId, (tx) =>
+      tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`),
+    );
+  }
+
+  /** Idempotente por (organización, id de proveedor, estado): un reenvío no duplica la fila. */
+  async recordPending(organizationId: string, providerMessageId: string, receipt: PendingReceipt): Promise<void> {
+    const p = schema.pendingReceipts;
+    await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .insert(p)
+        .values({
+          organizationId,
+          providerMessageId,
+          status: receipt.status,
+          occurredAt: receipt.occurredAt,
+          errorCode: receipt.errorCode,
+        })
+        .onConflictDoNothing({ target: [p.organizationId, p.providerMessageId, p.status] }),
+    );
+  }
+
+  /** Borra y devuelve los recibos pendientes del id de proveedor, ordenados por occurredAt. */
+  async takePending(organizationId: string, providerMessageId: string): Promise<PendingReceipt[]> {
+    const p = schema.pendingReceipts;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .delete(p)
+        .where(and(eq(p.organizationId, organizationId), eq(p.providerMessageId, providerMessageId)))
+        .returning();
+      return rows
+        .map((r) => ({ status: r.status as DeliveryReceipt, occurredAt: r.occurredAt, errorCode: r.errorCode }))
+        .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+    });
+  }
 
   /** Mensaje cuyo id de proveedor coincide, dentro de la organización (RLS + filtro explícito). */
   async findByProviderMessageId(providerMessageId: string, organizationId: string): Promise<Message | null> {

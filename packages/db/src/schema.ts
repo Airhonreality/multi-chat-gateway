@@ -525,6 +525,26 @@ export const inboundEvents = pgTable(
   ],
 );
 
+/**
+ * Recibos de entrega que llegan antes que el wamid del mensaje (carrera con el relay). Se aplican
+ * al guardar el id de proveedor (ver core: applyDeliveryStatus y drainPendingReceipts). Migración 0005.
+ */
+export const pendingReceipts = pgTable(
+  "pending_receipts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    providerMessageId: text("provider_message_id").notNull(),
+    status: text("status").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    errorCode: text("error_code"),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("pending_receipts_org_wamid_status_unique").on(t.organizationId, t.providerMessageId, t.status)],
+);
+
 export const messageReceipts = pgTable("message_receipts", {
   id: uuid("id").primaryKey().defaultRandom(),
   messageId: uuid("message_id")
@@ -1051,6 +1071,7 @@ export const schema = {
   secrets,
   aiBudgetUsage,
   aiRunClaims,
+  pendingReceipts,
 } as const;
 
 /* Better Auth (E12): tablas de identidad, sin organization_id. Ver auth-schema.ts. */

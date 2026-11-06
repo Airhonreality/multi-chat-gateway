@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
+import { conversationSortAt, cursorOf } from "../src";
 import type {
   ApplicationPorts,
   MessageReceiptRepository,
@@ -251,8 +252,12 @@ function note(w: ContractWorld, contactId: string, body: string, createdAt: Date
   };
 }
 
-export function repositoryContract(name: string, makeHarness: () => Promise<RepositoryHarness>): void {
-  describe(`contrato de repositorios: ${name}`, () => {
+export function repositoryContract(
+  name: string,
+  makeHarness: () => Promise<RepositoryHarness>,
+  suite: typeof describe = describe,
+): void {
+  suite(`contrato de repositorios: ${name}`, () => {
     let h: RepositoryHarness;
     let w: ContractWorld;
     let r: ApplicationPorts;
@@ -369,6 +374,101 @@ export function repositoryContract(name: string, makeHarness: () => Promise<Repo
       });
     });
 
+    describe("listados paginados (bandeja)", () => {
+      /** Cinco conversaciones de la organización A con claves de orden mezcladas, y una de B. */
+      async function seedBoard() {
+        const base = Date.now() - 600_000;
+        const list: Conversation[] = [];
+        for (let i = 0; i < 5; i++) {
+          const c = conversation(w, {
+            createdAt: new Date(base + i * 1000),
+            lastMessageAt: i % 2 === 0 ? new Date(base + 100_000 + i) : null,
+          });
+          await r.conversations.save(c);
+          list.push(c);
+        }
+        await r.conversations.save(conversation(w, { organizationId: w.orgB, channelId: w.channelB }));
+        return list;
+      }
+
+      it("conversations.listByOrganization sin página devuelve las de la organización, por fecha de actividad desc", async () => {
+        const seeded = await seedBoard();
+        const list = await r.conversations.listByOrganization(w.orgA);
+        expect(list.map((c) => c.id)).toEqual(
+          [...seeded]
+            .sort((a, b) => conversationSortAt(b).getTime() - conversationSortAt(a).getTime())
+            .map((c) => c.id),
+        );
+        expect(list.every((c) => c.organizationId === w.orgA)).toBe(true);
+      });
+
+      it("conversations.listByOrganization con cursor recorre todo sin repetir ni saltar elementos", async () => {
+        const seeded = await seedBoard();
+        const all = (await r.conversations.listByOrganization(w.orgA)).map((c) => c.id);
+        const seen: string[] = [];
+        let after: ReturnType<typeof cursorOf> | null = null;
+        for (let guard = 0; guard < 10; guard++) {
+          const page: Conversation[] = await r.conversations.listByOrganization(w.orgA, { limit: 2, after });
+          seen.push(...page.map((c) => c.id));
+          if (page.length < 2) break;
+          const last: Conversation = page[page.length - 1]!;
+          after = cursorOf(last, conversationSortAt(last));
+        }
+        expect(seen).toEqual(all);
+        expect(seen).toHaveLength(seeded.length);
+      });
+
+      it("conversations.listByOrganization rechaza un límite de página fuera de rango", async () => {
+        await seedBoard();
+        await expect(r.conversations.listByOrganization(w.orgA, { limit: 0 })).rejects.toThrow();
+        await expect(r.conversations.listByOrganization(w.orgA, { limit: 1.5 })).rejects.toThrow();
+      });
+
+      it("aiDrafts.listByConversation: del más reciente al más antiguo, paginado y sin cruzar conversaciones", async () => {
+        const c = conversation(w);
+        const other = conversation(w);
+        await r.conversations.save(c);
+        await r.conversations.save(other);
+        const draft = (conversationId: string, organizationId = w.orgA): Omit<AiDraft, "id" | "createdAt"> => ({
+          organizationId,
+          conversationId,
+          messageId: null,
+          aiRunId: null,
+          reason: "approval_required",
+          body: "Borrador",
+          actions: [],
+          status: "pending",
+          decidedByMembershipId: null,
+          decidedAt: null,
+        });
+        for (let i = 0; i < 4; i++) await r.aiDrafts.create(draft(c.id));
+        await r.aiDrafts.create(draft(other.id));
+        const convB = conversation(w, { organizationId: w.orgB, channelId: w.channelB });
+        await r.conversations.save(convB);
+        await r.aiDrafts.create(draft(convB.id, w.orgB));
+
+        const all = await r.aiDrafts.listByConversation(c.id, w.orgA);
+        expect(all).toHaveLength(4);
+        expect(all.every((d) => d.conversationId === c.id && d.organizationId === w.orgA)).toBe(true);
+        const times = all.map((d) => d.createdAt.getTime());
+        expect([...times].sort((a, b) => b - a)).toEqual(times);
+
+        const seen: string[] = [];
+        let after: ReturnType<typeof cursorOf> | null = null;
+        for (let guard = 0; guard < 10; guard++) {
+          const page: AiDraft[] = await r.aiDrafts.listByConversation(c.id, w.orgA, { limit: 3, after });
+          seen.push(...page.map((d) => d.id));
+          if (page.length < 3) break;
+          const last: AiDraft = page[page.length - 1]!;
+          after = cursorOf(last, last.createdAt);
+        }
+        expect(seen).toEqual(all.map((d) => d.id));
+        expect(await r.aiDrafts.listByConversation(c.id, w.orgB)).toEqual([]);
+        expect(await r.aiDrafts.listByConversation(convB.id, w.orgB)).toHaveLength(1);
+        expect(await r.aiDrafts.listByConversation(convB.id, w.orgA)).toEqual([]);
+      });
+    });
+
     describe("mensajes", () => {
       it("guarda y recupera un mensaje", async () => {
         const c = conversation(w);
@@ -458,6 +558,42 @@ export function repositoryContract(name: string, makeHarness: () => Promise<Repo
           h.receipts.applyReceipt(m.id, w.orgB, { status: "failed", deliveredAt: null, readAt: null, error: null }),
         ).resolves.toBeUndefined();
         expect((await r.messages.findById(m.id, w.orgA))?.status).toBe("sent");
+      });
+    });
+
+    describe("recibos pendientes (llegan antes que el wamid)", () => {
+      const at = (minutes: number) => new Date(Date.UTC(2030, 0, 1, 10, minutes));
+
+      it("recordPending y takePending: devuelven los recibos del wamid por occurredAt y los quitan", async () => {
+        await h.receipts.recordPending(w.orgA, "wamid-pend-1", { status: "read", occurredAt: at(2), errorCode: null });
+        await h.receipts.recordPending(w.orgA, "wamid-pend-1", { status: "delivered", occurredAt: at(1), errorCode: null });
+        const taken = await h.receipts.takePending(w.orgA, "wamid-pend-1");
+        expect(taken.map((t) => t.status)).toEqual(["delivered", "read"]);
+        expect(taken[0]!.occurredAt.getTime()).toBe(at(1).getTime());
+        expect(await h.receipts.takePending(w.orgA, "wamid-pend-1")).toEqual([]);
+      });
+
+      it("recordPending es idempotente por estado: un reenvío del mismo recibo no duplica", async () => {
+        await h.receipts.recordPending(w.orgA, "wamid-pend-2", { status: "delivered", occurredAt: at(1), errorCode: null });
+        await h.receipts.recordPending(w.orgA, "wamid-pend-2", { status: "delivered", occurredAt: at(1), errorCode: null });
+        expect(await h.receipts.takePending(w.orgA, "wamid-pend-2")).toHaveLength(1);
+      });
+
+      it("los pendientes no cruzan organizaciones ni id de proveedor", async () => {
+        await h.receipts.recordPending(w.orgB, "wamid-pend-3", { status: "read", occurredAt: at(1), errorCode: null });
+        expect(await h.receipts.takePending(w.orgA, "wamid-pend-3")).toEqual([]);
+        expect(await h.receipts.takePending(w.orgA, "wamid-pend-otro")).toEqual([]);
+        expect(await h.receipts.takePending(w.orgB, "wamid-pend-3")).toHaveLength(1);
+      });
+
+      it("guarda el código de error del recibo fallido", async () => {
+        await h.receipts.recordPending(w.orgA, "wamid-pend-4", { status: "failed", occurredAt: at(1), errorCode: "131026" });
+        const [taken] = await h.receipts.takePending(w.orgA, "wamid-pend-4");
+        expect(taken).toMatchObject({ status: "failed", errorCode: "131026" });
+      });
+
+      it("lockProviderMessageId se puede tomar y liberar sin error", async () => {
+        await expect(h.receipts.lockProviderMessageId(w.orgA, "wamid-lock")).resolves.toBeUndefined();
       });
     });
 

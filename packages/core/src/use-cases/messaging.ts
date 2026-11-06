@@ -29,6 +29,7 @@ import {
 } from "../domain";
 import type { AiDraftStatus } from "@agency/contracts";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
+import { drainPendingReceipts } from "./receipts";
 
 /** Reloj e identificadores: inyectados, nunca globales. */
 export interface RuntimeDeps {
@@ -594,7 +595,7 @@ export interface RelayPolicyDeps {
  */
 export async function relayOutbox(
   input: RelayOutboxInput,
-  deps: MessagingPorts & RuntimeDeps & { channel: ChannelPort } & RelayPolicyDeps,
+  deps: MessagingPorts & UowPorts & RuntimeDeps & { channel: ChannelPort } & RelayPolicyDeps,
 ): Promise<UseCaseResult<RelayOutboxOutput>> {
   const policy = deps.retry ?? DEFAULT_RETRY_POLICY;
   const random = deps.random ?? Math.random;
@@ -650,7 +651,13 @@ export async function relayOutbox(
       await deps.messages.updateStatus(message.id, item.organizationId, "unknown", null, null);
       summary.unknown += 1;
     } else {
-      await deps.messages.updateStatus(message.id, item.organizationId, "sent", providerMessageId, null);
+      // Guardar el wamid y aplicar los recibos que llegaron antes (ver applyDeliveryStatus) en
+      // una sola unidad de trabajo, con el mismo bloqueo que usa el webhook de estados.
+      await deps.uow.run(async (tx) => {
+        await tx.receipts.lockProviderMessageId(item.organizationId, providerMessageId);
+        await tx.messages.updateStatus(message.id, item.organizationId, "sent", providerMessageId, null);
+        await drainPendingReceipts(tx, item.organizationId, message.id, providerMessageId);
+      });
       summary.sent += 1;
     }
     await deps.outbox.markDone(item.id);

@@ -29,7 +29,16 @@ import type {
   StageChangeRepository,
   SegmentSubject,
 } from "@agency/core";
-import { compareSearchHits, matchesSegmentFilter, scoreContactMatch } from "@agency/core";
+import {
+  compareSearchHits,
+  conversationSortAt,
+  cursorOf,
+  keysetPage,
+  matchesSegmentFilter,
+  scoreContactMatch,
+  type PageRequest,
+  type PendingReceipt,
+} from "@agency/core";
 import type {
   Quote,
   Conversation,
@@ -75,11 +84,10 @@ export class MemoryConversationRepository implements ConversationRepository {
     this.items.set(conversation.id, { ...conversation });
   }
 
-  /** Helper de mock (no es parte del puerto): lista las conversaciones de una organización. */
-  async listByOrganization(organizationId: string): Promise<Conversation[]> {
-    return [...this.items.values()]
-      .filter((c) => c.organizationId === organizationId)
-      .map((c) => ({ ...c }));
+  /** Listado paginado por keyset (conversationSortAt desc, id desc); sin página, todas. */
+  async listByOrganization(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
+    const rows = [...this.items.values()].filter((c) => c.organizationId === organizationId);
+    return keysetPage(rows, (c) => cursorOf(c, conversationSortAt(c)), page).map((c) => ({ ...c }));
   }
 
   async incrementSeqAndVersion(
@@ -122,6 +130,8 @@ export class MemoryConversationRepository implements ConversationRepository {
 export class MemoryMessageRepository implements MessageRepository, MessageReceiptRepository {
   private items = new Map<string, Message>();
   private byConversation = new Map<string, Message[]>();
+  /** Recibos a la espera del id de proveedor: organización, wamid y recibo. */
+  private pending: Array<{ organizationId: string; providerMessageId: string; receipt: PendingReceipt }> = [];
 
   async findById(id: string, organizationId: string): Promise<Message | null> {
     const m = this.items.get(id);
@@ -172,6 +182,31 @@ export class MemoryMessageRepository implements MessageRepository, MessageReceip
       if (m.providerMessageId === providerMessageId && m.organizationId === organizationId) return { ...m };
     }
     return null;
+  }
+
+  /** En memoria no hay concurrencia entre escrituras (un solo hilo): el bloqueo no hace nada. */
+  async lockProviderMessageId(): Promise<void> {}
+
+  /** Idempotente por (organización, wamid, estado), igual que la tabla pending_receipts. */
+  async recordPending(organizationId: string, providerMessageId: string, receipt: PendingReceipt): Promise<void> {
+    const exists = this.pending.some(
+      (p) =>
+        p.organizationId === organizationId &&
+        p.providerMessageId === providerMessageId &&
+        p.receipt.status === receipt.status,
+    );
+    if (!exists) this.pending.push({ organizationId, providerMessageId, receipt: { ...receipt } });
+  }
+
+  /** Devuelve y quita los recibos pendientes del wamid, ordenados por occurredAt. */
+  async takePending(organizationId: string, providerMessageId: string): Promise<PendingReceipt[]> {
+    const taken = this.pending.filter(
+      (p) => p.organizationId === organizationId && p.providerMessageId === providerMessageId,
+    );
+    this.pending = this.pending.filter((p) => !taken.includes(p));
+    return taken
+      .map((p) => ({ ...p.receipt }))
+      .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
   }
 
   /** Aplica estado, marcas de tiempo y error de un recibo. Sin lógica de transición: la decide core. */
@@ -434,11 +469,12 @@ export class MemoryAiDraftRepository implements AiDraftRepository, AiDraftReads 
     return { ...d };
   }
 
-  /** Helper de mock (no es parte del puerto): borradores de una conversación. */
-  async listByConversation(conversationId: string, organizationId: string): Promise<AiDraft[]> {
-    return [...this.items.values()]
-      .filter((d) => d.conversationId === conversationId && d.organizationId === organizationId)
-      .map((d) => ({ ...d }));
+  /** Borradores de una conversación, del más reciente al más antiguo; keyset si hay página. */
+  async listByConversation(conversationId: string, organizationId: string, page?: PageRequest): Promise<AiDraft[]> {
+    const rows = [...this.items.values()].filter(
+      (d) => d.conversationId === conversationId && d.organizationId === organizationId,
+    );
+    return keysetPage(rows, (d) => cursorOf(d, d.createdAt), page).map((d) => ({ ...d }));
   }
 }
 

@@ -258,7 +258,7 @@ async function runFlow({ c, receipts, target: t }: FlowHarness): Promise<void> {
   const late = await receipt("delivered");
   expect(late.ok ? late.value.outcome : null).toBe("unchanged");
   const unknown = await receipt("delivered", "wamid.no-existe");
-  expect(unknown.ok ? unknown.value.outcome : null).toBe("unknown_message");
+  expect(unknown.ok ? unknown.value.outcome : null).toBe("pending");
 
   const final = await c.messages.findById(operatorId, org);
   expect(final?.status).toBe("read");

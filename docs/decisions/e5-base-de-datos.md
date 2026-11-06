@@ -180,3 +180,37 @@ Documenta la sección 11 de `docs/02-datos.md`:
   - `apps/web/tests/e2e/auth-better-auth.spec.ts:129`: `f.db.pg` puede ser `null` (la conexión Postgres no tiene instancia PGlite). El fixture debe tipar la conexión PGlite o acceder a través de un guard.
 - **No verificado:** Neon real (ver §8 y §9). Los permisos de `app_user` sobre tablas futuras siguen pendientes de `ALTER DEFAULT PRIVILEGES` en la base real (§2).
 
+
+## 13. Listados de bandeja, recibos pendientes y migraciones bundle-safe (E6 §12)
+
+Cierra los tres bloqueos de la bandeja live registrados en `docs/decisions/e6-jobs-realtime.md`, §12.
+
+**Listados paginados (puertos en `packages/core/src/application.ts`).**
+- `ConversationRepository.listByOrganization(organizationId, page?)`: orden `coalesce(last_message_at, created_at)` desc y luego `id` desc. Sin `page` devuelve todas (compatibilidad con los llamadores actuales).
+- `AiDraftReads.listByConversation(conversationId, organizationId, page?)`: orden `created_at` desc y luego `id` desc. `ApplicationPorts.aiDrafts` pasa a tipo `AiDraftRepository & AiDraftReads`.
+- Paginación por cursor keyset (`packages/core/src/pagination.ts`): `PageRequest { limit, after }` con `after = { sortAt, id }`, que es el último elemento de la página anterior (`cursorOf`). `limit` entero entre 1 y 500. La base compara la clave con `date_trunc('milliseconds', …)`, igual que la comparación en memoria, para que el cursor leído en JS coincida con la fila.
+- `createdAt` de conversaciones: el repositorio Drizzle ahora lo persiste al crear (antes lo ignoraba y usaba `now()`). El orden de la bandeja depende de esa hora.
+- Contrato compartido (`repository-contract.ts`): recorrido completo por páginas sin repetir ni saltar, límites inválidos, aislamiento por organización y por conversación.
+
+**Recibos pendientes (puerto y migración 0005).**
+- Problema: el proveedor puede notificar `delivered` mientras el relay aún tiene el mensaje en `sending` sin wamid. Antes el recibo se perdía (`unknown_message`).
+- `MessageReceiptRepository` gana `lockProviderMessageId`, `recordPending` y `takePending`. La tabla `pending_receipts` (migración `0005_recibos_pendientes`) tiene RLS, `FORCE ROW LEVEL SECURITY`, política `tenant_isolation` y `GRANT` a `app_user`. Es única por `(organization_id, provider_message_id, status)`, así que un reenvío no duplica.
+- El webhook (`applyDeliveryStatus`) toma el bloqueo del wamid. Si no hay mensaje, guarda el recibo y responde `outcome: "pending"`. Si hay mensaje, aplica los pendientes y el suyo en orden de `occurredAt` (y, a igual hora, por avance del estado), cada uno por la máquina de estados (`nextDeliveryStatus`).
+- El relay, al guardar el wamid y el estado `sent`, lo hace dentro de la unidad de trabajo con el mismo bloqueo y drena los pendientes (`drainPendingReceipts`). Así no hay ventana en la que el webhook y el relay se pierdan mutuamente: el que llega antes deja el recibo guardado, y el que llega después lo ve en la base.
+- `unknown_message` queda en la unión de `outcome` por compatibilidad, pero ya no se produce.
+- Límite conocido: un recibo de un wamid que nunca se guarda queda en `pending_receipts` sin caducidad. Hace falta una limpieza periódica (pendiente, no bloquea la bandeja).
+- Pruebas: `packages/core/test/receipts-race.test.ts` (relay real con un canal que entrega el recibo durante `send`; seis casos: antes del wamid, orden inverso, failed tras delivered, repetido, otra organización, wamid huérfano); contrato de pendientes en mock y en live; `packages/db/test/receipts-race.test.ts` (PGlite) y `receipts-race.pg.test.ts` (Postgres real, más una prueba concurrente de 12 mensajes con webhooks en paralelo con el relay).
+- Contrato de repositorios sobre Postgres real: `packages/db/test/repository-contract.pg.test.ts`.
+- Hallazgo en Postgres real: `findUnprocessed` pasaba un `Date` suelto en `sql\`\``, que postgres.js no serializa. Ahora se pasa como texto ISO con cast. PGlite no lo detectaba.
+
+**Migraciones bundle-safe (`packages/db/src/migrate.ts`).**
+- Se elimina `__dirname`. `migrateDatabase(client, { migrationsFolder })` acepta la carpeta por parámetro.
+- Sin parámetro, `resolveMigrationsFolder()` busca en este orden: 1) `MIGRATIONS_DIR` (relativa al directorio de trabajo; si no tiene `meta/_journal.json`, error que nombra la variable); 2) la carpeta `drizzle` del paquete, localizada con `require.resolve("@agency/db")`; 3) búsqueda hacia arriba desde el directorio de trabajo (`packages/db/drizzle` o `drizzle`). Si nada encaja, error con las rutas probadas.
+- Prueba: `packages/db/test/migrate-bundle.test.ts`. Migra desde cero en un proceso hijo cuyo directorio de trabajo es un temporal distinto del paquete (cargador `tsx/cjs`), con y sin `MIGRATIONS_DIR`.
+
+**Verificación (E6 §12).**
+- `pnpm --filter @agency/core test`: 420 pruebas. `@agency/mock test`: 216. `@agency/db test` (PGlite): 148, con 84 pruebas Postgres saltadas sin `DATABASE_URL`.
+- `DATABASE_URL=… pnpm --filter @agency/db test:pg` (Postgres 17 de docker-compose): 6 ficheros, 84 pruebas en verde, tres ejecuciones seguidas de las pruebas de carrera y contrato sin fallos.
+- `pnpm typecheck`, `pnpm lint` y `pnpm depcruise`: en verde (incluido `apps/web` con el estado actual del árbol).
+- Recuento tras la migración: 6 migraciones y 41 tablas.
+- Pendiente fuera de este paquete: `apps/web/src/lib/webhooks/whatsapp.ts` ya no recibe `unknown_message` (el recibo queda `pending`); conviene que el agente de web actualice ese caso. La bandeja puede pasar `{ limit, after }` a `listByOrganization` y `listByConversation` cuando se quiera paginar en la UI.

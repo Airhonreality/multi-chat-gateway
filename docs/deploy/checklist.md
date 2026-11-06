@@ -20,7 +20,8 @@ Fuentes: `docs/06-instalacion-y-secretos.md`, `docs/07-plan-maestro.md` (E12, §
 | Realtime: Ably o SSE propio | Titular | **Pendiente.** `docs/decisions/e6-jobs-realtime.md` §9, punto c |
 | Jobs: Inngest o Trigger.dev (D1) | Titular | Recomendación: Inngest (`docs/05`, decisiones pendientes) |
 | Realtime (D2) | Titular | Ligado al punto de Ably |
-| Auth: Better Auth en E12 | Titular | Parcial. RBAC (admin, operador) y guardias por ruta implementados (`docs/decisions/e12-seguridad.md`). **Falta el adaptador de base de Better Auth para live** (tablas `user`, `session`, `account`, `verification`; hoy live responde 401). Decidir el modelo de roles (`inconsistencias.md`, I-04) |
+| Auth: Better Auth en E12 | Titular | **Parcial.** Cerrado: adaptador Drizzle de Better Auth, migración `0003_better_auth`, roles desde `memberships`, guardas de `/inbox`, `/api/inngest` y de las rutas de API (`docs/decisions/e12-seguridad.md`, E1 a E4). **Abierto: driver de base de Neon para live** (hoy live responde 401). Confirmar el mapa de roles (`inconsistencias.md`, I-04) |
+| Alta de usuarios y membresías | Titular | **Pendiente.** No hay pantalla ni comando de alta; el registro público está deshabilitado. Sin alta nadie puede entrar en live. Decidir invitación, alta manual o enlace mágico |
 | Límite diario de IA (`AI_BUDGET_USD_DAILY`) | Cliente | Por definir. **No validado por `env.ts`** |
 | Cuenta de Vercel (plan de pago para uso comercial) | Titular | Verificar términos vigentes |
 | Cuenta de Neon, Inngest, Ably, Meta for Developers | Titular | Crear a nombre de quien opera la instancia |
@@ -53,7 +54,7 @@ Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no si
 1. Crear el proyecto de Neon en la cuenta del cliente. [T][V]
 2. Crear ramas: producción, y pruebas/preview si hay ciclo de desarrollo. [T][V]
 3. Copiar la cadena de conexión con `sslmode=require`. Cargarla en Vercel como `DATABASE_URL`, marcada como sensible. [T]
-4. **Migraciones:** `packages/db` solo tiene `db:migrate` contra PGlite local (`PGLITE_DATA_DIR`). No existe todavía un migrador contra `DATABASE_URL`. [X] El comando de `docs/06`, sección 7 (`pnpm db:migrate` en la raíz) tampoco existe; el script real es `pnpm --filter @agency/db db:migrate`.
+4. **Migraciones:** `packages/db` solo tiene `db:migrate` contra PGlite local (`PGLITE_DATA_DIR`). No existe todavía un migrador contra `DATABASE_URL`. [X] La migración `0003_better_auth` crea las tablas de Better Auth y la función `app_membership_for_user`; debe aplicarse antes que cualquier login. Su comprobación en Neon (propietario de la función que puede leer `memberships` con RLS) está pendiente [X]. El comando de `docs/06`, sección 7 (`pnpm db:migrate` en la raíz) tampoco existe; el script real es `pnpm --filter @agency/db db:migrate`.
 5. Comprobar las migraciones de RLS (`packages/db/drizzle/0001_rls_tenant_isolation.sql`). La prueba de aislamiento entre organizaciones contra Postgres real está pendiente de E5 en live. [X]
 6. Copias y restauración (F6, punto 4): prueba de restauración cronometrada en una rama de Neon. Procedimiento vigente de Neon: [V]. Tiempo objetivo: definirlo el titular.
 
@@ -69,7 +70,8 @@ Herramientas locales: `gh`, `node` (`.nvmrc`, LTS), `pnpm` 9.15.9 (pnpm 12 no si
 6. Desplegar. Confirmar en el registro de build que el paso de migración no falla (ver punto 2.4: hoy no existe; [X]).
 7. Abrir `/setup` con `SETUP_TOKEN`. **[X] El asistente `/setup` no existe en el repositorio** (`docs/06`, sección 3). No hay ruta `apps/web/src/app/setup`.
 8. Retirar `SETUP_TOKEN` de Vercel cuando el asistente esté completo. [T]
-9. `/admin/health`: solo administradores (E12, hallazgo B); sin sesión de admin responde 404. Sigue sin funcionar en live hasta el adaptador de base de Better Auth [X].
+9. `/admin/health`: solo administradores (E12, hallazgo B); sin sesión de admin responde 404. Sigue sin funcionar en live hasta el driver de base de Neon [X].
+10. `/inbox`: sin sesión redirige a `/acceso` en live (cerrado, E12 E3). El formulario de `/acceso` responde 503 mientras no haya driver de base [X].
 
 Rollback de la aplicación: volver a la versión anterior desde el panel de Vercel [V]. No revertir migraciones de base: son hacia adelante (`docs/06`, sección 7).
 
@@ -81,7 +83,9 @@ Rollback de la aplicación: volver a la versión anterior desde el panel de Verc
 2. Cargar `INNGEST_SIGNING_KEY` e `INNGEST_EVENT_KEY` en Vercel (o usar la integración). [T]
 3. Sincronizar la aplicación con la ruta `/api/inngest` de la instancia. Procedimiento de sincronización: [V].
 4. Funciones registradas en `apps/web/src/lib/inngest/functions`: `process-inbound`, `outbox-relay`, `inbound-reconcile`, `source-sync` y `ai-pipeline`.
-   - `source-sync` y `ai-pipeline` son **stubs** que devuelven `NOT_IMPLEMENTED` (`docs/decisions/e6-jobs-realtime.md` §1). No esperar sincronizaciones ni IA reales hasta E9 y E10.
+   - `ai-pipeline` está cableada (E9): ejecuta `runAiRequest` con LLM simulado en mock. Su proveedor real no se ha probado (`docs/decisions/e9-motor-ia.md` §5).
+   - `source-sync` sigue como stub que devuelve `NOT_IMPLEMENTED` (`docs/decisions/e6-jobs-realtime.md` §1). No esperar sincronizaciones reales hasta E10.
+   - **Cerrado (E12, E4):** en live, `/api/inngest` solo acepta peticiones firmadas con `INNGEST_SIGNING_KEY`. Sin firma, 401. Verificar la clave con una sincronización real [T].
 5. Servidor de desarrollo `inngest dev` para `local`: no se ha ejecutado en este entorno; verificar la forma de arrancarlo en la documentación vigente [V].
 
 ---
@@ -126,9 +130,9 @@ Lista completa en `.env.production.example`. Resumen:
 | `NODE_ENV=production`, `DATA_MODE=live`, `CHANNEL_MODE=real` | Fijas | Siempre |
 | `DATABASE_URL` | Neon | Nivel 0, validada |
 | `ENCRYPTION_MASTER_KEY` | `openssl rand -base64 32` | Nivel 0, validada |
-| `AUTH_SECRET` | `openssl rand -base64 32` | Nivel 0, validada (Better Auth pendiente) |
+| `AUTH_SECRET` | `openssl rand -base64 32` | Nivel 0, validada. Better Auth la usa; el login live espera al driver de base |
 | `APP_URL` | Dominio del cliente | Nivel 0, validada |
-| `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | Inngest | Nivel 0, validadas |
+| `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_KEY` | Inngest | Nivel 0, validadas. La clave de firma es obligatoria para `/api/inngest` en live |
 | `ABLY_API_KEY`, `ABLY_PUBLIC_KEY`, `ABLY_SECRET` | Ably | Validadas en live; **sujetas a la decisión** |
 | `SETUP_TOKEN` | `openssl rand -hex 32` | Doc 06, no validada. Retirar tras la instalación |
 | `AI_BUDGET_USD_DAILY` | Cliente | Doc 06, no validada ni persistida |
@@ -144,6 +148,7 @@ Lista completa en `.env.production.example`. Resumen:
 Puerta de E12 (`docs/07`): una persona que no participó en el desarrollo completa la instalación sin ayuda, en el tiempo que fijen los responsables. Pendiente, con las dependencias de las secciones 3 a 7.
 
 - [ ] Instalación en un proyecto de Vercel y una base de Neon nuevos, siguiendo solo este documento y `docs/06`.
+- [ ] Alta de la primera cuenta de administrador y inicio de sesión real en `/acceso` (pendiente de driver de base y de alta).
 - [ ] Asistente `/setup` completo (no existe).
 - [ ] Prueba de restauración de backup (cronometrada).
 - [ ] Carga con k6 contra una instancia de pruebas (`docs/runbooks/carga.md`).

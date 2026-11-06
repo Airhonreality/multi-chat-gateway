@@ -1019,3 +1019,6 @@ export const schema = {
   auditLog,
   secrets,
 } as const;
+
+/* Better Auth (E12): tablas de identidad, sin organization_id. Ver auth-schema.ts. */
+export * from "./auth-schema";

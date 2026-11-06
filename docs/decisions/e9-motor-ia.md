@@ -58,7 +58,7 @@ Escenarios del mock de IA que pasan con LLM simulado: `ninguno` (envío con prec
 - **Proveedor real.** `packages/llm-provider` implementa `LLMPort` sobre la API de Messages con `fetch` inyectado. No se ha ejecutado ninguna llamada real. No se han verificado los nombres de modelo (`claude-haiku-5-5`, `claude-sonnet-5-5`), la forma exacta de la respuesta ni los precios de `model_pricing`.
 - **Evals con modelo real.** Las evals usan un LLM de guion; miden la lógica del pipeline, no la calidad del modelo. Los umbrales por persona de doc 04 quedan para la fase con proveedor real.
 - **Langfuse.** No integrado. Las trazas se guardan solo en `ai_runs`.
-- **Inngest.** La función `ai-pipeline` no está cableada. El límite de concurrencia por `conversationKey` queda a cargo de Inngest.
+- **Inngest.** La función `ai-pipeline` está cableada: ejecuta `runAiRequest` (core) con el LLM simulado en mock, idempotente por id de evento. El límite de concurrencia por conversación (1) queda a cargo de Inngest.
 - **Persistencia.** Presupuesto, `validation_findings`, `prompt_versions` y `conversation_summaries` no tienen tabla ni repositorio. El presupuesto usa `AiBudgetPort` (en memoria en el mock).
 - **Ejecución de acciones.** `set_stage` (E11) y la cotización desde `request_quote` quedan pendientes; hoy solo generan borrador.
 - **Eventos `ai.step`** en realtime: no emitidos.

@@ -1,6 +1,6 @@
-# E12: cierre de hallazgos de seguridad (A a D)
+# E12: cierre de hallazgos de seguridad (A a D y autenticación)
 
-Estado: **cerrados los hallazgos A a D en código y pruebas. E12 sigue abierto**: su puerta exige una instalación real por una persona ajena al desarrollo (`docs/07-plan-maestro.md`, E12), y eso requiere cuentas y valores del titular.
+Estado: **cerrados los hallazgos A a D y los huecos de autenticación 1 a 4 (adaptador de Better Auth, roles desde membresías, guarda de `/inbox` y guarda de `/api/inngest`) en código y pruebas. E12 sigue abierto**: su puerta exige una instalación real por una persona ajena al desarrollo (`docs/07-plan-maestro.md`, E12), y eso requiere cuentas, valores del titular y un driver de base para live que no se ha podido instalar sin red.
 
 Complementa a `docs/decisions/e12-endurecimiento.md` (hallazgos S-1 a S-8). Este documento registra qué se cerró de los hallazgos que el paso E12 dejó abiertos, con su prueba, y qué sigue abierto.
 
@@ -12,52 +12,72 @@ Complementa a `docs/decisions/e12-endurecimiento.md` (hallazgos S-1 a S-8). Este
 | B | Ninguna ruta de `apps/web` autenticaba | Guardia por ruta `requireSession(request, permiso)` en todas las rutas de inbox, CRM, realtime y la simulación. Sin sesión: 401 `UNAUTHENTICATED`. Sesión sin permiso: 403 `FORBIDDEN`. En mock, usuario fijo del puerto de sesión solo si `DATA_MODE=mock` y `NODE_ENV!=production`; `MOCK_SESSION_ROLE` permite probar el rol operador. En live, lectura de sesión con Better Auth 1.7.18 (versión exacta en `apps/web/package.json`). RBAC: `admin` (todo, incluida la simulación y `/admin/health`) y `operador` (bandeja, CRM y realtime). `/admin/health` responde 404 a quien no sea admin. | `auth-guard.spec.ts`: matriz de permisos; 401 en live para 12 rutas sin cookie (con y sin cookie inventada); operador recibe 403 en la simulación y 404 en `/admin/health`. |
 | C | El stream de realtime no comprobaba la organización | Tras la guardia, `GET /api/realtime/stream` comprueba que la conversación del canal existe en la organización de la sesión. Si no, 403 `CHANNEL_FORBIDDEN`, igual para "de otra organización" que para "no existe". `buildInboxView`, `viewAfter` y las rutas de mutación usan `session.organizationId` en lugar de `DEMO_ORG_ID`. | `auth-tenancy.spec.ts`: conversación de Carpintería consultada con el id de Fundación (los dos fixtures) -> denegada; propia -> permitida; HTTP -> 403 `CHANNEL_FORBIDDEN`. |
 | D | Sin redacción de logs | `apps/web/src/lib/log/`: `redact` (por nombre de campo: token, secret, password, apiKey, authorization, cookie, masterkey, etc.; por patrón: cabeceras Bearer, claves `sk-`, `AKIA`, `ghp_`, etc., y teléfonos, que dejan solo los 2 últimos dígitos). Los UUID, fechas y números cortos no se tocan. `logger` emite JSON ya redactado. Puntos de log: denegaciones de la guardia (con ruta sin query), fallo de lectura de sesión y configuración de nivel 0 no válida en `/admin/health`. | `auth-log-redaction.spec.ts`: claves, anidados, errores, patrones y ninguna línea emitida contiene secretos ni teléfonos completos. |
+| E1 | Better Auth en live no tenía adaptador de base (todas las rutas 401) | Adaptador Drizzle de Better Auth sobre el esquema de `packages/db` (`apps/web/src/lib/auth/better-auth.ts`, `authStoreFor`). Tablas `user`, `session`, `account`, `verification` en `packages/db/src/auth-schema.ts` y migración `0003_better_auth.sql`. Ids de usuario uuid generados en la aplicación (`memberships.user_id` es uuid). Sin RLS: ver sección 4. | `packages/db/test/auth-schema.test.ts`: esquema desde cero en PGlite, usuario, cuenta y sesión creados y leídos, correo único, borrado en cascada, `app_user` sin acceso a `session` ni `account`. `auth-better-auth.spec.ts`: alta, inicio de sesión por contraseña, lectura de la sesión, contraseña incorrecta sin cookie. |
+| E2 | Sin rol ni organización en la sesión | La sesión se construye en cada lectura desde `memberships` (función `app_membership_for_user`, migración 0003). Mapa `owner` -> admin, `agent` -> operador, `viewer` -> sin acceso (`MEMBERSHIP_ROLE_MAP`). Sin membresía activa, con varias, o solo `viewer`: no hay sesión (401). Membresías `invited` o `disabled` no cuentan. | `auth-better-auth.spec.ts`: owner -> admin, agent -> operador, viewer, sin membresía, invitada, deshabilitada y varias membresías -> sin sesión; sin membresía con cookie válida -> 401; operador sobre `admin:manage` -> 403, admin -> permitido. `packages/db/test/auth-schema.test.ts`: la función solo devuelve membresías activas del usuario pedido. |
+| E3 | `/inbox` (página) sin guarda | `apps/web/src/app/inbox/page.tsx` llama a `resolveSession` y redirige a `/acceso?next=/inbox` si no hay sesión con `inbox:read`. En mock, el usuario fijo sigue entrando (solo `DATA_MODE=mock` y `NODE_ENV!=production`). La redirección ocurre antes de tocar el runtime. Nueva página `/acceso` (formulario de Better Auth) y ruta `/api/auth/[...all]` (503 sin base en live, 404 en mock). | `auth-inbox-guard.spec.ts`: en live, `/inbox` sin sesión responde 307/308 con cabecera `Location` hacia `/acceso`, y el navegador termina en el formulario; 503 al iniciar sesión sin base; 404 en mock; 200 en mock con admin y con operador. |
+| E4 | `/api/inngest` sin guarda | `apps/web/src/lib/auth/inngest-guard.ts`: en live solo pasan peticiones firmadas con `INNGEST_SIGNING_KEY` (cabecera `x-inngest-signature`, HMAC-SHA256, caducidad de 5 minutos). En mock (no producción) la ruta queda abierta. Sin clave configurada, 401. | `auth-inngest-guard.spec.ts`: la firma calculada por el propio SDK instalado (`helpers/net.cjs`) se acepta; cuerpo alterado, clave distinta, marca caducada o cabecera ausente -> 401 y el manejador no se ejecuta; POST, PUT y GET sin firma en live -> 401 por HTTP; mock abierta; mock en producción vuelve a exigir firma. |
 
 ## 2. Qué sigue abierto
 
 | Elemento | Estado | Motivo |
 |---|---|---|
-| Better Auth en live: adaptador de base | **Abierto.** Hoy live responde 401 a todo. | No existen en `packages/db` las tablas de Better Auth (`user`, `session`, `account`, `verification`) ni conexión a Neon. Sin ellas no hay login. Pendiente de E5 en live y de la migración correspondiente. |
-| Vinculación de usuarios a `memberships` | Abierto | La sesión live lee organización, membresía y rol de campos del usuario (`input: false`). Falta asignarlos desde `memberships` (`owner` -> admin, `agent` -> operador, `viewer` sin acceso; mapa en `apps/web/src/lib/auth/policy.ts`). |
-| Registro y alta de usuarios | Abierto | `disableSignUp: true`. No hay pantalla ni flujo de invitación. Lo define el titular. |
-| Páginas de `apps/web` (`/inbox`) | Abierto | La guardia cubre las rutas de API. La página `/inbox` no exige sesión; en live hoy falla al no haber runtime live. No hay `middleware.ts`. |
-| `/api/inngest` y `/api/webhooks/**` | Fuera de este paso | Ni tienen sesión (son de otros sistemas). Su protección es la firma del proveedor. La verificación de firma del webhook de E7 no es de este paso. |
+| Driver de base para live (Neon) | **Abierto.** Hoy live responde 401 a todo (fallo cerrado). | El adaptador existe y se prueba sobre PGlite. Falta conectarlo a `DATABASE_URL` con el driver de Postgres de Neon, que es una dependencia nueva que no se puede instalar sin red. El punto de conexión es `setLiveAuthStore` (`lib/auth/better-auth.ts`). |
+| Función `app_membership_for_user` en Neon | **Abierto, no verificado.** | Es `SECURITY DEFINER` y lee `memberships`, que tiene RLS. En PGlite (superusuario) funciona. En Neon, si el propietario de la función no puede saltarse RLS, devuelve cero filas y la sesión falla cerrada (401): no abre acceso, pero bloquea el login. Comprobar antes de activar live. |
+| Alta de usuarios y membresías | Abierto (titular) | No hay pantalla ni comando de alta. El registro público está deshabilitado. |
+| Confirmación del mapa de roles | Abierto (titular) | `owner` -> admin, `agent` -> operador, `viewer` sin acceso (`lib/auth/policy.ts`, `inconsistencias.md` I-04). |
+| Usuarios con varias membresías | Abierto | Sin sesión (401) hasta que exista un selector de organización. |
+| Cierre de sesión en la interfaz | Abierto | La ruta de Better Auth existe, pero la bandeja no tiene botón de salir. |
+| Límite de intentos de inicio de sesión | Abierto, no verificado | Better Auth tiene límites de tasa propios; no se han comprobado en este entorno. |
+| Nombre de la tabla de usuarios | Abierto (documental) | La tabla se llama `user` (la fija Better Auth). `docs/02-datos.md` la nombra `users`. Corregir el documento de datos fuera de este paso. |
 | `/api/realtime/token` | Abierto | Sigue devolviendo un token fijo de mock. La emisión de tokens de Ably depende de la decisión sobre Ably (`e6-jobs-realtime.md` §9). |
 | `env.ts` (S-7) | Abierto | No valida `SETUP_TOKEN` ni `AI_BUDGET_USD_DAILY`. Fuera de este paso (`packages/core`). |
-| `packages/mock/src/crypto.ts` | Abierto, solo mock | Si falta `ENCRYPTION_MASTER_KEY`, usa una clave de desarrollo fija. Solo se usa en mock, que `env.ts` impide en producción. Fuera de este paso (`packages/mock`). |
+| `packages/mock/src/crypto.ts` | Abierto, solo mock | Si falta `ENCRYPTION_MASTER_KEY`, usa una clave de desarrollo fija. Solo se usa en mock, que `env.ts` impide en producción. |
 | Logs fuera de `apps/web` | Abierto | `packages/*` no pasa por el logger. No hay pino ni Sentry en el repositorio todavía. |
 | Asistente `/setup` (S-8) | Pendiente | No existe. |
+| Verificación de firma del webhook de WhatsApp (E7) | Fuera de este paso | `/api/webhooks/**` no se ha tocado aquí. |
 
 ## 3. Lo que requiere al titular
 
-1. Decidir el modelo de roles (`admin`, `operador`) y confirmar el mapa desde `memberships` (`owner`, `agent`, `viewer`). Ver `inconsistencias.md`, I-04.
-2. Elegir el adaptador de base de Better Auth para live (Neon) y autorizar la migración de sus tablas. Sin esto, live no tiene login.
-3. Decidir si el registro de usuarios es por invitación, alta manual o enlace mágico.
-4. Generar las claves de la instancia real con `openssl` o `pnpm setup:keys`, y guardar `ENCRYPTION_MASTER_KEY` en un gestor de contraseñas (`docs/deploy/checklist.md`, sección 1).
-5. Verificación de firma del webhook de E7 y revisión de `/api/inngest`: responsabilidad de quien trabaja en `apps/web/src/app/api/webhooks/**` y `lib/inngest/**`.
+1. Confirmar el mapa de roles desde `memberships` (`owner` -> admin, `agent` -> operador, `viewer` sin acceso).
+2. Elegir el driver de base de Better Auth para live (Neon), autorizar la dependencia y cargar `DATABASE_URL`. Aprobar la migración `0003_better_auth` en la base de la instancia. Sin esto, live no tiene login.
+3. Decidir cómo se dan de alta las personas: invitación, alta manual o enlace mágico. Hasta entonces, nadie puede entrar en live.
+4. Cargar `INNGEST_SIGNING_KEY` real (la de Inngest, no un valor de ejemplo). Sin ella, `/api/inngest` responde 401 en live.
+5. Generar las claves de la instancia real con `openssl` o `pnpm setup:keys`, y guardar `ENCRYPTION_MASTER_KEY` en un gestor de contraseñas (`docs/deploy/checklist.md`, sección 1).
+6. Verificación de firma del webhook de E7 y revisión de `/api/webhooks/**` y `lib/inngest/**`: responsabilidad de quien trabaja en esas rutas.
 
 ## 4. Decisiones de implementación
 
-- **Guardias por ruta y no middleware.** Cada manejador llama a `requireSession` antes de tocar el runtime. La lógica de decisión (`decideAccess`, `mockSessionEnabled`, `conversationInOrganization`) es pura y se prueba sin servidor. Un `middleware.ts` quedaría como capa adicional, sin sustituir a estas guardias.
-- **Fail-closed.** Si la lectura de sesión falla o no hay adaptador, no hay sesión: 401.
+- **Adaptador en `apps/web`, esquema y migración en `packages/db`.** `apps/web` no puede importar `drizzle-orm` (regla `web-no-drivers-de-base-de-datos`). El adaptador recibe la instancia Drizzle inyectada: PGlite en pruebas, y el driver de Neon en live cuando exista.
+- **Tablas de Better Auth sin RLS.** `user`, `session`, `account` y `verification` no llevan `organization_id`: la identidad es global, y una persona puede tener membresías en varias organizaciones. Se protegen de otra forma: el rol `app_user` no tiene ningún privilegio sobre ellas (`REVOKE` explícito en 0003, probado en `auth-schema.test.ts`), y solo la conexión de servicio las lee. Las contraseñas se guardan como hash de Better Auth. La prueba de RLS de `migrations.test.ts` solo mira tablas con `organization_id`, así que estas no entran en ella.
+- **Membresías por función `SECURITY DEFINER`.** La sesión necesita las membresías antes de elegir organización. `app_membership_for_user` es la única vía de lectura, sin privilegio para `app_user`. Si el propietario no pudiera saltarse RLS, la función devuelve cero filas (401), así que el fallo es cerrado.
+- **El rol no se guarda en el usuario de Better Auth.** La fuente de verdad es `memberships`, leída en cada petición. Así un cambio de rol o una baja surte efecto sin invalidar sesiones.
+- **Ids de usuario uuid generados en la aplicación.** `memberships.user_id` es uuid. `advanced.database.generateId: "uuid"` delega el id en la base, y Better Auth no lo rellena con el adaptador Drizzle (comprobado: la inserción de sesión falla). Por eso se usa `() => randomUUID()`.
+- **Guardas por ruta y por página.** Las rutas de API usan `requireSession`. `/inbox` usa `decideAccess` con el mismo permiso y redirige. `/api/inngest` usa `guardInngestRequest`. Ninguna guarda depende de `middleware.ts`, que no existe.
+- **Firma de Inngest propia y comprobada contra el SDK.** La comprobación del SDK depende de `mode` y de `INNGEST_DEV`. La guarda de E12 no depende de esas variables: en live exige firma aunque alguien active el modo de desarrollo. Las pruebas usan la función de firma del SDK instalado como referencia.
+- **Desarrollo local con jobs.** En `DATA_MODE=live` la guarda exige firma. El servidor de desarrollo de Inngest no envía firma (no verificado en este entorno): para desarrollo local con jobs, usar `DATA_MODE=mock`.
+- **Mock solo fuera de producción.** El usuario fijo, la ruta de Better Auth (404) y la apertura de `/api/inngest` dependen de `DATA_MODE=mock` y `NODE_ENV!=production`.
+- **Fail-closed.** Sin almacén de base, sin `AUTH_SECRET` o `APP_URL`, sin clave de Inngest, o con un error de lectura: no hay sesión (401), y la ruta de acceso responde 503.
 - **Respuestas iguales para "no existe" y "otra organización"** (403 en realtime), para no revelar identificadores de otras organizaciones.
-- **Rutas de API no tocadas** salvo para añadir guardias y usar la organización de la sesión: `api/webhooks/**`, `lib/inngest/**` y `packages/core/src/ai/**` quedan fuera.
+- **Rutas de API no tocadas** salvo para añadir guardias y usar la organización de la sesión: `api/webhooks/**`, `lib/inngest/functions.ts` y `packages/core/src/use-cases/**` quedan fuera de este paso.
 
 ## 5. Verificación
 
-Entorno: `PATH=/home/airhon/.local/bin`, pnpm 9.15.9.
+Entorno: `PATH=/home/airhon/.local/bin`, pnpm 9.15.9, sin red.
 
 | Comando | Resultado |
 |---|---|
-| `pnpm --filter web typecheck` | OK |
-| `pnpm --filter web lint` | OK |
-| `pnpm depcruise` | OK, sin ciclos (el ciclo `better-auth` <-> `session` se resolvió con `lib/auth/types.ts`) |
-| `pnpm --filter web test` (Playwright, nueve servidores) | OK, 123 pruebas (incluye las nuevas de autenticación, redacción, claves y aislamiento) |
+| `pnpm --filter @agency/db test` | OK: 11 archivos, 108 pruebas. Incluye migraciones desde cero (4 aplicadas, 38 tablas), esquema de Better Auth y membresías |
+| `pnpm --filter web test` (Playwright, diez servidores) | OK: 157 de 157 en dos ejecuciones completas. Ver nota de `bandeja.spec.ts` en la sección 6 |
 | `pnpm typecheck` (raíz, 8 tareas) | OK |
 | `pnpm lint` (raíz, 8 tareas) | OK |
+| `pnpm depcruise` | OK, sin violaciones (296 módulos, 856 dependencias) |
 
 ## 6. Lo no verificado
 
-- Ninguna instalación real. No se ha probado login con Better Auth en un navegador: el adaptador de base no existe en live.
-- La prueba del 401 en live se hace con variables de entorno ficticias en un servidor de pruebas. No se ha comprobado contra Neon ni con sesiones reales.
-- No hay prueba de un canal ajeno con conversación real en HTTP: Fundación no tiene conversaciones sembradas. El caso se prueba con el contenedor mock en proceso.
+- **Ninguna instalación real.** No hay login probado en un navegador contra una base real. La página `/acceso` se prueba en su respuesta HTTP; el flujo completo de inicio de sesión se prueba con la API de Better Auth sobre PGlite.
+- **Neon.** La migración `0003` y la función `app_membership_for_user` no se han aplicado a Neon. Su comportamiento bajo RLS en Neon no está comprobado (sección 2).
+- **Firma de Inngest.** La firma se verifica contra la función de firma del SDK instalado, no contra el servicio de Inngest (sin red).
+- **Verificación de correo.** Better Auth la deja desactivada por defecto en este proyecto. No se ha evaluado si debe activarse.
+- **Límites de intentos.** No se han comprobado los límites de tasa de Better Auth en el endpoint de inicio de sesión.
+- **Prueba intermitente.** En dos de cuatro ejecuciones completas de `pnpm --filter web test`, una o dos pruebas de `bandeja.spec.ts` ("Envío y estados de entrega") fallaron por el tiempo de espera de 5 s de Playwright, mientras diez servidores de Next compilaban a la vez. Aisladas, y en las dos últimas ejecuciones completas, pasan. No se ha comprobado si la falla ya existía antes de estos cambios.
+- **Canal ajeno con datos reales en HTTP.** Sigue sin probarse (ver la sección 1, C).

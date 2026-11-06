@@ -71,6 +71,9 @@ importers:
       '@agency/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@agency/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@agency/mock':
         specifier: workspace:*
         version: link:../../packages/mock

@@ -120,19 +120,18 @@ Orden: `channel-cloud-api` e `instagram-graph` son el camino principal y se impl
 
 **Entregables**
 
-1. SDK de conector (`packages/connectors`) y registro de conectores.
-2. Conectores: `postgres_readonly`, `rest_api`, `google_sheets`, `csv_upload`, `document_upload`, `webhook_push`.
-3. Flujo de activación: introspección → mapeo → vista previa → activación (UI y casos de uso).
-4. Motor `source-sync` (Inngest): lotes, cursor, validación por fila, `content_hash`, estado `partial`, marcado de descontinuados.
-5. Pipeline de documentos: extracción de texto, fragmentación, embeddings, `document_chunks`. Proveedor de embeddings configurable.
-6. Búsqueda: `catalog_search`, `catalog_get`, `docs_search` como funciones de dominio con tipos Zod de entrada y salida.
-7. Motor de precios (`quote_preview`): reglas versionadas, cálculo determinista en unidades menores, pruebas de tabla (casos límite de redondeo, descuentos, impuestos).
-8. Cotizaciones: modelo con líneas congeladas; estados; UI de creación manual.
-9. Panel de frescura de fuentes con alertas.
+Alcance acotado (2026-11-06): el único conector es `rest_api`. Se retiran los conectores `postgres_readonly`, `google_sheets`, `csv_upload`, `document_upload` y `webhook_push`, y el panel de frescura de fuentes. Ver `docs/decisions/e13-alcance.md`.
+
+1. SDK de conector (`packages/connectors`) y registro de conectores, con un único conector: `rest_api`.
+2. Flujo de activación: introspección → mapeo → vista previa → activación (UI y casos de uso).
+3. Motor `source-sync` (Inngest): lotes, cursor, validación por fila, `content_hash`, estado `partial`, marcado de descontinuados.
+4. Búsqueda: `catalog_search`, `catalog_get` como funciones de dominio con tipos Zod de entrada y salida. Búsqueda documental (`docs_search`) pendiente de decisión (ver e13-alcance.md).
+5. Motor de precios (`quote_preview`): reglas versionadas, cálculo determinista en unidades menores, pruebas de tabla (casos límite de redondeo, descuentos, impuestos).
+6. Cotizaciones: modelo con líneas congeladas; estados; UI de creación manual.
 
 **Criterios de salida**
 
-- Sincronización completa e incremental de cada tipo de conector con fixtures.
+- Sincronización completa e incremental del conector `rest_api` con fixtures.
 - Una fila inválida no detiene la sincronización; queda registrada con su número de fila.
 - Cambiar el precio en la fuente no altera cotizaciones emitidas.
 - Pruebas de precio con cero errores de redondeo en el conjunto de casos de tabla.

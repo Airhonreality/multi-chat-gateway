@@ -180,14 +180,11 @@ Una organización conecta fuentes de datos (catálogo, precios, documentos, proy
 
 ### 6.2 Tipos de fuente
 
+Decisión de alcance (2026-11-06): el único conector soportado es `rest_api`. Los demás tipos (`postgres_readonly`, `google_sheets`, `csv_upload`, `document_upload`, `webhook_push`) quedan fuera del plan. El producto es administración de mensajes e IA, no un ERP ni un CRM de fuentes externas.
+
 | Kind | Modo | Descripción |
 |---|---|---|
-| `postgres_readonly` | Pull programado | Base externa con rol de solo lectura; consultas parametrizadas definidas por el operador. El LLM nunca escribe SQL |
 | `rest_api` | Pull programado o push | API con autenticación configurable (API key, OAuth2 client credentials, bearer); paginación por cursor o página |
-| `google_sheets` | Pull programado | Hoja con cabeceras; mapeo por columna |
-| `csv_upload` | Manual | Carga de archivo con vista previa y validación antes de activar |
-| `document_upload` | Manual | PDF, DOCX, TXT, MD; extracción, fragmentación y embeddings |
-| `webhook_push` | Push | El sistema externo envía registros a un endpoint firmado |
 
 ### 6.3 SDK de conector
 
@@ -227,7 +224,7 @@ Función Inngest `source-sync`, programada por `sync_schedule` o disparada manua
 
 ### 6.6 Frescura y consumo por la IA
 
-- Cada fuente expone `last_synced_at`. Si supera su umbral de frescura, el contexto de la IA incluye la advertencia `DATA_STALE` para el generador, y el validador bloquea cifras de esa fuente si el umbral se excede más del doble. El operador ve el aviso en la UI.
+- Cada fuente expone `last_synced_at`. Si supera su umbral de frescura, el contexto de la IA incluye la advertencia `DATA_STALE` para el generador, y el validador bloquea cifras de esa fuente si el umbral se excede más del doble. Esta es una regla de seguridad del motor de IA, no un panel: no hay pantalla de frescura ni panel de fuentes (fuera de alcance).
 - El generador nunca recibe registros completos del catálogo; recibe resultados de `catalog_search` acotados.
 
 ### 6.7 Búsqueda

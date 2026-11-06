@@ -275,9 +275,9 @@ Cada etapa tiene: objetivo, entregables, puerta de salida y responsable de la pu
 
 **Objetivo:** conectar catálogos y precios de la agencia.
 
-**Entregables:** conectores de doc 04, motor `source-sync`, flujo de mapeo con vista previa, búsqueda estructurada y vectorial, motor de precios con pruebas de tabla, cotizaciones con líneas congeladas.
+**Entregables:** conector `rest_api` de doc 04 (único conector en alcance), motor `source-sync`, flujo de mapeo con vista previa, búsqueda estructurada y vectorial, motor de precios con pruebas de tabla, cotizaciones con líneas congeladas. Alcance según `docs/decisions/e13-alcance.md`.
 
-**Puerta:** sincronizaciones completas e incrementales con fixtures de cada conector. Una fila inválida no detiene la sincronización. Cambiar un precio en la fuente no altera cotizaciones emitidas.
+**Puerta:** sincronizaciones completas e incrementales con fixtures del conector `rest_api`. Una fila inválida no detiene la sincronización. Cambiar un precio en la fuente no altera cotizaciones emitidas.
 
 ---
 

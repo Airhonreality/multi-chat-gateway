@@ -112,7 +112,7 @@ agency-core/
 │  ├─ channel-instagram/      # adaptador Instagram Graph
 │  ├─ channel-baileys-client/ # cliente HTTP hacia el gateway (lado Core)
 │  ├─ ai/                     # pipeline, prompts, proveedores (AI SDK), validadores
-│  ├─ connectors/             # conectores de fuentes de datos + SDK de conector
+│  ├─ connectors/             # SDK de conector + conector rest_api (único en alcance, ver decisions/e13-alcance.md)
 │  ├─ realtime-ably/          # adaptador RealtimePort
 │  ├─ jobs-inngest/           # adaptador JobPort + funciones
 │  ├─ observability/          # OpenTelemetry, pino, Sentry, Langfuse

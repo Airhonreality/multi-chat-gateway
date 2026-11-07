@@ -1,6 +1,6 @@
 # E12: asistente /setup, comando `pnpm setup:instance` y CI con E2E y gitleaks
 
-Fecha: 2026-11-06. Estado: **parcial**. El asistente comprueba y guía, pero no completa la instalación: falta el estado de instalación, la creación del propietario y la conexión a Neon. Ninguna prueba ha usado cuentas ni servicios externos.
+Fecha: 2026-11-06. Estado: **parcial**. El asistente comprueba el nivel 0 (sección 1) y, desde E13, completa la instalación desde la UI (propietario, datos, secretos, cierre; ver `e13-ui-admin.md`). Falta la conexión real a Neon y las cuentas del titular. Ninguna prueba ha usado cuentas ni servicios externos.
 
 ## 1. Qué hace
 
@@ -11,7 +11,7 @@ Fecha: 2026-11-06. Estado: **parcial**. El asistente comprueba y guía, pero no 
 | `pnpm setup:instance --check` | igual | Solo valida el `.env.local` existente. No pregunta ni escribe. Código 0 si el nivel 0 es válido, 1 si no. |
 | `/setup` (solo lectura) | `apps/web/src/app/setup/` | Muestra la misma comprobación con las variables del proceso y la lista de pasos del titular. No escribe nada. |
 | Comprobación compartida | `apps/web/src/app/setup/instance-check.ts` | `checkLevel0` usa `loadEnv` de `packages/core/src/env.ts` como fuente de verdad y añade lo que env.ts no comprueba: clave maestra de 32 bytes, `APP_URL` HTTPS, formato de `DATABASE_URL`. Nunca devuelve valores. |
-| Acceso a `/setup` | `apps/web/src/app/setup/access.ts` | Fuera de producción, libre. En producción, sin `SETUP_TOKEN` no existe (404); con él, exige `?token=` igual, en tiempo constante. |
+| Acceso a `/setup` | `apps/web/src/app/setup/access.ts` | Sin `SETUP_TOKEN`: libre fuera de producción y 404 en producción. Con `SETUP_TOKEN`: formulario del token y cookie firmada (E13). |
 
 ### Reglas del comando
 
@@ -28,13 +28,13 @@ Fecha: 2026-11-06. Estado: **parcial**. El asistente comprueba y guía, pero no 
 - **Validación en un solo sitio.** El comando y la página usan `checkLevel0`. Las reglas de live salen de `loadEnv`. Si env.ts cambia, el asistente cambia con él.
 - **`APP_URL` de sustitución.** Si falta o no es una URL, `loadEnv` recibe un valor de relleno para seguir revisando el resto. Así la lista de faltantes es completa en una sola pasada, y `APP_URL` se reporta aparte.
 - **Pasos del titular como datos.** `HOLDER_STEPS` mapea cada paso a las variables que comprueba. Los pasos sin variable (cuentas, decisiones) quedan como `manual`. El asistente no los da por hechos.
-- **Token de `/setup` en la URL.** En producción, el formulario usa GET y el token viaja en la URL, así que puede quedar en historiales y registros. Mitigación: `SETUP_TOKEN` se retira de Vercel al terminar (checklist, sección 3, paso 8). Una versión con POST o con estado de instalación en base sustituirá esto.
+- **Token de `/setup` fuera de la URL (resuelto en E13).** El token se envía por POST y el servidor deja una cookie firmada de 30 minutos. El límite de 5 intentos por minuto es por proceso.
 - **Rama de Vercel.** No se escriben variables de Vercel (`docs/06`, sección 3.3). El comando termina indicando qué cargar.
 
 ## 3. Lo que no hace (pendiente)
 
-- Estado de instalación (`installation`), creación del propietario y pantalla de datos de la instancia (`docs/06`, sección 3.2, pasos 3 a 7). Dependen del driver de Neon, que no existe todavía.
-- Comprobar `DATABASE_URL` conectando a Neon: requiere cuenta y el driver.
+- Pasos 3 a 7 de `docs/06`, sección 3.2: **hechos en E13** (ver `e13-ui-admin.md`). El paso 6 (gateway) queda para la ola 2.
+- Comprobar `DATABASE_URL` conectando a Neon: requiere cuenta. El driver de Postgres ya existe (postgres.js); falta probarlo contra Neon.
 - Validar Inngest, Ably, Meta o el proveedor de IA contra sus servicios. Solo se comprueba que las variables existen y tienen formato.
 - Las variables `WHATSAPP_*` y `SETUP_TOKEN`, `AI_BUDGET_USD_DAILY` no las valida `env.ts`. El asistente no las exige.
 

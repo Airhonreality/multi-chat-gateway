@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { decideSetupAccess } from "../../src/app/setup/access";
+import { decideSetupAccess, signGate, tokenMatches, verifyGate } from "../../src/app/setup/access";
+import { SetupAttemptLimiter } from "../../src/app/setup/attempts";
 import { checkLevel0, holderStepStatus, HOLDER_STEPS } from "../../src/app/setup/instance-check";
 
 /* E12 · asistente de instalación (pnpm setup:instance). Las pruebas de extremo a extremo usan un
@@ -115,21 +116,43 @@ test.describe("E12 · comprobación de nivel 0 (env.ts)", () => {
 
 test.describe("E12 · acceso a /setup", () => {
   test("fuera de producción la página es libre", () => {
-    expect(decideSetupAccess({ NODE_ENV: "development" }, undefined)).toBe("allowed");
-    expect(decideSetupAccess({ NODE_ENV: "test" }, undefined)).toBe("allowed");
+    expect(decideSetupAccess({ NODE_ENV: "development" }, false)).toBe("allowed");
+    expect(decideSetupAccess({ NODE_ENV: "test" }, false)).toBe("allowed");
   });
 
   test("en producción sin SETUP_TOKEN la página no existe", () => {
-    expect(decideSetupAccess({ NODE_ENV: "production" }, undefined)).toBe("not_found");
-    expect(decideSetupAccess({ NODE_ENV: "production", SETUP_TOKEN: "" }, "x")).toBe("not_found");
+    expect(decideSetupAccess({ NODE_ENV: "production" }, false)).toBe("not_found");
+    expect(decideSetupAccess({ NODE_ENV: "production", SETUP_TOKEN: "" }, false)).toBe("not_found");
   });
 
-  test("en producción exige el token exacto", () => {
-    const env = { NODE_ENV: "production", SETUP_TOKEN: "token-falso-de-prueba" };
-    expect(decideSetupAccess(env, undefined)).toBe("token_required");
-    expect(decideSetupAccess(env, "token-falso-de-pruebx")).toBe("token_required");
-    expect(decideSetupAccess(env, "corto")).toBe("token_required");
-    expect(decideSetupAccess(env, "token-falso-de-prueba")).toBe("allowed");
+  test("con SETUP_TOKEN el asistente exige la autorización (cookie firmada), también fuera de producción", () => {
+    expect(decideSetupAccess({ NODE_ENV: "production", SETUP_TOKEN: "token-falso-de-prueba" }, false)).toBe("token_required");
+    expect(decideSetupAccess({ NODE_ENV: "development", SETUP_TOKEN: "token-falso-de-prueba" }, false)).toBe("token_required");
+    expect(decideSetupAccess({ NODE_ENV: "production", SETUP_TOKEN: "token-falso-de-prueba" }, true)).toBe("allowed");
+  });
+
+  test("el token se compara en tiempo constante y la cookie firmada caduca", () => {
+    expect(tokenMatches("token-falso-de-prueba", "token-falso-de-prueba")).toBe(true);
+    expect(tokenMatches("token-falso-de-prueba", "token-falso-de-pruebx")).toBe(false);
+    expect(tokenMatches("token-falso-de-prueba", "corto")).toBe(false);
+
+    const now = 1_000_000;
+    const cookie = signGate("token-falso-de-prueba", now + 60_000);
+    expect(verifyGate("token-falso-de-prueba", cookie, now)).toBe(true);
+    expect(verifyGate("token-falso-de-prueba", cookie, now + 60_000)).toBe(false);
+    expect(verifyGate("otro-token-falso-de-prueba", cookie, now)).toBe(false);
+    const flipped = cookie.slice(0, -1) + (cookie.endsWith("0") ? "1" : "0");
+    expect(verifyGate("token-falso-de-prueba", flipped, now)).toBe(false);
+    expect(verifyGate("token-falso-de-prueba", undefined, now)).toBe(false);
+  });
+
+  test("como máximo 5 intentos del token por minuto", () => {
+    const limiter = new SetupAttemptLimiter();
+    const t0 = 5_000_000;
+    for (let i = 0; i < 5; i++) expect(limiter.tryAttempt(t0 + i)).toBe(true);
+    expect(limiter.tryAttempt(t0 + 10)).toBe(false);
+    expect(limiter.tryAttempt(t0 + 59_999)).toBe(false);
+    expect(limiter.tryAttempt(t0 + 60_000)).toBe(true);
   });
 });
 

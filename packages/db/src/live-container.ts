@@ -25,6 +25,7 @@ import type {
   Project,
   RealtimePort,
   SecretsPort,
+  SecretsAdminPort,
   SegmentRepository,
   StageChangeRepository,
   PipelineStage,
@@ -64,6 +65,8 @@ import {
   DrizzleSecretRepository,
 } from "./repositories";
 import { seedFixtures as seedBaseFixtures } from "./seed";
+import { DrizzleSecretsPort } from "./secrets-port";
+import { InstanceRepository } from "./instance-repo";
 
 /** Canal simulado que usa el contenedor: el de mock más la ventana de atención de inbound. */
 export type LiveChannel = ChannelPort & {
@@ -83,8 +86,14 @@ export interface LiveContainerOptions {
   databaseUrl?: string;
   clock?: Clock;
   ids?: IdGenerator;
-  /** Obligatorio: el de desarrollo (DevSecretsPort) usa una clave fija y no debe elegirse en silencio. */
-  secrets: SecretsPort;
+  /**
+   * Puerto de secretos. Con `masterKey` se usa el real (`DrizzleSecretsPort`, cifrado sobre la base) y
+   * este campo no hace falta. Sin `masterKey`, es obligatorio: el de desarrollo (DevSecretsPort) usa
+   * una clave fija y no debe elegirse en silencio.
+   */
+  secrets?: SecretsPort;
+  /** Clave maestra de 32 bytes (ENCRYPTION_MASTER_KEY decodificada). Activa el puerto real de secretos. */
+  masterKey?: Buffer;
   channel?: LiveChannel;
   llm?: LLMPort;
   jobs?: JobPort;
@@ -130,6 +139,10 @@ export class LiveContainer implements ApplicationPorts {
   readonly documents: DocumentSearchPort;
   readonly dataSource: DataSourcePort;
   readonly secretsPort: SecretsPort;
+  /** Administración de secretos (escritura y metadatos). Null si el contenedor no tiene clave maestra. */
+  readonly secretsAdmin: SecretsAdminPort | null;
+  /** Estado de instalación, datos de instancia, canales y perfiles de IA (packages/db/src/instance-repo.ts). */
+  readonly instance: InstanceRepository;
   readonly clock: Clock;
   readonly ids: IdGenerator;
 
@@ -138,7 +151,7 @@ export class LiveContainer implements ApplicationPorts {
   constructor(
     readonly client: DbClient,
     ownsDb: boolean,
-    options: Omit<LiveContainerOptions, "pglite" | "databaseUrl"> & { secrets: SecretsPort },
+    options: Omit<LiveContainerOptions, "pglite" | "databaseUrl" | "secrets"> & { secrets: SecretsPort; masterKey?: Buffer },
   ) {
     this.ownsDb = ownsDb;
     const repos: DrizzleRepositories = createRepositories(client.db);
@@ -185,6 +198,9 @@ export class LiveContainer implements ApplicationPorts {
     this.documents = options.documents ?? new SimulatedDocumentSearch();
     this.dataSource = options.dataSource ?? new SimulatedDataSource({ clock: this.clock, stale: false });
     this.secretsPort = options.secrets;
+    const real = options.masterKey ? new DrizzleSecretsPort(client.db, options.masterKey) : null;
+    this.secretsAdmin = real;
+    this.instance = new InstanceRepository(client.db);
   }
 
   /** Cierra la base solo si la abrió este contenedor. */
@@ -296,8 +312,8 @@ function toTxRepos(repos: DrizzleRepositories): TxRepos {
  * como argumento y `withTenant` rechaza una organización no válida.
  */
 export async function createLiveContainer(options: LiveContainerOptions): Promise<LiveContainer> {
-  if (!options.secrets) {
-    throw new Error("createLiveContainer: falta el puerto de secretos (secrets)");
+  if (!options.secrets && !options.masterKey) {
+    throw new Error("createLiveContainer: falta el puerto de secretos (secrets) o la clave maestra (masterKey)");
   }
   if (options.databaseUrl !== undefined && options.pglite !== undefined) {
     throw new Error("createLiveContainer: usa pglite o databaseUrl, no ambos");
@@ -320,5 +336,7 @@ export async function createLiveContainer(options: LiveContainerOptions): Promis
     if (owned) await client.close();
     throw error;
   }
-  return new LiveContainer(client, owned, options);
+  // Con clave maestra, el puerto de secretos es el real sobre esta base (la conexión del contenedor).
+  const secrets = options.masterKey ? new DrizzleSecretsPort(client.db, options.masterKey) : options.secrets!;
+  return new LiveContainer(client, owned, { ...options, secrets });
 }

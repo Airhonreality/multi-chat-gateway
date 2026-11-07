@@ -69,6 +69,29 @@ export interface SecretsPort {
   get(ref: { organizationId: string; name: string }): Promise<string>;
 }
 
+/** Metadatos de un secreto: nunca el valor. Lo que puede mostrar la UI. */
+export interface SecretMeta {
+  name: string;
+  keyVersion: number;
+  fingerprint: string | null;
+  createdAt: Date;
+}
+
+/**
+ * Escritura y administración de secretos de nivel 1 (docs/06, sección 4.2). Solo lo usa la
+ * administración de la instancia (setup y pantallas de canales e IA). Nunca devuelve valores.
+ */
+export interface SecretsAdminPort {
+  /** Guarda un valor nuevo. Si había uno activo con el mismo nombre, lo revoca en la misma transacción. */
+  put(
+    ref: { organizationId: string; name: string },
+    plaintext: string,
+    actor: { membershipId: string | null },
+  ): Promise<{ replaced: boolean; fingerprint: string; keyVersion: number }>;
+  meta(ref: { organizationId: string; name: string }): Promise<SecretMeta | null>;
+  revoke(ref: { organizationId: string; name: string }): Promise<boolean>;
+}
+
 export interface Clock {
   now(): Date;
 }

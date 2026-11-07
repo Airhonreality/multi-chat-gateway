@@ -44,4 +44,16 @@ export const E2E_SERVERS = {
   live: "http://localhost:3009",
   // DATA_MODE=live sobre Postgres real (DATABASE_URL). Solo existe si DATABASE_URL está definida.
   livePg: "http://localhost:3010",
+  // E13: instalación desde cero (asistente, canales, IA). Base propia (E2E_SETUP_DB_NAME), token de prueba.
+  setupPg: "http://localhost:3011",
 } as const;
+
+/** Base de datos de la instalación E2E. La prueba la recrea al empezar; no es la base de desarrollo. */
+export const E2E_SETUP_DB_NAME = "agency_e2e_setup";
+
+/** Misma URL de Postgres, otra base (solo cambia el nombre de la base). */
+export function withDatabaseName(url: string, name: string): string {
+  const target = new URL(url);
+  target.pathname = `/${name}`;
+  return target.toString();
+}

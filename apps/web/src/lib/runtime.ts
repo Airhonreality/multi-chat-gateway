@@ -1,6 +1,6 @@
 import { loadEnv } from "@agency/core";
-import { createLiveContainer, type LiveContainer } from "@agency/db";
-import { bootMock, DevSecretsPort, type MockContainer } from "@agency/mock";
+import { createLiveContainer, parseMasterKey, type LiveContainer } from "@agency/db";
+import { bootMock, type MockContainer } from "@agency/mock";
 import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
 
 /**
@@ -48,9 +48,9 @@ async function buildRuntime(): Promise<AppRuntime> {
   if (env.mode === "live") {
     const container = await createLiveContainer({
       databaseUrl: env.data.DATABASE_URL,
-      // Secretos de desarrollo en memoria: el puerto definitivo (cifrado con ENCRYPTION_MASTER_KEY
-      // persistido) es parte de E12 (ver docs/decisions/e6-jobs-realtime.md).
-      secrets: new DevSecretsPort(),
+      // Secretos de nivel 1 cifrados en la tabla `secrets` (DrizzleSecretsPort, AES-256-GCM con la
+      // clave maestra de nivel 0). Una clave mal formada impide arrancar en live.
+      masterKey: parseMasterKey(env.data.ENCRYPTION_MASTER_KEY),
       // sse: el contenedor usa su bus en proceso. ably: adaptador de Ably (docs/03-mensajeria.md §6).
       realtime: realtimeFromEnv(realtimeMode, { DATA_MODE: env.data.DATA_MODE, ABLY_API_KEY: env.data.ABLY_API_KEY }),
     });

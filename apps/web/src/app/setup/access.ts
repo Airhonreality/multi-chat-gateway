@@ -1,24 +1,45 @@
 import { Buffer } from "node:buffer";
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 /**
- * Acceso a /setup. Fuera de producción la página es libre (es solo lectura). En producción:
- * - sin SETUP_TOKEN configurado, la página no existe (404);
- * - con SETUP_TOKEN, hace falta `?token=` igual al valor, comparado en tiempo constante;
- * - sin token válido se muestra el formulario para introducirlo.
+ * Acceso a /setup (docs/06, sección 3.2 paso 2).
+ * - Con SETUP_TOKEN definido, el asistente exige el token. Se introduce una vez en el formulario de
+ *   la página y el servidor responde con una cookie firmada (ver gate.ts), así el token no viaja en
+ *   la URL ni en cada formulario.
+ * - Sin SETUP_TOKEN: fuera de producción el asistente está libre; en producción no existe (404).
  */
 export type SetupAccess = "allowed" | "token_required" | "not_found";
 
 export function decideSetupAccess(
-  env: { NODE_ENV?: string; SETUP_TOKEN?: string },
-  provided: string | undefined,
+  env: { NODE_ENV?: string | undefined; SETUP_TOKEN?: string | undefined },
+  gateOpen: boolean,
 ): SetupAccess {
-  if (env.NODE_ENV !== "production") return "allowed";
-  const expected = env.SETUP_TOKEN;
-  if (!expected) return "not_found";
-  if (!provided) return "token_required";
+  if (env.SETUP_TOKEN) return gateOpen ? "allowed" : "token_required";
+  return env.NODE_ENV === "production" ? "not_found" : "allowed";
+}
+
+/** Comparación en tiempo constante de dos cadenas. */
+export function tokenMatches(expected: string, provided: string): boolean {
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
-  if (a.length !== b.length) return "token_required";
-  return timingSafeEqual(a, b) ? "allowed" : "token_required";
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+export const SETUP_GATE_COOKIE = "agency_setup_gate";
+/** Tiempo que dura la autorización del asistente tras introducir el token. */
+export const SETUP_GATE_TTL_MS = 30 * 60 * 1000;
+
+/** Valor de la cookie: `<expiración ms>.<HMAC-SHA256 hex>`. La clave es el propio SETUP_TOKEN. */
+export function signGate(token: string, expiresAt: number): string {
+  const mac = createHmac("sha256", token).update(`setup-gate:${expiresAt}`).digest("hex");
+  return `${expiresAt}.${mac}`;
+}
+
+export function verifyGate(token: string, cookieValue: string | undefined, now: number): boolean {
+  if (!cookieValue) return false;
+  const [exp, mac] = cookieValue.split(".");
+  const expiresAt = Number(exp);
+  if (!exp || !mac || !Number.isFinite(expiresAt) || expiresAt <= now) return false;
+  return tokenMatches(signGate(token, expiresAt).split(".")[1]!, mac);
 }

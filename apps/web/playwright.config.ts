@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { E2E_SERVERS } from "./tests/e2e/helpers";
+import { E2E_SERVERS, E2E_SETUP_DB_NAME, withDatabaseName } from "./tests/e2e/helpers";
 
 /**
  * E2E contra DATA_MODE=mock. MOCK_SCENARIO se fija al arrancar cada servidor (un puerto por
@@ -21,17 +21,39 @@ const DATA_MODE_ENV = {
  */
 const PG_URL = process.env.DATABASE_URL?.trim() || undefined;
 
+/** Clave maestra de PRUEBA (32 bytes de "0123...f"). No es real: solo cifra datos de las pruebas E2E. */
+const TEST_MASTER_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
 const LIVE_PG_ENV = {
   DATA_MODE: "live",
   APP_URL: E2E_SERVERS.livePg,
   DATABASE_URL: PG_URL ?? "",
-  ENCRYPTION_MASTER_KEY: "prueba-no-real-prueba-no-real-prueba=",
+  ENCRYPTION_MASTER_KEY: TEST_MASTER_KEY,
   AUTH_SECRET: "prueba-no-real-prueba-no-real-prueba",
   INNGEST_SIGNING_KEY: "prueba-no-real",
   INNGEST_EVENT_KEY: "prueba-no-real",
   ABLY_API_KEY: "prueba-no-real",
   ABLY_PUBLIC_KEY: "prueba-no-real",
   ABLY_SECRET: "prueba-no-real",
+};
+
+/**
+ * Instalación desde cero (E13): base E2E_SETUP_DB_NAME, token de instalación de prueba y sondas de
+ * secretos con doble (SECRET_PROBE_DOUBLE; no llega a ningún proveedor).
+ */
+const SETUP_PG_ENV = {
+  DATA_MODE: "live",
+  APP_URL: E2E_SERVERS.setupPg,
+  DATABASE_URL: PG_URL ? withDatabaseName(PG_URL, E2E_SETUP_DB_NAME) : "",
+  ENCRYPTION_MASTER_KEY: TEST_MASTER_KEY,
+  AUTH_SECRET: "prueba-no-real-prueba-no-real-prueba",
+  INNGEST_SIGNING_KEY: "prueba-no-real",
+  INNGEST_EVENT_KEY: "prueba-no-real",
+  ABLY_API_KEY: "prueba-no-real",
+  ABLY_PUBLIC_KEY: "prueba-no-real",
+  ABLY_SECRET: "prueba-no-real",
+  SETUP_TOKEN: "token-de-prueba-e13-no-real-0123456789",
+  SECRET_PROBE_DOUBLE: "1",
 };
 
 const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | null; env?: Record<string, string> }> = [
@@ -45,12 +67,14 @@ const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | nul
   { key: "capturaEnvioDesconocido", scenario: "envio-desconocido" },
   { key: "operador", scenario: null, env: { MOCK_SESSION_ROLE: "operador" } },
   { key: "livePg", scenario: null, env: LIVE_PG_ENV },
+  { key: "setupPg", scenario: null, env: SETUP_PG_ENV },
   {
     key: "live",
     scenario: null,
     env: {
       DATA_MODE: "live",
       DATABASE_URL: "postgres://prueba-no-real/prueba",
+      // Clave deliberadamente inválida: /setup debe listarla por nombre (setup-page.spec.ts).
       ENCRYPTION_MASTER_KEY: "prueba-no-real-prueba-no-real-prueba=",
       AUTH_SECRET: "prueba-no-real-prueba-no-real-prueba",
       INNGEST_SIGNING_KEY: "prueba-no-real",
@@ -79,12 +103,13 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
   ],
-  webServer: SERVER_ENVS.filter(({ key }) => key !== "livePg" || PG_URL !== undefined).map(({ key, scenario, env }) => {
+  webServer: SERVER_ENVS.filter(({ key }) => (key !== "livePg" && key !== "setupPg") || PG_URL !== undefined).map(({ key, scenario, env }) => {
     const port = new URL(E2E_SERVERS[key]).port;
     return {
       command: `pnpm exec next dev --port ${port}`,
       // El servidor live no tiene adaptadores: su raíz respondería 500. /api/inbox responde 401 (aceptado por Playwright).
-      url: E2E_SERVERS[key] + (env?.DATA_MODE === "live" ? "/api/inbox" : ""),
+      // setupPg: /acceso no toca la base sin sesión, así la comprobación no crea nada antes de la prueba.
+      url: E2E_SERVERS[key] + (key === "setupPg" ? "/acceso" : env?.DATA_MODE === "live" ? "/api/inbox" : ""),
       env: {
         ...DATA_MODE_ENV,
         NEXT_DIST_DIR: `.next/e2e-${port}`,

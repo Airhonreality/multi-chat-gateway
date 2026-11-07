@@ -113,7 +113,16 @@ Tabla `secrets` (ver `02-datos.md`, sección 2). Cada valor se cifra con AES-256
 ### 4.3 Clave maestra
 
 - **Pérdida de la clave maestra significa pérdida de todos los secretos de nivel 1.** El cliente debe guardarla en un gestor de contraseñas. El asistente lo recuerda al generarla.
-- **Rotación:** `pnpm secrets:rotate-master`. Genera una clave nueva, re-cifra todas las filas con la nueva `key_version` en lotes y, al terminar, pide retirar la clave anterior de Vercel. Es un procedimiento explícito y no se ejecuta desde la UI con un clic.
+- **Rotación:** procedimiento explícito, con tres pasos (`scripts/rotate-master-key.ts`, E13). No se ejecuta desde la UI con un clic.
+  1. Generar la clave nueva en un fichero **fuera del repositorio** (modo 0600). No se imprime:
+     `pnpm secrets:rotate-master generate --out ~/clave-nueva.txt`
+  2. Re-cifrar con la clave actual en `ENCRYPTION_MASTER_KEY` (y su versión en `ENCRYPTION_MASTER_KEY_VERSION`, por defecto 1). Primero, simulación:
+     `DATABASE_URL=… ENCRYPTION_MASTER_KEY=… pnpm secrets:rotate-master run --new-key-file ~/clave-nueva.txt --dry-run`
+     Después, la rotación real (lotes de 100 por defecto, reanudable: volver a ejecutarlo procesa solo lo pendiente):
+     `DATABASE_URL=… ENCRYPTION_MASTER_KEY=… pnpm secrets:rotate-master run --new-key-file ~/clave-nueva.txt`
+     El script verifica que todas las filas descifran con la clave nueva. Si la verificación no pasa, no pide nada más.
+  3. Solo después de una verificación correcta: poner `ENCRYPTION_MASTER_KEY` y `ENCRYPTION_MASTER_KEY_VERSION` (= la versión nueva, que el script indica) en Vercel, desplegar, comprobar `/admin/health`, guardar la clave nueva en el gestor de contraseñas, borrar el fichero local y retirar la clave anterior. El script pide escribir `RETIRAR` al final si hay terminal. No borra nada por su cuenta.
+  Requisitos: `DATABASE_URL` de un rol con BYPASSRLS o superusuario (la tabla `secrets` tiene RLS forzada; sin ello vería cero filas). No cambiar `ENCRYPTION_MASTER_KEY` antes de terminar: las filas que quedan con la versión anterior no se descifrarían.
 - No se almacena la clave maestra en la base de datos, ni cifrada ni en claro.
 
 ### 4.4 Redacción

@@ -121,6 +121,47 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm depcruise
 
+  test-pg:
+    name: pruebas contra Postgres 17 (db y web)
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Credenciales de prueba: solo para este servicio efímero del workflow. No son secretos de ningún
+    # entorno; la base se descarta al terminar el job.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: agency_ci
+          POSTGRES_PASSWORD: agency_ci_prueba_no_real
+          POSTGRES_DB: agency_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agency_ci -d agency_ci"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://agency_ci:agency_ci_prueba_no_real@localhost:5432/agency_ci
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # PG_REQUIRED=1 (fijado por el script): sin DATABASE_URL la prueba falla en lugar de saltarse.
+      - name: Pruebas de Postgres del paquete db
+        run: pnpm --filter @agency/db test:pg
+      - name: Instalar Chromium para Playwright
+        run: pnpm --filter web exec playwright install --with-deps chromium
+      - name: Pruebas de Postgres de web (sesión live y webhook)
+        run: pnpm --filter web exec playwright test auth-live-session webhook-live-pg
+
   gitleaks:
     name: detección de secretos (gitleaks)
     runs-on: ubuntu-latest

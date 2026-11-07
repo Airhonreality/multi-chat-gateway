@@ -1,0 +1,31 @@
+#!/usr/bin/env sh
+# Pre-commit (E13, hallazgo 17 del plan): detección de secretos con gitleaks sobre lo que se va a
+# confirmar. Activación: `pnpm setup:hooks` (git config core.hooksPath .githooks).
+#
+# Si gitleaks no está instalado, avisa con instrucciones y deja pasar el commit. La ausencia del
+# binario no bloquea el trabajo local; el CI (job "gitleaks" en .github/workflows/ci.yml) sí lo exige.
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks no está instalado; no se han buscado secretos en local." >&2
+  echo "  Instálalo desde https://github.com/gitleaks/gitleaks/releases y colócalo en el PATH" >&2
+  echo "  (p. ej. ~/.local/bin/gitleaks). El CI lo ejecuta en cada push y pull request." >&2
+  exit 0
+fi
+
+ROOT=$(git rev-parse --show-toplevel) || exit 1
+CONFIG="$ROOT/.gitleaks.toml"
+
+if gitleaks git --help >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --no-banner --config "$CONFIG"
+else
+  # gitleaks anterior a 8.19: el subcomando `protect` hace lo mismo sobre lo preparado.
+  gitleaks protect --staged --redact --no-banner --config "$CONFIG"
+fi
+status=$?
+
+if [ "$status" -ne 0 ]; then
+  echo "pre-commit: gitleaks ha encontrado posibles secretos. El commit no se ha creado." >&2
+  echo "  Quita el valor del cambio (y, si era real, rótalo). Para un falso positivo, añádelo a .gitleaks.toml con justificación." >&2
+  exit "$status"
+fi
+exit 0

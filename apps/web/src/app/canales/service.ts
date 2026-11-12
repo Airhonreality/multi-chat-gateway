@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { randomUUID, randomBytes } from "node:crypto";
 import type { SecretsAdminPort, SecretsPort } from "@agency/core";
-import type { ChannelRow, InstanceRepository } from "@agency/db";
+import type { ChannelRow, GatewayRepository, InstanceRepository } from "@agency/db";
 import { CLOUD_API_CAPABILITIES } from "@agency/channel-cloud-api";
 import { SECRET_DEFINITIONS, type SecretName } from "@/lib/secrets/catalog";
 import type { ProbeResult, SecretProbes } from "@/lib/secrets/probes";
@@ -16,6 +17,7 @@ import type { ProbeResult, SecretProbes } from "@/lib/secrets/probes";
 
 export interface ChannelDeps {
   instance: InstanceRepository;
+  gateways: GatewayRepository;
   secrets: SecretsAdminPort;
   secretsRead: SecretsPort;
   probes: SecretProbes;
@@ -49,6 +51,63 @@ export const CloudApiInput = z.object({
   appSecret: z.string().trim().min(1, "Falta el App Secret.").max(128),
   verifyToken: z.string().trim().min(1, "Falta el verify token.").max(128),
 });
+
+/** Capacidades del canal Baileys (ola 2: solo texto de salida). */
+export const BAILEYS_CAPABILITIES = { text: true } as const satisfies object;
+
+export const BaileysGatewayInput = z.object({
+  displayName: z.string().trim().min(2, "Pon un nombre al gateway.").max(80),
+});
+
+export interface BaileysGatewayResult {
+  channelId: string;
+  gatewayId: string;
+  secretName: string;
+  fingerprint: string;
+  keyVersion: number;
+  /** Valor del secreto compartido en texto plano. Solo se devuelve una vez, tras la creación. */
+  sharedSecret: string;
+}
+
+/**
+ * Alta del gateway Baileys local: genera el id del gateway y un secreto compartido de alta entropía,
+ * guarda el secreto cifrado como `gateway.<id>.shared_secret` y crea canal + gateway en una sola
+ * transacción (gateway-repo.createBaileysGateway). El valor del secreto nunca vuelve a la UI.
+ */
+export async function createBaileysGateway(
+  deps: ChannelDeps,
+  ctx: ChannelContext,
+  raw: unknown,
+): Promise<ChannelStepResult<BaileysGatewayResult>> {
+  const parsed = BaileysGatewayInput.safeParse(raw);
+  if (!parsed.success) return { ok: false, error: "Revisa los datos marcados.", fields: firstIssues(parsed.error) };
+  const input = parsed.data;
+
+  const existing = (await deps.instance.channelsOf(ctx.organizationId)).find((c) => c.provider === "baileys-gateway");
+  if (existing) return { ok: false, error: "Ya existe un gateway Baileys en esta instancia." };
+
+  const gatewayId = randomUUID();
+  const sharedSecret = randomBytes(32).toString("base64url");
+  const secretName = `gateway.${gatewayId}.shared_secret`;
+  const put = await deps.secrets.put({ organizationId: ctx.organizationId, name: secretName }, sharedSecret, { membershipId: ctx.membershipId });
+
+  const { channelId } = await deps.gateways.createBaileysGateway({
+    organizationId: ctx.organizationId,
+    membershipId: ctx.membershipId,
+    gatewayId,
+    displayName: input.displayName,
+    capabilities: BAILEYS_CAPABILITIES,
+    secretName,
+  });
+  await deps.instance.addChannelHealthEvent(
+    ctx.organizationId,
+    channelId,
+    "gateway.created",
+    { gatewayId, provider: "baileys-gateway" },
+    ctx.membershipId,
+  );
+  return { ok: true, value: { channelId, gatewayId, secretName, fingerprint: put.fingerprint, keyVersion: put.keyVersion, sharedSecret } };
+}
 
 export interface ChannelStepResult<T = Record<string, never>> {
   ok: boolean;

@@ -2,9 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { adminGate, gateError } from "@/lib/secrets/admin";
+import { isLiveContainer } from "@/lib/runtime";
 import type { ActionState } from "@/app/setup/state";
-import { checkChannelHealth, createCloudApiChannel, rotateCredential, type ChannelContext, type ChannelDeps } from "./service";
-import type { ChannelFormState } from "./state";
+import { checkChannelHealth, createBaileysGateway, createCloudApiChannel, rotateCredential, type ChannelContext, type ChannelDeps } from "./service";
+import type { ChannelFormState, BaileysGatewayState } from "./state";
 
 /*
  * Acciones de /canales. Cada una vuelve a comprobar la sesión con `admin:manage` (la página no basta).
@@ -13,14 +14,35 @@ import type { ChannelFormState } from "./state";
 
 function depsFrom(gate: Awaited<ReturnType<typeof adminGate>>): { deps: ChannelDeps; ctx: ChannelContext } | null {
   if (gate.kind !== "ok") return null;
+  if (!isLiveContainer(gate.container)) return null;
   return {
     deps: {
       instance: gate.container.instance,
+      gateways: gate.container.gateways,
       secrets: gate.secrets,
       secretsRead: gate.container.secretsPort,
       probes: gate.probes,
     },
     ctx: { organizationId: gate.session.organizationId, membershipId: gate.session.membershipId },
+  };
+}
+
+export async function createBaileysGatewayAction(_prev: BaileysGatewayState, formData: FormData): Promise<BaileysGatewayState> {
+  const gate = await adminGate();
+  const ctx = depsFrom(gate);
+  if (!ctx) return { ok: false, error: gateError(gate as Exclude<typeof gate, { kind: "ok" }>) };
+  const result = await createBaileysGateway(ctx.deps, ctx.ctx, { displayName: String(formData.get("displayName") ?? "") });
+  revalidatePath("/canales");
+  if (!result.ok) return { ok: false, error: result.error, ...(result.fields ? { fields: result.fields } : {}), values: { displayName: String(formData.get("displayName") ?? "") } };
+  const value = result.value;
+  if (!value) return { ok: false, error: "No se pudo crear el gateway." };
+  return {
+    ok: true,
+    detail: "Gateway Baileys dado de alta. Secreto compartido guardado cifrado como gateway.<id>.shared_secret; copia el valor abajo antes de continuar.",
+    fingerprint: value.fingerprint,
+    keyVersion: value.keyVersion,
+    sharedSecret: value.sharedSecret,
+    values: { displayName: String(formData.get("displayName") ?? "") },
   };
 }
 

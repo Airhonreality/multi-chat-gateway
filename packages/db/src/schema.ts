@@ -369,6 +369,45 @@ export const gateways = pgTable("gateways", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** Estados de un comando de envío al gateway (packages/channel-baileys-client, command-store.ts). */
+export const gatewayCommandStatusEnum = pgEnum("gateway_command_status", [
+  "queued",
+  "delivered",
+  "sent",
+  "unknown",
+  "rejected",
+  "cancelled",
+]);
+
+/**
+ * Cola de envíos hacia el gateway local (respaldo por consulta, docs/03 §7.3). `id` es el clientRef del
+ * mensaje. El texto se borra al recibir el acuse: la cola no conserva el contenido enviado.
+ */
+export const gatewayCommands = pgTable(
+  "gateway_commands",
+  {
+    id: uuid("id").primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
+    gatewayId: uuid("gateway_id")
+      .notNull()
+      .references(() => gateways.id, { onDelete: "cascade" }),
+    jid: text("jid").notNull(),
+    text: text("text"),
+    status: gatewayCommandStatusEnum("status").notNull().default("queued"),
+    providerMessageId: text("provider_message_id"),
+    errorCode: text("error_code"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    ackedAt: timestamp("acked_at", { withTimezone: true }),
+  },
+  (t) => [index("gateway_commands_gateway_status_idx").on(t.gatewayId, t.status, t.createdAt)],
+);
+
 /* ------------------------------------------------------------------ */
 /*  Sección 3: Contactos y conversaciones                             */
 /* ------------------------------------------------------------------ */
@@ -1043,6 +1082,7 @@ export const schema = {
   channels,
   channelHealthEvents,
   gateways,
+  gatewayCommands,
   contacts,
   contactIdentities,
   conversations,

@@ -37,7 +37,7 @@ export function SecretForm({ name, configured, fingerprint, keyVersion, action: 
       {extra.map(([key, val]) => (
         <input key={key} type="hidden" name={key} value={val} />
       ))}
-      <p style={{ margin: "4px 0" }}>
+      <p className="my-1">
         <strong>{def.label}</strong>{" "}
         {configured ? (
           <span data-state="configurado">
@@ -47,7 +47,7 @@ export function SecretForm({ name, configured, fingerprint, keyVersion, action: 
           <span data-state="pendiente">· Pendiente</span>
         )}
       </p>
-      <p style={{ margin: "4px 0", fontSize: 13 }}>{def.help}</p>
+      <p className="my-1 text-sm">{def.help}</p>
       <label htmlFor={id}>Valor</label>{" "}
       <input
         id={id}
@@ -65,7 +65,7 @@ export function SecretForm({ name, configured, fingerprint, keyVersion, action: 
         Guardar
       </button>
       {state.ok && state.detail ? (
-        <p role="status" data-result="ok" style={{ margin: "4px 0" }}>
+        <p role="status" data-result="ok" className="my-1">
           {state.detail}
           {state.fingerprint ? ` Guardado con huella ${state.fingerprint}.` : ""}
         </p>

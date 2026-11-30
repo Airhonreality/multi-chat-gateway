@@ -227,7 +227,7 @@ export class InstanceRepository {
   }
 
   async createChannel(
-    input: { organizationId: string; provider: "cloud-api"; displayName: string; externalAccountId: string; capabilities: object; status: "active" | "connecting" },
+    input: { organizationId: string; provider: "cloud-api" | "baileys-gateway"; displayName: string; externalAccountId: string; capabilities: object; status: "active" | "connecting" },
     membershipId: string | null,
   ): Promise<string> {
     return withTenant(this.db, input.organizationId, async (tx) => {

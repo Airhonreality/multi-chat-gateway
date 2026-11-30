@@ -125,7 +125,7 @@ export function ConversationList({
                 <span
                   aria-label={strings.inbox.windowClosed}
                   title={strings.inbox.windowClosed}
-                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500"
+                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-muted"
                 />
               )}
             </li>

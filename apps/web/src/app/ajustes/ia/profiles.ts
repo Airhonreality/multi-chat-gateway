@@ -28,7 +28,7 @@ export const AI_SETTING_KEY = "ai";
 export interface AiSettings {
   provider: AiProvider;
   profile: AiProfile;
-  /** Presupuesto diario de IA en USD (no se aplica en el núcleo todavía; ver el informe de la ola). */
+  /** Presupuesto diario de IA en USD. Se inyecta en el núcleo en cada ejecución (apps/web/src/lib/ai-config.ts). */
   dailyBudgetUsd: number;
 }
 

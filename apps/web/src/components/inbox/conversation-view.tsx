@@ -93,7 +93,7 @@ export function ConversationView({
       </div>
 
       {conversation.automodeConflict && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-3 text-sm text-destructive">
           <div>
             <p className="font-medium">{strings.conversation.automodeConflictTitle}</p>
             <p className="text-xs">{strings.conversation.automodeConflict}</p>
@@ -192,7 +192,7 @@ function MessageBubble({
     delivered: "text-muted-foreground",
     read: "text-primary",
     failed: "text-destructive",
-    unknown: "text-amber-600",
+    unknown: "text-muted-foreground",
   };
 
   return (
@@ -220,7 +220,7 @@ function MessageBubble({
         <p>{message.text}</p>
 
         {message.draftStatus === "pending" && (
-          <div className="mt-2 space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900">
+          <div className="mt-2 space-y-2 rounded-md border border-muted bg-muted/30 p-2 text-destructive">
             <p className="text-xs font-medium">{strings.conversation.draftPending}</p>
             <p className="text-xs">{strings.conversation.draftPendingHint}</p>
             <div className="flex gap-2">
@@ -255,7 +255,7 @@ function MessageBubble({
             )}
             {message.status === "unknown" && (
               <>
-                <span className="text-[10px] text-amber-600">{strings.conversation.sendUnknownHint}</span>
+                <span className="text-[10px] text-muted-foreground">{strings.conversation.sendUnknownHint}</span>
                 <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onRetry}>
                   {strings.conversation.checkStatus}
                 </Button>

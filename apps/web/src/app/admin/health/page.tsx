@@ -57,7 +57,7 @@ export default async function AdminHealthPage() {
   if (!decideAccess(session, "admin:manage").allowed) notFound();
   const r = await currentReport();
   return (
-    <main style={{ padding: "24px", fontFamily: "system-ui, sans-serif", maxWidth: 880 }}>
+    <main className="p-6 max-w-3xl mx-auto font-sans">
       <h1>Salud de la instancia</h1>
       <p>Comprobado: <time dateTime={r.checkedAt}>{r.checkedAt}</time></p>
 

@@ -30,7 +30,8 @@ import type {
   StageChangeRepository,
   PipelineStage,
 } from "@agency/core";
-import type { ChannelCapabilities } from "@agency/contracts";
+import type { ChannelCapabilities, ChannelProvider } from "@agency/contracts";
+import { BaileysGatewayChannel, type GatewayCommandStore } from "@agency/channel-baileys-client";
 import {
   CHANNELS,
   CONVERSATIONS,
@@ -45,8 +46,16 @@ import {
   fixtureMessagesFor,
   type ConversationFixture,
 } from "@agency/mock";
-import { type Db, type DbClient, openDatabase, openPostgres } from "./connection";
+import { and, eq } from "drizzle-orm";
+import {
+  type Db,
+  type DbClient,
+  openDatabase,
+  openPostgres,
+  withTenant,
+} from "./connection";
 import { migrateDatabase } from "./migrate";
+import * as schema from "./schema";
 import {
   type DrizzleRepositories,
   createRepositories,
@@ -67,6 +76,7 @@ import {
 import { seedFixtures as seedBaseFixtures } from "./seed";
 import { DrizzleSecretsPort } from "./secrets-port";
 import { InstanceRepository } from "./instance-repo";
+import { GatewayRepository, type GatewayCommandStoreDb } from "./gateway-repo";
 
 /** Canal simulado que usa el contenedor: el de mock más la ventana de atención de inbound. */
 export type LiveChannel = ChannelPort & {
@@ -143,6 +153,12 @@ export class LiveContainer implements ApplicationPorts {
   readonly secretsAdmin: SecretsAdminPort | null;
   /** Estado de instalación, datos de instancia, canales y perfiles de IA (packages/db/src/instance-repo.ts). */
   readonly instance: InstanceRepository;
+  /** Gateways Baileys: alta, latidos, salud y QR (packages/db/src/gateway-repo.ts). */
+  readonly gateways: GatewayRepository;
+  /** Cola de comandos de envío hacia los gateways (implementa GatewayCommandStore). */
+  readonly gatewayCommands: GatewayCommandStoreDb;
+  /** Canal Baileys para envíos por WhatsApp no oficial. Null hasta que se necesite (se crea bajo demanda). */
+  baileysChannel: BaileysGatewayChannel | null;
   readonly clock: Clock;
   readonly ids: IdGenerator;
 
@@ -201,11 +217,36 @@ export class LiveContainer implements ApplicationPorts {
     const real = options.masterKey ? new DrizzleSecretsPort(client.db, options.masterKey) : null;
     this.secretsAdmin = real;
     this.instance = new InstanceRepository(client.db);
+    this.gateways = new GatewayRepository(client.db);
+    this.gatewayCommands = this.gateways.commandStore();
+    this.baileysChannel = null;
   }
 
   /** Cierra la base solo si la abrió este contenedor. */
   async close(): Promise<void> {
     if (this.ownsDb) await this.client.close();
+  }
+
+  /**
+   * Devuelve el canal de envío para el proveedor indicado. `baileys-gateway` devuelve el canal
+   * Baileys (creado bajo demanda con el store de comandos de la base y un resolveTarget que consulta
+   * contact_identities); cualquier otro proveedor devuelve el canal por defecto (`channel`) si su id
+   * coincide, o null si no lo gestiona este contenedor. El canal simulado sigue siendo el default
+   * cuando no hay gateway Baileys.
+   */
+  getChannelFor(provider: ChannelProvider): ChannelPort | null {
+    if (provider === "baileys-gateway") {
+      if (!this.baileysChannel) {
+        this.baileysChannel = createBaileysChannel({
+          client: this.client,
+          store: this.gatewayCommands,
+          clock: this.clock,
+        });
+      }
+      return this.baileysChannel;
+    }
+    if (this.channel.id === provider) return this.channel;
+    return null;
   }
 
   /**
@@ -304,6 +345,61 @@ function toTxRepos(repos: DrizzleRepositories): TxRepos {
     quotes: repos.quotes,
     aiDrafts: repos.aiDrafts,
   };
+}
+
+/** Opciones para crear un canal Baileys cuyo resolveTarget consulta contact_identities en la base. */
+export interface CreateBaileysChannelOptions {
+  client: DbClient;
+  store: GatewayCommandStore;
+  clock: Clock;
+  ackTimeoutMs?: number;
+  pollIntervalMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Instancia un `BaileysGatewayChannel` cuyo `resolveTarget` resuelve la conversación a su destino de
+ * WhatsApp desde la base: canal de la conversación -> gateway activo (`online`) de ese canal ->
+ * `contact_identities` (channel_id + contact_id) como jid. Devuelve null si no hay target.
+ */
+export function createBaileysChannel(options: CreateBaileysChannelOptions): BaileysGatewayChannel {
+  const { client, store, clock, ackTimeoutMs, pollIntervalMs, sleep } = options;
+  return new BaileysGatewayChannel({
+    store,
+    clock,
+    ...(ackTimeoutMs !== undefined ? { ackTimeoutMs } : {}),
+    ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
+    ...(sleep !== undefined ? { sleep } : {}),
+    resolveTarget: async ({ organizationId, conversationId }) => {
+      return withTenant(client.db, organizationId, async (tx) => {
+        const [conv] = await tx
+          .select({ channelId: schema.conversations.channelId, contactId: schema.conversations.contactId })
+          .from(schema.conversations)
+          .where(and(eq(schema.conversations.id, conversationId), eq(schema.conversations.organizationId, organizationId)))
+          .limit(1);
+        if (!conv || !conv.contactId) return null;
+        const [gateway] = await tx
+          .select({ id: schema.gateways.id })
+          .from(schema.gateways)
+          .where(
+            and(
+              eq(schema.gateways.channelId, conv.channelId),
+              eq(schema.gateways.organizationId, organizationId),
+              eq(schema.gateways.status, "online"),
+            ),
+          )
+          .limit(1);
+        if (!gateway) return null;
+        const [identity] = await tx
+          .select({ externalId: schema.contactIdentities.externalId })
+          .from(schema.contactIdentities)
+          .where(and(eq(schema.contactIdentities.channelId, conv.channelId), eq(schema.contactIdentities.contactId, conv.contactId)))
+          .limit(1);
+        if (!identity) return null;
+        return { organizationId, channelId: conv.channelId, gatewayId: gateway.id, jid: identity.externalId };
+      });
+    },
+  });
 }
 
 /**

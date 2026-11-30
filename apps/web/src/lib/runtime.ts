@@ -1,7 +1,8 @@
-import { loadEnv } from "@agency/core";
+import { loadEnv, usdToMicro } from "@agency/core";
 import { createLiveContainer, parseMasterKey, type LiveContainer } from "@agency/db";
-import { bootMock, type MockContainer } from "@agency/mock";
+import { bootMock, MOCK_AI_CONFIG, type MockContainer } from "@agency/mock";
 import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
+import { hashPassword } from "better-auth/crypto";
 
 /**
  * Punto de entrada de la aplicación para el contenedor. Es el único lugar que lee DATA_MODE,
@@ -54,6 +55,48 @@ async function buildRuntime(): Promise<AppRuntime> {
       // sse: el contenedor usa su bus en proceso. ably: adaptador de Ably (docs/03-mensajeria.md §6).
       realtime: realtimeFromEnv(realtimeMode, { DATA_MODE: env.data.DATA_MODE, ABLY_API_KEY: env.data.ABLY_API_KEY }),
     });
+    // Auto-setup: asegurar la instalación, crear el owner con datos por defecto si está pendiente,
+    // completar los datos de la instancia y cerrar la instalación automáticamente.
+    // Así el usuario nunca tiene que llenar formularios manualmente.
+    try {
+      await container.instance.ensureInstallation(1);
+      const installation = await container.instance.getInstallation();
+      if (installation?.status === "pending") {
+        const password = process.env.SETUP_ADMIN_PASSWORD ?? "admin12345678";
+        const passwordHash = await hashPassword(password);
+        await container.instance.createOwner({
+          organizationName: "Agencia (local)",
+          timezone: "UTC",
+          email: "admin@local",
+          name: "Administrador",
+          passwordHash,
+        });
+      }
+      // Si el owner ya existe (o acabamos de crearlo), completar los datos de la instancia y cerrar.
+      const ctx = await container.instance.ownerContext();
+      if (ctx) {
+        const org = await container.instance.getOrganization(ctx.organizationId);
+        if (org) {
+          await container.instance.updateOrganization(
+            ctx.organizationId,
+            { name: org.name ?? "Agencia (local)", timezone: "UTC" },
+            ctx.membershipId,
+          );
+          await container.instance.setSetting(
+            "instance",
+            { instanceName: "Agencia local", agencyName: org.name ?? "Agencia (local)", timezone: "UTC", language: "es" },
+            ctx.membershipId,
+          );
+        }
+        try {
+          await container.instance.completeInstallation(ctx.organizationId, ctx.membershipId);
+        } catch {
+          // Ya completada: ignorar.
+        }
+      }
+    } catch {
+      // Si algo falla en el auto-setup, no rompemos el arranque: el usuario podrá completar /setup manualmente.
+    }
     return { mode: "live", container };
   }
   if (realtimeMode === "ably") throw new Error("[realtime] REALTIME_MODE=ably requiere DATA_MODE=live");
@@ -62,9 +105,23 @@ async function buildRuntime(): Promise<AppRuntime> {
 }
 
 /**
+ * Límite diario de IA por defecto, en micro-USD. Es solo el respaldo: el valor operativo es el que se
+ * guarda en /ajustes/ia (`app_settings`, clave `ai`). Sin ajuste guardado, usa AI_BUDGET_USD_DAILY si
+ * está definida y, si no, el valor del modo mock (5 USD). Ver docs/06, sección 2.3.
+ */
+export function aiBudgetFallbackMicroUsd(env: Record<string, string | undefined> = process.env): bigint {
+  return usdToMicro(env.AI_BUDGET_USD_DAILY) ?? MOCK_AI_CONFIG.dailyLimitMicroUsd;
+}
+
+/**
  * Comprobación de arranque (instrumentation.ts): en live sin variables de nivel 0 la instancia no
  * arranca, con un mensaje que nombra las variables que faltan. No abre la base.
  */
 export function assertRuntimeConfig(env: Record<string, string | undefined>): void {
   loadEnv(env);
+}
+
+/** Type guard: solo el contenedor live expone `gateways` y `gatewayCommands`. */
+export function isLiveContainer(rt: AppContainer): rt is LiveRuntime["container"] {
+  return "gateways" in rt && "gatewayCommands" in rt;
 }

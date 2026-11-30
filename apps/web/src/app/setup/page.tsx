@@ -68,7 +68,7 @@ export default async function SetupPage() {
 
 function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main style={{ padding: "24px", fontFamily: "system-ui, sans-serif", maxWidth: 880 }}>
+    <main className="p-6 max-w-3xl mx-auto">
       <h1>{title}</h1>
       {children}
     </main>
@@ -83,7 +83,7 @@ function Wizard({ state, devHttpAppUrl }: { state: SetupState; devHttpAppUrl: bo
       {devHttpAppUrl ? (
         <p role="note">APP_URL usa http:// (aceptado en desarrollo). En producción debe ser HTTPS.</p>
       ) : null}
-      <ol aria-label="Pasos" style={{ paddingLeft: 18 }}>
+      <ol aria-label="Pasos" className="pl-4 list-disc space-y-1">
         <li data-step="verificacion" data-state="listo">Verificación de nivel 0: correcta.</li>
         <li data-step="propietario" data-state={ownerDone ? "listo" : "pendiente"}>
           Propietario {ownerDone ? "creado" : "pendiente"}.
@@ -119,7 +119,7 @@ function Wizard({ state, devHttpAppUrl }: { state: SetupState; devHttpAppUrl: bo
           <h2 id="h-secretos">5 · Secretos de nivel 1</h2>
           <p>Cada secreto se prueba antes de guardarse. Los que dejes en blanco se pueden añadir después.</p>
           {SECRET_NAMES.map((name) => (
-            <div key={name} style={{ borderTop: "1px solid #ddd", padding: "8px 0" }}>
+            <div key={name} className="border-t border-border py-2">
               <SecretForm
                 name={name}
                 configured={state.secrets[name].configured}
@@ -145,7 +145,7 @@ function Wizard({ state, devHttpAppUrl }: { state: SetupState; devHttpAppUrl: bo
 function ReadOnlyCheck({ result, unavailable = false }: { result: Level0Result; unavailable?: boolean }) {
   const raw = process.env;
   return (
-    <main style={{ padding: "24px", fontFamily: "system-ui, sans-serif", maxWidth: 880 }}>
+    <main className="p-6 max-w-3xl mx-auto">
       <h1>Asistente de instalación</h1>
       <p>
         Comprobación de nivel 0 para <code>DATA_MODE=live</code>: lo que el arranque en producción necesita.
@@ -173,7 +173,7 @@ function ReadOnlyCheck({ result, unavailable = false }: { result: Level0Result; 
 
       <section aria-labelledby="h-titular">
         <h2 id="h-titular">Pasos del titular (cuentas y decisiones)</h2>
-        <ul data-testid="holder-steps" style={{ listStyle: "none", padding: 0 }}>
+        <ul data-testid="holder-steps" className="list-none p-0">
           {HOLDER_STEPS.map((step) => {
             const status = holderStepStatus(step, raw, result.issues);
             return (

@@ -1,0 +1,27 @@
+{
+  "name": "gateway-baileys",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Gateway local Baileys (WhatsApp Web) para multi_chat_gateway",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src --ext .ts",
+    "start": "node src/index.ts"
+  },
+  "dependencies": {
+    "@agency/channel-baileys-client": "workspace:*",
+    "@agency/contracts": "workspace:*",
+    "@whiskeysockets/baileys": "^6.7.0",
+    "pino": "10.4.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "eslint": "10.14.0",
+    "tsx": "4.23.15",
+    "typescript": "catalog:"
+  }
+}

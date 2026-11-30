@@ -1,6 +1,11 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardTitle } from "@/components/ui/card";
+import { FormControl, FormField, FormLabel, FormMessage } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
 
 /** Formulario de acceso con Better Auth (correo y contraseña). El registro público está deshabilitado. */
 export function LoginForm({ next }: { next: string }) {
@@ -31,22 +36,39 @@ export function LoginForm({ next }: { next: string }) {
   }
 
   return (
-    <main style={{ padding: "24px", fontFamily: "system-ui, sans-serif", maxWidth: 360 }}>
-      <h1>Acceder</h1>
-      <form onSubmit={onSubmit} aria-label="Acceso">
-        <label style={{ display: "block", marginBottom: 12 }}>
-          Correo electrónico
-          <input name="email" type="email" required autoComplete="username" style={{ display: "block", width: "100%" }} />
-        </label>
-        <label style={{ display: "block", marginBottom: 12 }}>
-          Contraseña
-          <input name="password" type="password" required autoComplete="current-password" style={{ display: "block", width: "100%" }} />
-        </label>
-        <button type="submit" disabled={pending}>
+    <Card>
+      <CardTitle className="mb-6 text-center">Acceder</CardTitle>
+      <form onSubmit={onSubmit} className="space-y-4">
+        <FormField>
+          <FormLabel>Correo electrónico</FormLabel>
+          <FormControl>
+            <Input name="email" type="email" required autoComplete="username" />
+          </FormControl>
+          <FormMessage />
+        </FormField>
+        <FormField>
+          <FormLabel>Contraseña</FormLabel>
+          <FormControl>
+            <Input name="password" type="password" required autoComplete="current-password" />
+          </FormControl>
+          <FormMessage />
+        </FormField>
+        {error ? (
+          <Alert variant="destructive">
+            <AlertTitle>Error de acceso</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+        <Button type="submit" disabled={pending} className="w-full">
           Entrar
-        </button>
+        </Button>
+        <p className="text-center text-xs text-muted-foreground mt-4">
+          ¿No tienes cuenta?{" "}
+          <a href="/registro" className="underline underline-offset-4 hover:text-primary">
+            Crea una cuenta
+          </a>
+        </p>
       </form>
-      {error ? <p role="alert">{error}</p> : null}
-    </main>
+    </Card>
   );
 }

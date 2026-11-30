@@ -8,3 +8,4 @@ export * from "./auth-membership";
 export * from "./secrets-crypto";
 export * from "./secrets-port";
 export * from "./instance-repo";
+export * from "./gateway-repo";

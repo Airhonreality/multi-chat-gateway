@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { openPostgres, migrateDatabase, type DbClient } from "@agency/db";
+import { openPostgres, migrateDatabase, OWNER_CONTEXT_KEY, type DbClient, type LiveContainer } from "@agency/db";
+import { ORG_CARPINTERIA } from "@agency/mock";
+import { WHATSAPP_SECRET_NAMES } from "../../src/lib/webhooks/whatsapp";
 
 /*
  * Ayudas para las pruebas de web contra Postgres real (*.spec.ts con `pgTest`).
@@ -43,4 +45,16 @@ export async function createWebPgDatabase(): Promise<WebPgDatabase> {
       await admin.close();
     },
   };
+}
+
+/**
+ * Instancia con la configuración que deja /canales: propietario, canal de los fixtures y las credenciales
+ * del webhook cifradas en la tabla `secrets` (la clave maestra es de prueba y se genera en cada ejecución).
+ */
+export async function seedWhatsappConfig(c: LiveContainer, values: { appSecret: string; verifyToken: string }): Promise<void> {
+  await c.instance.setSetting(OWNER_CONTEXT_KEY, { organizationId: ORG_CARPINTERIA.id, membershipId: crypto.randomUUID() }, null);
+  const admin = c.secretsAdmin;
+  if (!admin) throw new Error("seedWhatsappConfig: el contenedor no tiene clave maestra");
+  await admin.put({ organizationId: ORG_CARPINTERIA.id, name: WHATSAPP_SECRET_NAMES.appSecret }, values.appSecret, { membershipId: null });
+  await admin.put({ organizationId: ORG_CARPINTERIA.id, name: WHATSAPP_SECRET_NAMES.verifyToken }, values.verifyToken, { membershipId: null });
 }

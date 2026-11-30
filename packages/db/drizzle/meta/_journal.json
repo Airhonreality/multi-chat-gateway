@@ -43,6 +43,13 @@
       "when": 1793970866114,
       "tag": "0005_recibos_pendientes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794013900361,
+      "tag": "0006_gateway_comandos",
+      "breakpoints": true
     }
   ]
 }

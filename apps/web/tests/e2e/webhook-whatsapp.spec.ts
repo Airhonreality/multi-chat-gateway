@@ -6,7 +6,6 @@ import { E2E_SERVERS } from "./helpers";
 import {
   whatsappChannelOf,
   whatsappReceive,
-  whatsappSecretsFromEnv,
   whatsappVerify,
 } from "../../src/lib/webhooks/whatsapp";
 
@@ -17,6 +16,8 @@ import {
 const APP_SECRET = "test-app-secret-e7-no-real";
 const VERIFY_TOKEN = "test-verify-token-e7-no-real";
 const secrets = { appSecret: APP_SECRET, verifyToken: VERIFY_TOKEN };
+/** Sin credenciales: el webhook falla cerrado (401 en POST, 403 en GET). Nunca se leen del entorno. */
+const NO_SECRETS = { appSecret: "", verifyToken: "" };
 const WEBHOOK_URL = "http://localhost/api/webhooks/whatsapp";
 const WA_ID = "34600999001";
 
@@ -75,12 +76,12 @@ test.describe("E7 · webhook de WhatsApp (en proceso)", () => {
     const unsigned = await whatsappReceive(post(body), c, secrets);
     const forged = await whatsappReceive(signedPost(body, "otro-secreto-no-es-el-real"), c, secrets);
     const wrongFormat = await whatsappReceive(post(body, { "x-hub-signature-256": "sha256=valid" }), c, secrets);
-    const noEnv = await whatsappReceive(signedPost(body), c, whatsappSecretsFromEnv({}));
+    const noSecrets = await whatsappReceive(signedPost(body), c, NO_SECRETS);
 
     expect(unsigned.status).toBe(401);
     expect(forged.status).toBe(401);
     expect(wrongFormat.status).toBe(401);
-    expect(noEnv.status).toBe(401);
+    expect(noSecrets.status).toBe(401);
     expect(await inboundCount(c)).toBe(before);
   });
 
@@ -146,36 +147,33 @@ test.describe("E7 · webhook de WhatsApp (en proceso)", () => {
     );
     expect(wrongMode.status).toBe(403);
 
-    const noEnv = whatsappVerify(
+    const noSecrets = whatsappVerify(
       new URL(`${WEBHOOK_URL}?hub.mode=subscribe&hub.verify_token=&hub.challenge=1`),
-      whatsappSecretsFromEnv({}),
+      NO_SECRETS,
     );
-    expect(noEnv.status).toBe(403);
+    expect(noSecrets.status).toBe(403);
   });
 });
 
 test.describe("E7 · ruta HTTP del webhook (servidor base, mock)", () => {
-  test("GET de suscripción devuelve el challenge con el token del entorno de prueba", async ({ request }) => {
+  // El servidor de mock no tiene secretos configurados (no hay /canales con base): el webhook debe
+  // responder 503 con el motivo, no 401 ni 403 silenciosos. Las pruebas de firma y de verify token
+  // con secretos de la base están en webhook-live-pg.spec.ts y secretos-canales-pg.spec.ts.
+  test("GET de suscripción sin canal configurado responde 503 con el motivo", async ({ request }) => {
     const res = await request.get(
-      `${E2E_SERVERS.base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=e2e-verify-token&hub.challenge=abc123`,
+      `${E2E_SERVERS.base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=cualquiera&hub.challenge=abc123`,
     );
-    expect(res.status()).toBe(200);
-    expect(await res.text()).toBe("abc123");
+    expect(res.status()).toBe(503);
+    expect(await res.text()).toContain("WhatsApp no configurado");
   });
 
-  test("GET con token incorrecto responde 403", async ({ request }) => {
-    const res = await request.get(
-      `${E2E_SERVERS.base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=mal&hub.challenge=abc123`,
-    );
-    expect(res.status()).toBe(403);
-  });
-
-  test("POST sin firma responde 401", async ({ request }) => {
+  test("POST sin canal configurado responde 503 con el motivo, no 401", async ({ request }) => {
     const res = await request.post(`${E2E_SERVERS.base}/api/webhooks/whatsapp`, {
       headers: { "content-type": "application/json" },
-      data: metaBody("wamid.TEST.http-401"),
+      data: metaBody("wamid.TEST.http-503"),
     });
-    expect(res.status()).toBe(401);
+    expect(res.status()).toBe(503);
+    expect(await res.text()).toContain("/canales");
   });
 });
 

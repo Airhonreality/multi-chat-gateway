@@ -157,7 +157,7 @@ export const HOLDER_STEPS: readonly HolderStep[] = [
   },
   {
     id: "meta",
-    title: "Meta for Developers: app de WhatsApp, número de prueba y WHATSAPP_APP_SECRET / WHATSAPP_VERIFY_TOKEN (no validadas por env.ts)",
+    title: "Meta for Developers: app de WhatsApp y número de prueba. App Secret y verify token se guardan en /canales (no son variables de Vercel)",
     envVars: [],
   },
   {

@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@agency/core": ["../../packages/core/src/index.ts"],
+      "@agency/contracts": ["../../packages/contracts/src/index.ts"],
+      "@agency/channel-baileys-client": ["../../packages/channel-baileys-client/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

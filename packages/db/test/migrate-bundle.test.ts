@@ -71,7 +71,7 @@ describe("E6 §12: resolución de la carpeta de migraciones (bundle-safe)", () =
     try {
       await migrateDatabase(client, { migrationsFolder: PKG_DRIZZLE });
       const res = await client.pg.query<{ n: number }>("select count(*)::int as n from drizzle.__drizzle_migrations");
-      expect(res.rows[0]?.n).toBe(6);
+      expect(res.rows[0]?.n).toBe(7);
     } finally {
       await client.close();
     }

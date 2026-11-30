@@ -33,6 +33,15 @@
       ],
       "@agency/contracts": [
         "../../packages/contracts/src/index.ts"
+      ],
+      "@agency/db": [
+        "../../packages/db/src/index.ts"
+      ],
+      "@agency/channel-baileys-client": [
+        "../../packages/channel-baileys-client/src/index.ts"
+      ],
+      "@agency/channel-baileys-client/protocol": [
+        "../../packages/channel-baileys-client/src/protocol.ts"
       ]
     },
     "target": "ES2017",
@@ -43,7 +52,31 @@
     "**/*.ts",
     "**/*.tsx",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next/e2e-3000/types/**/*.ts",
+    ".next/e2e-3000/dev/types/**/*.ts",
+    ".next/e2e-3001/types/**/*.ts",
+    ".next/e2e-3001/dev/types/**/*.ts",
+    ".next/e2e-3002/types/**/*.ts",
+    ".next/e2e-3002/dev/types/**/*.ts",
+    ".next/e2e-3003/types/**/*.ts",
+    ".next/e2e-3003/dev/types/**/*.ts",
+    ".next/e2e-3004/types/**/*.ts",
+    ".next/e2e-3004/dev/types/**/*.ts",
+    ".next/e2e-3005/types/**/*.ts",
+    ".next/e2e-3005/dev/types/**/*.ts",
+    ".next/e2e-3006/types/**/*.ts",
+    ".next/e2e-3006/dev/types/**/*.ts",
+    ".next/e2e-3007/types/**/*.ts",
+    ".next/e2e-3007/dev/types/**/*.ts",
+    ".next/e2e-3008/types/**/*.ts",
+    ".next/e2e-3008/dev/types/**/*.ts",
+    ".next/e2e-3009/types/**/*.ts",
+    ".next/e2e-3009/dev/types/**/*.ts",
+    ".next/e2e-3010/types/**/*.ts",
+    ".next/e2e-3010/dev/types/**/*.ts",
+    ".next/e2e-3011/types/**/*.ts",
+    ".next/e2e-3011/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

@@ -7,7 +7,8 @@ import {
   runMockSourceSync,
   type InboundJobData,
 } from "@agency/mock";
-import { getRuntime } from "@/lib/runtime";
+import { aiPipelineConfigFor } from "@/lib/ai-config";
+import { aiBudgetFallbackMicroUsd, getRuntime } from "@/lib/runtime";
 
 /**
  * Funciones de Inngest. Cada una delega en el trabajo compartido de packages/mock (el mismo que
@@ -90,7 +91,10 @@ export const aiPipeline = inngest.createFunction(
       organizationId: String(data.organizationId ?? ""),
       conversationId: String(data.conversationId ?? ""),
     };
-    return step.run("pipeline", () => aiPipelineJob(container, job));
+    // El presupuesto diario viene de /ajustes/ia (inyectado al núcleo); el respaldo es AI_BUDGET_USD_DAILY.
+    return step.run("pipeline", async () =>
+      aiPipelineJob(container, job, await aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd())),
+    );
   },
 );
 

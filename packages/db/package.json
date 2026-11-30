@@ -19,6 +19,7 @@
     "db:seed": "tsx scripts/run-seed.ts"
   },
   "dependencies": {
+    "@agency/channel-baileys-client": "workspace:*",
     "@agency/contracts": "workspace:*",
     "@agency/core": "workspace:*",
     "@agency/mock": "workspace:*",

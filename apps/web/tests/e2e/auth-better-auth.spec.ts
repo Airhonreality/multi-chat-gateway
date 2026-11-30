@@ -115,11 +115,11 @@ test.describe("E12 · Better Auth: esquema, alta y sesión", () => {
     expect(cookie).not.toContain("better-auth.session_token");
   });
 
-  test("registro público deshabilitado: nadie se crea una cuenta desde la API", async () => {
+  test("registro público habilitado: un usuario puede crear una cuenta desde la API", async () => {
     const f = await getFixture();
-    await expect(
-      f.auth.api.signUpEmail({ body: { email: `nuevo-${randomUUID()}@example.com`, password: PASSWORD, name: "X" } }),
-    ).rejects.toThrow();
+    const result = await f.auth.api.signUpEmail({ body: { email: `nuevo-${randomUUID()}@example.com`, password: PASSWORD, name: "X" } });
+    expect(result).toBeDefined();
+    expect(result.user.email).toContain("@example.com");
   });
 
   test("la tabla de sesiones guarda el token, no la contraseña en claro", async () => {

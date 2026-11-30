@@ -1,14 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { computeSignature } from "@agency/channel-cloud-api";
 import { AI_RUN_REQUESTED_EVENT, channelIdentityId, ok, relayOutbox, type ChannelPort, type Message } from "@agency/core";
-import { CHANNELS, DevSecretsPort, ORG_CARPINTERIA, type InProcessJobPort } from "@agency/mock";
+import { CHANNELS, ORG_CARPINTERIA, type InProcessJobPort } from "@agency/mock";
 import { createLiveContainer, type LiveContainer } from "@agency/db";
-import { PG_URL, createWebPgDatabase, type WebPgDatabase } from "./pg-helpers";
-import {
-  whatsappChannelOf,
-  whatsappReceive,
-  whatsappSecretsFromEnv,
-} from "../../src/lib/webhooks/whatsapp";
+import { PG_URL, createWebPgDatabase, seedWhatsappConfig, type WebPgDatabase } from "./pg-helpers";
+import { whatsappChannelOf, whatsappReceive } from "../../src/lib/webhooks/whatsapp";
 
 /* E7 · webhook de WhatsApp contra Postgres real (contenedor live, RLS activo). Requiere DATABASE_URL;
    sin ella la suite se salta. Cada prueba trabaja en una base temporal propia (pg-helpers.ts).
@@ -18,6 +15,8 @@ test.skip(!PG_URL, "requiere DATABASE_URL (Postgres 17 local, pnpm db:up)");
 
 const APP_SECRET = "test-app-secret-e7-pg-no-real";
 const secrets = { appSecret: APP_SECRET, verifyToken: "test-verify-token-e7-pg-no-real" };
+/** Sin credenciales: el webhook falla cerrado. */
+const NO_SECRETS = { appSecret: "", verifyToken: "" };
 const WEBHOOK_URL = "http://localhost/api/webhooks/whatsapp";
 const WA_ID = "34600999077";
 const channel = whatsappChannelOf(CHANNELS);
@@ -83,8 +82,9 @@ interface Harness {
 
 async function harness(): Promise<Harness> {
   const db = await createWebPgDatabase();
-  const c = await createLiveContainer({ databaseUrl: db.url, secrets: new DevSecretsPort() });
+  const c = await createLiveContainer({ databaseUrl: db.url, masterKey: randomBytes(32) });
   await c.seedFixtures();
+  await seedWhatsappConfig(c, secrets);
   return {
     db,
     c,
@@ -269,10 +269,10 @@ test.describe("E7 · carrera de recibos", () => {
   });
 });
 
-test("secretos de entorno vacíos: el webhook falla cerrado también con la base live", async () => {
+test("sin credenciales, el webhook falla cerrado también con la base live", async () => {
   const h = await harness();
   try {
-    const res = await whatsappReceive(signed(metaBody(`wamid.PG.${crypto.randomUUID()}`)), h.c, whatsappSecretsFromEnv({}));
+    const res = await whatsappReceive(signed(metaBody(`wamid.PG.${crypto.randomUUID()}`)), h.c, NO_SECRETS);
     expect(res.status).toBe(401);
   } finally {
     await dispose(h);

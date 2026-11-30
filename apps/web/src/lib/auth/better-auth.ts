@@ -56,8 +56,8 @@ export function createAuth(config: AuthConfig) {
     secret: config.secret,
     baseURL: config.baseURL,
     database: config.database,
-    // Registro público deshabilitado: las cuentas las da de alta el titular (docs/deploy/checklist.md).
-    emailAndPassword: { enabled: true, disableSignUp: true },
+    // Registro público habilitado: cualquier usuario puede crear su cuenta.
+    emailAndPassword: { enabled: true, disableSignUp: false },
     // Ids uuid generados en la aplicación: `memberships.user_id` es uuid, así que el id de usuario
     // debe poder guardarse ahí. ("uuid" delegaría el id en la base y Better Auth no lo rellena.)
     advanced: { database: { generateId: () => randomUUID() } },

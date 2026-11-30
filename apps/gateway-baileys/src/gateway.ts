@@ -1,0 +1,129 @@
+import type { GatewayConfig } from "./config";
+import type { Logger } from "pino";
+import type { GatewayAckBody, GatewayCommand } from "@agency/channel-baileys-client";
+import type { InboundEventV1 } from "@agency/contracts";
+import { DisconnectReason } from "@whiskeysockets/baileys";
+import { BaileysClient, type IncomingMessage } from "./socket";
+import { CoreClient } from "./protocol";
+import { SessionVault } from "./vault";
+
+type AckResult = GatewayAckBody["result"];
+
+export class Gateway {
+  qr = "";
+  private polling = false;
+
+  constructor(
+    public readonly config: GatewayConfig,
+    public readonly logger: Logger,
+    public readonly client: BaileysClient,
+    public readonly core: CoreClient,
+    public readonly vault: SessionVault,
+  ) {
+    this.wireHandlers();
+  }
+
+  private wireHandlers(): void {
+    this.client.handlers.onQr = (qr) => {
+      this.qr = qr;
+      void this.core.postHealth("qr", { qr }).catch((error) => {
+        this.logger.warn({ error: String(error) }, "gateway.qr_post_failed");
+      });
+    };
+    this.client.handlers.onConnected = () => {
+      void this.core.postHealth("connected", {}).catch((error) => {
+        this.logger.warn({ error: String(error) }, "gateway.connected_post_failed");
+      });
+    };
+    this.client.handlers.onDisconnected = (error) => {
+      const statusCode = error instanceof Error && "output" in error && error.output ? (error.output as { statusCode?: number }).statusCode : undefined;
+      const healthType =
+        statusCode === DisconnectReason.loggedOut || statusCode === DisconnectReason.badSession ? "session_closed"
+        : statusCode === DisconnectReason.connectionReplaced ? "connection_replaced"
+        : "disconnected";
+      void this.core.postHealth(healthType, {}).catch((err) => {
+        this.logger.warn({ error: String(err) }, "gateway.disconnected_post_failed");
+      });
+    };
+    this.client.handlers.onMessage = (message) => {
+      void this.handleInbound(message).catch((error) => {
+        this.logger.warn({ error: String(error) }, "gateway.inbound_post_failed");
+      });
+    };
+  }
+
+  private async handleInbound(message: IncomingMessage): Promise<void> {
+    const event: InboundEventV1 = {
+      schemaVersion: 1,
+      organizationId: this.config.organizationId,
+      channelId: this.config.channelId,
+      provider: "baileys-gateway",
+      providerEventId: message.id,
+      providerMessageId: message.id,
+      externalContactId: message.jid,
+      contactDisplayName: message.pushName ?? null,
+      occurredAt: new Date(message.timestamp * 1000).toISOString(),
+      direction: "inbound",
+      content: { type: "text", text: message.text },
+    };
+    await this.core.postInbound(event);
+  }
+
+  async heartbeat(): Promise<void> {
+    await this.core.postHealth("heartbeat", {
+      version: "0.1.0",
+      connected: this.client.isConnected,
+      qrPending: this.qr.length > 0,
+    });
+    await this.vault.snapshot().catch((error) => {
+      this.logger.warn({ error: String(error) }, "gateway.session_snapshot_failed");
+    });
+  }
+
+  async pollCommands(): Promise<void> {
+    if (this.polling || !this.client.isConnected) return;
+    this.polling = true;
+    try {
+      const commands = await this.core.claimCommands(10);
+      for (const command of commands) {
+        await this.processCommand(command);
+      }
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async processCommand(command: GatewayCommand): Promise<void> {
+    let result: AckResult;
+    try {
+      const { providerMessageId } = await this.client.sendMessage(command.jid, command.text);
+      result = { status: "sent", providerMessageId };
+    } catch (error) {
+      result = this.classifyError(error);
+    }
+    try {
+      await this.core.ackCommand(command.id, result);
+    } catch (error) {
+      this.logger.warn({ commandId: command.id, error: String(error) }, "gateway.ack_failed");
+    }
+  }
+
+  private classifyError(error: unknown): AckResult {
+    const message = error instanceof Error ? error.message : String(error);
+    const lower = message.toLowerCase();
+    if (lower.includes("invalid") || lower.includes("not registered") || lower.includes("403")) {
+      return { status: "not_sent", code: "INVALID_RECIPIENT" as const, message: "destinatario no válido" };
+    }
+    return { status: "unknown", code: "SEND_ERROR" as const };
+  }
+
+  run(): void {
+    void this.client.start().catch((error) => {
+      this.logger.error({ error: String(error) }, "gateway.socket_start_failed");
+    });
+    void this.heartbeat();
+    void this.pollCommands();
+    setInterval(() => void this.heartbeat().catch(() => undefined), this.config.heartbeatIntervalMs);
+    setInterval(() => void this.pollCommands().catch(() => undefined), this.config.pollIntervalMs);
+  }
+}

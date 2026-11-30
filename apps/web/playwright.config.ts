@@ -9,9 +9,6 @@ const DATA_MODE_ENV = {
   DATA_MODE: "mock",
   CHANNEL_MODE: "simulated",
   APP_URL: "http://localhost:3000",
-  // Secretos de prueba del webhook de WhatsApp (no son reales). Ver tests/e2e/webhook-whatsapp.spec.ts.
-  WHATSAPP_APP_SECRET: "e2e-app-secret",
-  WHATSAPP_VERIFY_TOKEN: "e2e-verify-token",
 };
 
 /**

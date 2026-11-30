@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { resolveSession } from "@/lib/auth/session";
 import { LoginForm } from "./login-form";
+import { Card, CardContent } from "@/components/ui/card";
 
 /**
  * Página de acceso (E12, hallazgo B). El formulario entra con Better Auth (live). Si ya hay sesión de
@@ -22,5 +23,13 @@ export default async function AccesoPage({
   const session = await resolveSession(process.env, await headers());
   if (session) redirect("/inbox");
   const params = await searchParams;
-  return <LoginForm next={safeNext(params.next)} />;
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+      <Card className="w-full sm:w-[400px]">
+        <CardContent className="p-6 sm:p-8">
+          <LoginForm next={safeNext(params.next)} />
+        </CardContent>
+      </Card>
+    </div>
+  );
 }

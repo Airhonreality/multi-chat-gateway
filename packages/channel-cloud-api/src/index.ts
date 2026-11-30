@@ -5,6 +5,7 @@ export { verifySubscription, type SubscriptionResult } from "./subscription";
 export { nextStatus, type ProviderReceiptStatus } from "./status";
 export { parseWebhook, type ParseWebhookResult } from "./parse";
 export { DEFAULT_GRAPH_BASE_URL } from "./send";
+export { accessTokenFromSecrets, CLOUD_API_ACCESS_TOKEN_SECRET } from "./credentials";
 export type {
   CloudApiConfig,
   CloudApiSecrets,

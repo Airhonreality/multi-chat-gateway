@@ -6,6 +6,7 @@ import { aiKeyAction } from "./actions";
 import { AiSettingsForm } from "./forms";
 import { readAiSettings } from "./service";
 import { AI_PROFILES } from "./profiles";
+import { Alert } from "@/components/ui/alert";
 
 /**
  * /ajustes/ia (docs/05, F4): proveedor, perfil de modelo, presupuesto diario y la clave del proveedor
@@ -16,8 +17,20 @@ export const dynamic = "force-dynamic";
 export default async function AiSettingsPage() {
   const gate = await adminGate();
   if (gate.kind === "anonymous") redirect("/acceso?next=/ajustes/ia");
-  if (gate.kind === "forbidden") return <Shell current="ia"><p role="alert">No tienes permiso para cambiar los ajustes de IA.</p></Shell>;
-  if (gate.kind === "unavailable") return <Shell current="ia"><p role="alert">{gate.reason}</p></Shell>;
+  if (gate.kind === "forbidden") {
+    return (
+      <Shell current="ia">
+        <Alert variant="destructive">No tienes permiso para cambiar los ajustes de IA.</Alert>
+      </Shell>
+    );
+  }
+  if (gate.kind === "unavailable") {
+    return (
+      <Shell current="ia">
+        <Alert variant="destructive">{gate.reason}</Alert>
+      </Shell>
+    );
+  }
 
   const organizationId = gate.session.organizationId;
   const settings = await readAiSettings(gate.container.instance);

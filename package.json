@@ -9,6 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "dev:local": "bash scripts/dev-local.sh",
     "setup:keys": "tsx scripts/setup-keys.ts",
     "setup:instance": "tsx scripts/setup-instance.ts",
     "setup:hooks": "git config core.hooksPath .githooks",

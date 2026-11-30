@@ -1,5 +1,6 @@
 import { attachAiRunHandler, attachMockJobHandlers, type InProcessJobPort } from "@agency/mock";
-import type { AppContainer } from "@/lib/runtime";
+import { aiPipelineConfigFor } from "@/lib/ai-config";
+import { aiBudgetFallbackMicroUsd, type AppContainer } from "@/lib/runtime";
 
 const attached = new WeakSet<AppContainer>();
 
@@ -15,6 +16,9 @@ export function ensureMockJobs(container: AppContainer): void {
     throw new Error("[jobs] el contenedor mock no expone el JobPort en proceso");
   }
   attachMockJobHandlers(container.jobs as InProcessJobPort, container);
-  attachAiRunHandler(container.jobs as InProcessJobPort, container);
+  // La configuración de IA (presupuesto diario) se resuelve en cada ejecución desde /ajustes/ia.
+  attachAiRunHandler(container.jobs as InProcessJobPort, container, () =>
+    aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd()),
+  );
   attached.add(container);
 }

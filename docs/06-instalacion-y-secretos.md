@@ -60,6 +60,22 @@ Hay tres niveles. Cada uno tiene un mecanismo distinto porque resuelven problema
 
 `SENTRY_DSN`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LOG_LEVEL`.
 
+`AI_BUDGET_USD_DAILY` (importe en USD, p. ej. `5`) es el **valor por defecto** del límite diario de IA. El valor operativo es el que se guarda en `/ajustes/ia`. La variable solo se usa si no hay presupuesto guardado; sin ella, el valor por defecto es 5 USD. Si está definida, debe ser un importe mayor que 0 (si no, la instancia no arranca).
+
+### 2.4 WhatsApp Cloud API y presupuesto de IA (ola 1)
+
+Lo de nivel 1 de WhatsApp y de presupuesto se configura desde la UI. El entorno no contiene ningún secreto de WhatsApp.
+
+| Qué | De dónde se lee | Si falta |
+|---|---|---|
+| App Secret (`channel.cloud_api.app_secret`) | Tabla `secrets`, descifrada por `SecretsPort`, caché de 30 s por proceso | El webhook responde **503** con un mensaje que indica `/canales` |
+| Verify token (`channel.cloud_api.verify_token`) | Igual | 503 (GET de suscripción también) |
+| Token de envío (`channel.cloud_api.access_token`) | Tabla `secrets`, en cada envío, vía `accessTokenFromSecrets` (adaptador `CloudApiChannel`) | El adaptador responde error transitorio sin llamar a Meta. El cableado del envío en live está pendiente (ver `e13-cierre-ui.md`) |
+| Canal `cloud-api` (id y phone_number_id) | Tabla `channels` del propietario | 503 |
+| Presupuesto diario de IA | `app_settings`, clave `ai`, campo `dailyBudgetUsd` (`/ajustes/ia`), inyectado al núcleo en cada ejecución | Usa `AI_BUDGET_USD_DAILY` y, si tampoco existe, 5 USD |
+
+Un secreto rotado en `/canales` puede tardar hasta 30 s en aplicarse en el webhook. Los eventos que lleguen antes se verifican con el valor anterior.
+
 ---
 
 ## 3. Asistente de instalación (`/setup`)

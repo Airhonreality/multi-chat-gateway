@@ -2,7 +2,7 @@
 export function ErrorText({ state, field }: { state: { error?: string; fields?: Record<string, string> }; field?: string }) {
   const message = field ? state.fields?.[field] : state.error;
   return message ? (
-    <p role="alert" style={{ color: "#b00020", margin: "4px 0" }}>
+    <p role="alert" className="text-destructive my-1">
       {message}
     </p>
   ) : null;

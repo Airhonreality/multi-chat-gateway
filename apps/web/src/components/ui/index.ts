@@ -8,3 +8,38 @@ export { Sheet, SheetTrigger, SheetClose, SheetPortal, SheetOverlay, SheetConten
 export { Dialog, DialogTrigger, DialogClose, DialogPortal, DialogOverlay, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from "./dialog";
 export { ScrollArea } from "./scroll-area";
 export { ToastProvider, ToastViewport, Toast, ToastTitle, ToastDescription } from "./toaster";
+export {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuCheckboxItem,
+  DropdownMenuSeparator,
+  DropdownMenuLabel,
+  DropdownMenuGroup,
+  DropdownMenuPortal,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from "./dropdown-menu";
+export {
+  Select,
+  SelectGroup,
+  SelectValue,
+  SelectTrigger,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectLabel,
+} from "./select";
+export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs";
+export { Alert, AlertTitle, AlertDescription } from "./alert";
+export {
+  FormField,
+  FormItem,
+  FormLabel,
+  FormControl,
+  FormMessage,
+} from "./form";

@@ -100,9 +100,16 @@ export async function aiPipelineJob(
   return result.value;
 }
 
-/** Registra el manejador de `ai.run.requested` en el JobPort en proceso. */
-export function attachAiRunHandler(jobs: InProcessJobPort, deps: AiJobDeps): void {
+/**
+ * Registra el manejador de `ai.run.requested` en el JobPort en proceso. `resolveConfig` se consulta en
+ * cada ejecución: así el presupuesto diario que guarda la UI llega al núcleo sin reiniciar el proceso.
+ */
+export function attachAiRunHandler(
+  jobs: InProcessJobPort,
+  deps: AiJobDeps,
+  resolveConfig: () => Promise<AiPipelineConfig> = async () => MOCK_AI_CONFIG,
+): void {
   jobs.register(AI_RUN_EVENT, async (data) => {
-    await aiPipelineJob(deps, data as AiRunJobData);
+    await aiPipelineJob(deps, data as AiRunJobData, await resolveConfig());
   });
 }

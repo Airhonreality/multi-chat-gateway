@@ -19,7 +19,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const applied = await client.db.execute<{ count: number }>(
       sql`select count(*)::int as count from drizzle.__drizzle_migrations`,
     );
-    expect(applied.rows[0]?.count).toBe(6);
+    expect(applied.rows[0]?.count).toBe(7);
   });
 
   it("es idempotente: aplicar de nuevo no falla ni duplica", async () => {
@@ -28,7 +28,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const applied = await client.db.execute<{ count: number }>(
       sql`select count(*)::int as count from drizzle.__drizzle_migrations`,
     );
-    expect(applied.rows[0]?.count).toBe(6);
+    expect(applied.rows[0]?.count).toBe(7);
   });
 
   it("crea las tablas del esquema", async () => {
@@ -36,7 +36,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const res = await client.db.execute<{ count: number }>(sql`
       select count(*)::int as count from information_schema.tables
        where table_schema = 'public' and table_type = 'BASE TABLE'`);
-    expect(res.rows[0]?.count).toBe(41);
+    expect(res.rows[0]?.count).toBe(42);
   });
 
   it("el rol de aplicación no es superusuario ni tiene BYPASSRLS", async () => {

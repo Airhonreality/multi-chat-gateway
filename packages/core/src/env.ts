@@ -4,12 +4,36 @@ import { z } from "zod";
 /*  Nivel 0 — variables de entorno obligatorias (arranque)            */
 /* ------------------------------------------------------------------ */
 
+/** Importe en USD con hasta 6 decimales, mayor que cero. Cadena vacía = no definido. */
+const usdAmount = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .refine((value) => usdToMicro(value) !== null && usdToMicro(value)! > BigInt(0), "debe ser un importe en USD mayor que 0, p. ej. 5")
+    .optional(),
+);
+
 const baseEnv = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]),
   DATA_MODE: z.enum(["mock", "live"]),
   CHANNEL_MODE: z.enum(["simulated", "real"]),
   APP_URL: z.string().url(),
+  /**
+   * Límite diario de IA por defecto (docs/06, sección 2.3). Solo aplica si `app_settings` no tiene un
+   * presupuesto guardado desde /ajustes/ia. Opcional.
+   */
+  AI_BUDGET_USD_DAILY: usdAmount,
 });
+
+/**
+ * Convierte un importe en USD (texto, hasta 6 decimales) a micro-USD sin pasar por coma flotante.
+ * Devuelve null si el texto no tiene ese formato.
+ */
+export function usdToMicro(value: string | undefined): bigint | null {
+  if (value === undefined || !/^\d+(\.\d{1,6})?$/.test(value)) return null;
+  const [whole = "0", fraction = ""] = value.split(".");
+  return BigInt(whole) * BigInt(1_000_000) + BigInt((fraction + "000000").slice(0, 6));
+}
 
 const mockEnv = z.object({}).strict();
 

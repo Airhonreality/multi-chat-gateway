@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Agency Core — multi-channel customer messaging core (local mock mode, no external accounts)",
+  "description": "Agency Core — multi-channel customer messaging core (operación real con WhatsApp vía Baileys QR, sin cuentas de pago recurrentes)",
   "packageManager": "pnpm@9.15.9",
   "engines": {
     "node": ">=22"

@@ -7,7 +7,7 @@ export const strings = {
     title: "Agency Core",
     subtitle: "Bandeja de mensajería multicanal",
     metaDescription: "Bandeja unificada de conversaciones multicanal",
-    homeSubtitle: "Bandeja de mensajería — modo mock",
+    homeSubtitle: "Bandeja de mensajería — WhatsApp real (Baileys QR)",
     logoInitials: "AC",
   },
   common: {

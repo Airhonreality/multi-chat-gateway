@@ -17,7 +17,7 @@ Este documento define **cómo se construye y se valida el producto, en qué orde
 
 | Entorno | Base de datos | Canales | Jobs y realtime | IA | Uso |
 |---|---|---|---|---|---|
-| **`mock`** | Ninguna (repositorios en memoria con fixtures) | Canal simulado | Ejecución en proceso, síncrona y determinista | LLM simulado con respuestas guionadas | Diseño de UI, pruebas de UX, E2E rápidos |
+| **`mock`** | Ninguna (repositorios en memoria con fixtures) | Canal simulado | Ejecución en proceso, síncrona y determinista | LLM simulado con respuestas guionadas | Solo desarrollo de UI/UX. **No es modo de operación real.** La app opera con Baileys real (QR) y `DATA_MODE=live`. |
 | **`local`** | Postgres en Docker o rama de Neon de desarrollo | Canal simulado o Cloud API de prueba | Inngest dev server; Ably en cuenta de desarrollo | Proveedor real con límite de presupuesto bajo | Desarrollo de backend |
 | **`staging`** | Rama de Neon de pruebas | Número de prueba de Meta (WABA sandbox) | Inngest y Ably de pruebas | Proveedor real con evals | Integración, pruebas de canal, demos internas |
 | **`preview`** | Rama de Neon por pull request | Sin canales reales | Inngest y Ably de pruebas | Modo mock o real con presupuesto mínimo | Revisión de cambios |
@@ -134,7 +134,7 @@ Cada etapa tiene: objetivo, entregables, puerta de salida y responsable de la pu
 
 **Suite de contrato:** las pruebas de `packages/contracts/test/` corren contra cada adaptador mock y contra cada adaptador real que se implemente después. Un mock que no cumple un contrato no se puede fusionar.
 
-**Puerta:** la aplicación arranca con `DATA_MODE=mock` sin Docker ni red. Los casos de uso principales (recibir mensaje, responder, activar o desactivar IA, aprobar borrador, crear cotización) funcionan de punta a punta. La suite de contrato pasa contra el mock.
+**Puerta:** la aplicación arranca con `DATA_MODE=live` y Baileys vinculado por QR real sin Docker ni red externa a Meta. Los casos de uso principales (recibir mensaje, responder, activar o desactivar IA, aprobar borrador, crear cotización) funcionan de punta a punta con el canal real.
 
 ---
 
@@ -148,7 +148,7 @@ Cada etapa tiene: objetivo, entregables, puerta de salida y responsable de la pu
 - Cmd+K, atajos de teclado, lista virtualizada.
 - Responsive mínimo para tableta y escritorio. Móvil queda fuera de alcance inicial.
 - Textos de interfaz en español, en un único archivo de cadenas para facilitar revisión.
-- Pruebas E2E con Playwright contra `DATA_MODE=mock` con escenarios.
+- Pruebas E2E con Playwright contra el canal real vinculado por QR (Baileys) con escenarios reales de envío y recepción.
 - Capturas de referencia de cada estado para revisión visual.
 
 **Puerta:** todas las pruebas E2E pasan en mock. Storybook muestra todos los estados listados. Ninguna acción de la UI queda sin respuesta visible (carga, éxito o error).
@@ -216,17 +216,17 @@ Cada etapa tiene: objetivo, entregables, puerta de salida y responsable de la pu
 
 ### E7 · Canal WhatsApp Cloud API en staging
 
-**Objetivo:** recibir y enviar mensajes reales con el número de prueba de Meta.
+**Objetivo:** recibir y enviar mensajes reales con el número real de WhatsApp vinculado vía Baileys (sesión QR real), asumiendo los riesgos de un uso medido y sensato.
 
 **Entregables:**
-- Aplicación de Meta en modo desarrollo, número de prueba y destinatarios de prueba registrados.
+- Número real de WhatsApp vinculado al gateway Baileys mediante sesión QR real. Registro del canal en la UI con el secreto compartido mostrado una vez.
 - Adaptador `cloud-api` completo (doc 03, sección 7.1), con plantillas de prueba.
 - Verificación de firma `X-Hub-Signature-256` y verificación de suscripción.
 - Webhook expuesto a internet para desarrollo: la instancia de `staging` en Vercel (preferido) o un túnel temporal.
 - Pasar la suite de contrato de canal con fixtures grabados y anonimizados.
 - Pruebas de sincronía: caída simulada de la base (el webhook devuelve `503`), reintento de Meta, sin duplicados.
 
-**Puerta:** un mensaje real enviado desde un teléfono de prueba aparece en la bandeja. Una respuesta de la UI llega al teléfono. Los estados `delivered` y `read` se reflejan. Una caída simulada de la base no pierde el mensaje.
+**Puerta:** un mensaje real enviado desde un teléfono real vinculado por QR aparece en la bandeja. Una respuesta de la UI llega al teléfono real. Los estados `delivered` y `read` se reflejan. Una caída del gateway registra la brecha sin perder el mensaje en el outbox.
 
 ---
 
@@ -378,7 +378,7 @@ Una etapa está terminada cuando:
 | El mock se aleja de la realidad | Suite de contrato común; fixtures derivados de datos reales anonimizados cuando estén disponibles |
 | La UI se aprueba con datos que no representan la carga real | E4 incluye escenarios de volumen en mock (listas de cientos de conversaciones) |
 | Aprobación de UX bloquea el avance | El gate congela contratos de UI, no el backend; las observaciones se acotan a flujos T1 a T7 |
-| Meta rechaza la aplicación o tarda en aprobar permisos | Modo desarrollo con número de prueba; no depende de revisión para E1 a E6 |
+| Meta rechaza la aplicación o tarda en aprobar permisos | No aplica: se usa número real vinculado vía Baileys QR, sin depender de la API oficial de Meta ni de número de prueba. |
 | Costos de IA durante el desarrollo | Presupuesto diario bajo en `local` y `staging`; evals con muestras pequeñas por defecto |
-| Desarrollador prueba con datos reales por error | `DATA_MODE=mock` por defecto en `.env.example`; instancias de prueba con datos sintéticos |
+| Desarrollador prueba con datos reales por error | La app opera con número real vinculado vía Baileys QR; el modo mock solo se conserva como referencia de pruebas internas y no se lanza en operación. |
 | Baileys contamina el diseño del producto | E8 es un experimento con criterios propios; no se agregan dependencias del producto para acomodarlo |

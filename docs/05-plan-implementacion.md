@@ -69,7 +69,7 @@ F2, F3 y F5 pueden ejecutarse en paralelo después de F1. F4 requiere F3 (herram
    - Indicador de ventana de atención.
    - Cmd+K con `cmdk` para buscar contactos y cambiar de hilo; atajos de teclado (navegación y automode).
    - Lista virtualizada con TanStack Virtual; datos con TanStack Query.
-9. Canal de prueba: adaptador `test-channel` que implementa `ChannelPort` en memoria, usado por la suite de contrato y por E2E. Es parte de la arquitectura de pruebas, no un canal de producto.
+9. Canal real: adaptador Baileys vinculado por sesión QR real, usado como canal de producto principal. No hay canal de prueba en memoria en operación.
 10. Pruebas: unitarias de casos de uso con dobles de puerto; integración de ingesta → outbox → envío simulado; E2E con Playwright de envío humano y recepción en tiempo real.
 
 **Criterios de salida**

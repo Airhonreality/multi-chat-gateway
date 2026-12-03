@@ -68,10 +68,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
               </FormControl>
             </FormField>
             <FormField>
-              <FormLabel>{strings.settings.timezone}</FormLabel>
+              <FormLabel htmlFor="settings-tz">{strings.settings.timezone}</FormLabel>
               <FormControl>
-                <Select defaultValue="UTC">
-                  <SelectTrigger>
+                <Select name="timezone" defaultValue="UTC">
+                  <SelectTrigger id="settings-tz">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -86,10 +86,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
               </FormControl>
             </FormField>
             <FormField>
-              <FormLabel>{strings.settings.language}</FormLabel>
+              <FormLabel htmlFor="settings-lang">{strings.settings.language}</FormLabel>
               <FormControl>
-                <Select defaultValue="es">
-                  <SelectTrigger>
+                <Select name="language" defaultValue="es">
+                  <SelectTrigger id="settings-lang">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

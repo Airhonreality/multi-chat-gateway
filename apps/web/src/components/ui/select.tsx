@@ -69,7 +69,9 @@ const SelectItem = React.forwardRef<
         </svg>
       </SelectPrimitive.ItemIndicator>
     </span>
-    {children}
+    {/* ItemText registra la <option> nativa que Radix usa dentro de los formularios (name/value al enviar)
+        y es el que muestra el texto en SelectValue. Sin él, el <select> oculto sale vacío. */}
+    <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
   </SelectPrimitive.Item>
 ));
 SelectItem.displayName = SelectPrimitive.Item.displayName;

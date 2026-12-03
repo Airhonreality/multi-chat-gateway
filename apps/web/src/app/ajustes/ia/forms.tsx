@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useRef } from "react";
+import { useActionState, useRef, useState } from "react";
 import { saveAiSettingsAction } from "./actions";
 import { INITIAL_AI_FORM_STATE } from "./state";
 import { AI_PROFILES, AI_PROVIDERS, type AiSettings } from "./profiles";
@@ -17,12 +17,17 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
   const formRef = useRef<HTMLFormElement>(null);
   useFocusFirstInvalid(formRef, state.fields);
   const current = state.saved ?? settings;
+  // Los selects viajan en inputs ocultos sincronizados con el estado: el <select> nativo de Radix no es
+  // fiable dentro de este formulario (React reinicia los campos tras cada acción).
+  const [provider, setProvider] = useState<string>(current.provider);
+  const [profile, setProfile] = useState<string>(current.profile);
   return (
     <form ref={formRef} action={action} aria-label={COPY.formLabel} className="space-y-6">
       <FormField>
         <FormLabel htmlFor="ai-provider">{COPY.provider}</FormLabel>
         <FormControl>
-          <Select name="provider" defaultValue={current.provider}>
+          <input type="hidden" name="provider" value={provider} />
+          <Select value={provider} onValueChange={setProvider}>
             <SelectTrigger id="ai-provider" aria-invalid={state.fields?.provider ? true : undefined}>
               <SelectValue />
             </SelectTrigger>
@@ -42,7 +47,8 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
       <FormField>
         <FormLabel htmlFor="ai-profile">{COPY.profile}</FormLabel>
         <FormControl>
-          <Select name="profile" defaultValue={current.profile}>
+          <input type="hidden" name="profile" value={profile} />
+          <Select value={profile} onValueChange={setProfile}>
             <SelectTrigger id="ai-profile" aria-invalid={state.fields?.profile ? true : undefined}>
               <SelectValue />
             </SelectTrigger>

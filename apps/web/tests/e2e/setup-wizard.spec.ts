@@ -26,12 +26,8 @@ const OPERATOR = { name: "Operadora de prueba", email: "operadora.e13@example.co
 const AI_KEY_OK = "sk-ant-prueba-valida-e13-0000000000";
 const AI_KEY_BAD = "sk-ant-rechazar-e13-0000000000";
 const TOKEN_OK = "EAAG-prueba-valida-e13-0000000000";
-const TOKEN_BAD = "EAAG-rechazar-e13-0000000000";
-const TOKEN_ROTATED = "EAAG-rotada-e13-0000000000";
 const APP_SECRET = "app-secret-prueba-e13";
 const VERIFY = "verify-prueba-e13";
-const PHONE = "123456789012345";
-const ALL_PLAINTEXT = [TOKEN, AI_KEY_OK, AI_KEY_BAD, TOKEN_OK, TOKEN_BAD, TOKEN_ROTATED, APP_SECRET, VERIFY];
 
 /** Cliente a la base de la instalación E2E (o a la de administración si `name` no se pasa). */
 async function withDb<T>(fn: (client: DbClient) => Promise<T>): Promise<T> {
@@ -230,87 +226,24 @@ test.describe("E13 · administración tras la instalación", () => {
     }
   });
 
-  test("el propietario da de alta el canal cloud-api: credenciales probadas y cifradas", async ({ browser }) => {
+  test("WhatsApp Cloud API aparece como Próximamente y no ofrece formulario de alta", async ({ browser }) => {
+    // Fase 0 (tarea 0.1 de docs/ux-review/plan-mejora-ux.md): la alta de Cloud API queda sustituida por
+    // "Próximamente" hasta que se implemente; la prueba refleja el producto actual.
     const owner = await browser.newContext();
     try {
       const p = await owner.newPage();
       await loginAs(p, OWNER.email, OWNER.password);
       await p.goto(`${BASE}/canales`);
       await expect(p.getByRole("heading", { name: "Canales" })).toBeVisible();
-      const alta = formNamed(p, "Alta de canal WhatsApp Cloud API");
-      await expect(alta).toBeVisible();
 
-      await alta.getByLabel("Nombre del canal").fill("Línea principal e13");
-      await alta.getByLabel("Identificador de número").fill(PHONE);
-      await alta.getByLabel("Token de acceso").fill(TOKEN_BAD);
-      await alta.getByLabel("App Secret").fill(APP_SECRET);
-      await alta.getByLabel("Verify token").fill(VERIFY);
-      await alta.getByRole("button", { name: "Probar y dar de alta" }).click();
-      await expect(alta.getByRole("alert").first()).toHaveText("Rechazado por el doble de prueba.");
+      const cloud = p.locator("details").filter({ hasText: "WhatsApp Cloud API" }).first();
+      await cloud.locator("summary").click();
+      await expect(cloud.getByText("Próximamente", { exact: true })).toBeVisible();
+      await expect(cloud.getByText("No hay ningún canal Cloud API configurado.")).toBeVisible();
 
-      // Tras un error el formulario se limpia (React); se vuelven a escribir las tres credenciales.
-      await alta.getByLabel("Nombre del canal").fill("Línea principal e13");
-      await alta.getByLabel("Identificador de número").fill(PHONE);
-      await alta.getByLabel("Token de acceso").fill(TOKEN_OK);
-      await alta.getByLabel("App Secret").fill(APP_SECRET);
-      await alta.getByLabel("Verify token").fill(VERIFY);
-      await alta.getByRole("button", { name: "Probar y dar de alta" }).click();
-      const card = p.getByTestId("channel-card");
-      await expect(card).toHaveAttribute("data-status", "active");
-      await expect(card).toContainText(PHONE);
-
-      await expect(p.getByTestId("baileys-pending")).toContainText("Canal local pendiente");
-      const html = await p.content();
-      expect(html).not.toContain(TOKEN_OK);
-      await expectNoPlaintextInDb(ALL_PLAINTEXT);
-    } finally {
-      await owner.close();
-    }
-  });
-
-  test("rotación: un token rechazado queda en la salud; uno válido reemplaza al anterior", async ({ browser }) => {
-    const owner = await browser.newContext();
-    try {
-      const p = await owner.newPage();
-      await loginAs(p, OWNER.email, OWNER.password);
-      await p.goto(`${BASE}/canales`);
-      const rotate = formNamed(p, "Token de acceso de WhatsApp Cloud API");
-      await rotate.getByLabel("Valor").fill(TOKEN_BAD);
-      await rotate.getByRole("button", { name: "Guardar", exact: true }).click();
-      await expect(rotate.getByRole("alert")).toHaveText("Rechazado por el doble de prueba.");
-      await p.goto(`${BASE}/canales`);
-      await expect(p.getByTestId("channel-events")).toContainText("credential_rejected");
-
-      const rotate2 = formNamed(p, "Token de acceso de WhatsApp Cloud API");
-      await rotate2.getByLabel("Valor").fill(TOKEN_ROTATED);
-      await rotate2.getByRole("button", { name: "Guardar", exact: true }).click();
-      await expect(rotate2.getByRole("status")).toContainText("Guardado con huella");
-      await p.goto(`${BASE}/canales`);
-      await expect(p.getByTestId("channel-events")).toContainText("credential_rotated");
-      expect(await p.content()).not.toContain(TOKEN_ROTATED);
-
-      await withDb(async (client) => {
-        const rows = await client.db.select().from(schema.secrets);
-        const access = rows.filter((r) => r.name === "channel.cloud_api.access_token");
-        // Asistente (1), alta de canal (2) y rotación (3): cada versión revocada queda en la tabla.
-        expect(access).toHaveLength(3);
-        expect(access.filter((r) => r.revokedAt === null)).toHaveLength(1);
-      });
-      await expectNoPlaintextInDb(ALL_PLAINTEXT);
-    } finally {
-      await owner.close();
-    }
-  });
-
-  test("comprobación de salud del canal", async ({ browser }) => {
-    const owner = await browser.newContext();
-    try {
-      const p = await owner.newPage();
-      await loginAs(p, OWNER.email, OWNER.password);
-      await p.goto(`${BASE}/canales`);
-      await p.getByRole("button", { name: "Comprobar ahora" }).click();
-      await expect(p.getByRole("form", { name: "Comprobar salud del canal" }).getByRole("status")).toContainText("Canal comprobado");
-      await expect(p.getByTestId("channel-events")).toContainText("health_check");
+      await expect(p.getByRole("form", { name: "Alta de canal WhatsApp Cloud API", exact: true })).toHaveCount(0);
+      await expect(p.getByRole("button", { name: "Probar y dar de alta" })).toHaveCount(0);
+      await expect(p.getByLabel("Token de acceso")).toHaveCount(0);
     } finally {
       await owner.close();
     }
@@ -326,7 +259,8 @@ test.describe("E13 · administración tras la instalación", () => {
 
       const settings = formNamed(p, "Ajustes de IA");
       await settings.evaluate((el: HTMLFormElement) => el.setAttribute("novalidate", ""));
-      await settings.getByLabel("Perfil de modelo").selectOption("economico");
+      await settings.getByRole("combobox", { name: "Perfil de modelo" }).click();
+      await p.getByRole("option", { name: /^Económico:/ }).click();
       await settings.getByLabel("Presupuesto diario (USD)").fill("7.5");
       await settings.getByRole("button", { name: "Guardar ajustes" }).click();
       await expect(settings.getByRole("status")).toHaveText("Ajustes guardados.");
@@ -364,7 +298,9 @@ test.describe("E13 · administración tras la instalación", () => {
       const p = await op.newPage();
       await loginAs(p, OPERATOR.email, OPERATOR.password);
       await p.goto(`${BASE}/canales`);
-      await expect(p.getByRole("alert").filter({ hasText: "No tienes permiso para administrar canales." })).toBeVisible();
+      // NAV-03 (examen QA): sin permiso de administración, /canales redirige a la bandeja y no muestra datos de canales.
+      await expect(p).toHaveURL(/\/inbox$/);
+      await expect(p.getByRole("heading", { name: "Canales", exact: true })).toHaveCount(0);
       await p.goto(`${BASE}/ajustes/ia`);
       await expect(p.getByRole("alert").filter({ hasText: "No tienes permiso para cambiar los ajustes de IA." })).toBeVisible();
     } finally {

@@ -10,7 +10,7 @@ import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 
 /*
  * Formularios del asistente. Ningún campo de contraseña o secreto se devuelve al cliente tras enviarlo.
@@ -100,10 +100,9 @@ export function OwnerForm() {
             autoComplete="new-password"
             minLength={12}
             required
-            {...fieldA11y(state.fields, "password", true)}
+            {...fieldA11y(state.fields, "password", false)}
           />
         </FormControl>
-        <FormMessage id="password-help">{COPY.ownerPasswordHelp}</FormMessage>
         {state.fields?.password ? <FormMessage id="password-error" variant="destructive">{state.fields.password}</FormMessage> : null}
       </FormField>
       <Button type="submit" disabled={pending}>
@@ -121,6 +120,9 @@ export function InstanceForm() {
   const [timezone, setTimezone] = useState("Europe/Madrid");
   const [instanceName, setInstanceName] = useState("");
   const [agencyName, setAgencyName] = useState("");
+  // El idioma viaja en un input oculto con estado: el select de Radix no enviaba su valor en este formulario
+  // y el formulario se reinicia tras cada acción.
+  const [language, setLanguage] = useState("es");
   return (
     <form ref={formRef} action={action} aria-label={COPY.instanceFormLabel} className="space-y-6">
       <FormField>
@@ -152,7 +154,7 @@ export function InstanceForm() {
         {state.fields?.agencyName ? <FormMessage id="agencyName-error" variant="destructive">{state.fields.agencyName}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="inst-tz">{COPY.timezone}</FormLabel>
+        <FormLabel htmlFor="inst-tz">{COPY.timezoneLabel}</FormLabel>
         <FormControl>
           <Input
             id="inst-tz"
@@ -160,16 +162,16 @@ export function InstanceForm() {
             required
             value={timezone}
             onChange={(e) => setTimezone(e.target.value)}
-            {...fieldA11y(state.fields, "timezone", true)}
+            {...fieldA11y(state.fields, "timezone", false)}
           />
         </FormControl>
-        <FormMessage id="timezone-help">{COPY.timezoneHelp}</FormMessage>
         {state.fields?.timezone ? <FormMessage id="timezone-error" variant="destructive">{state.fields.timezone}</FormMessage> : null}
       </FormField>
       <FormField>
         <FormLabel htmlFor="inst-lang">{COPY.language}</FormLabel>
         <FormControl>
-          <Select name="language" defaultValue="es">
+          <input type="hidden" name="language" value={language} />
+          <Select value={language} onValueChange={setLanguage}>
             <SelectTrigger id="inst-lang" {...fieldA11y(state.fields, "language", false)}>
               <SelectValue />
             </SelectTrigger>
@@ -203,7 +205,6 @@ export function CloseForm() {
           </CardHeader>
           <CardContent>
             <Alert variant="success">
-              <AlertTitle>{COPY.doneTitle}</AlertTitle>
               <AlertDescription>
                 {COPY.doneRemove}{" "}
                 <a href="/acceso" className="underline">{COPY.doneLogin}</a>

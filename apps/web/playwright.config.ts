@@ -9,6 +9,8 @@ const DATA_MODE_ENV = {
   DATA_MODE: "mock",
   CHANNEL_MODE: "simulated",
   APP_URL: E2E_SERVERS.base,
+  // Sin esto, Next carga el SETUP_TOKEN de apps/web/.env.local en los servidores E2E y /setup pide token.
+  SETUP_TOKEN: "",
 };
 
 /**
@@ -107,7 +109,10 @@ export default defineConfig({
       // El servidor live no tiene adaptadores: su raíz respondería 500. /api/inbox responde 401 (aceptado por Playwright).
       // setupPg: /setup con SETUP_TOKEN responde el formulario de token antes de tocar la base; así la
       // comprobación no migra la base que la prueba recrea (/acceso ya inicializa el runtime en live).
-      url: E2E_SERVERS[key] + (key === "setupPg" ? "/setup" : env?.DATA_MODE === "live" ? "/api/inbox" : ""),
+      // livePg: /acceso inicializa el runtime y migra una base recién creada (las pruebas insertan usuarios después).
+      url:
+        E2E_SERVERS[key] +
+        (key === "setupPg" ? "/setup" : key === "livePg" ? "/acceso" : env?.DATA_MODE === "live" ? "/api/inbox" : ""),
       env: {
         ...DATA_MODE_ENV,
         NEXT_DIST_DIR: `.next/e2e-${port}`,

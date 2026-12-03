@@ -10,12 +10,35 @@ import { logger } from "@/lib/log/logger";
  */
 export const dynamic = "force-dynamic";
 
+/**
+ * Better Auth responde 400 INVALID_EMAIL cuando el correo no tiene formato válido, antes de mirar la
+ * base. Eso revelaría qué formatos se aceptan y distinguiría el caso de un correo bien formado que no
+ * existe. Igual que cualquier credencial incorrecta, se responde 401 con el mismo código y mensaje.
+ */
+const SIGN_IN_EMAIL_PATH = "/api/auth/sign-in/email";
+
+async function unifyInvalidEmailAsCredentials(request: Request, response: Response): Promise<Response> {
+  if (response.status !== 400 || new URL(request.url).pathname !== SIGN_IN_EMAIL_PATH) return response;
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const code = (body as { code?: unknown } | null)?.code;
+  if (code !== "INVALID_EMAIL") return response;
+  return NextResponse.json(
+    { code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" },
+    { status: 401 },
+  );
+}
+
 async function handle(request: Request, method: "GET" | "POST"): Promise<Response> {
   if (mockSessionEnabled(process.env)) return NextResponse.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
   try {
     const { auth } = await liveAuthentication();
     const handlers = toNextJsHandler(auth);
-    return method === "GET" ? handlers.GET(request as never) : handlers.POST(request as never);
+    if (method === "GET") return handlers.GET(request as never);
+    const response = await handlers.POST(request as never);
+    return await unifyInvalidEmailAsCredentials(request, response);
   } catch (error) {
     // Configuración incompleta o base no disponible: el acceso no está disponible (503), sin detalles al cliente.
     const notConfigured = error instanceof AuthNotConfiguredError;

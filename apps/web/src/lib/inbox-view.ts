@@ -1,6 +1,7 @@
 import { ORG_CARPINTERIA } from "@agency/mock";
 import type { AppContainer } from "@/lib/runtime";
 import { isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
+import type { HistoryImportState, HistoryMedia } from "@agency/contracts";
 import type {
   Automode,
   ContactContext,
@@ -8,6 +9,19 @@ import type {
   MessageItem,
 } from "@/components/inbox/three-column-inbox";
 import { strings } from "@/lib/strings";
+import type { MessageMediaView, MessageQuoteView } from "@/lib/history/view-types";
+
+/*
+ * Campos de historial que el núcleo puede exponer en conversaciones y mensajes (docs/08 §3.3, §13.5).
+ * Son opcionales: mientras el núcleo no los devuelva, la UI se comporta como antes (sin insignia de
+ * historial parcial, sin separadores por fecha de historial, sin medios ni citas).
+ */
+type HistoryConversationFields = { historyState?: HistoryImportState | null };
+type HistoryMessageFields = {
+  occurredAt?: Date | null;
+  quotedBody?: string | null;
+  media?: HistoryMedia | null;
+};
 
 /** Organización y operador de la demo. No hay autenticación en E3-E5. */
 export const DEMO_ORG_ID = ORG_CARPINTERIA.id;
@@ -48,10 +62,37 @@ export function segmentLabel(segment: string): string {
   }
 }
 
+function mediaViewOf(media: HistoryMedia | null | undefined): MessageMediaView | null {
+  if (!media) return null;
+  return {
+    kind: media.kind,
+    mimeType: media.mimeType,
+    fileName: media.fileName,
+    fileSize: media.fileSize,
+    objectKey: media.objectKey,
+    voiceNote: media.voiceNote,
+    unavailableReason: media.unavailableReason,
+  };
+}
+
 function toMessageItem(m: Message): MessageItem {
+  const ext = m as Message & HistoryMessageFields;
   const author: MessageItem["author"] =
     m.direction === "inbound" ? "contact" : m.authorType === "ai" ? "ai" : m.authorType === "system" ? "system" : "human";
-  const base: MessageItem = { id: m.id, author, text: m.body ?? "", time: timeLabel(m.createdAt) };
+  const media = mediaViewOf(ext.media);
+  // Con medio, el texto de la burbuja es la leyenda (caption), igual que en WhatsApp.
+  const base: MessageItem = {
+    id: m.id,
+    author,
+    text: m.body ?? "",
+    time: timeLabel(m.createdAt),
+    occurredAt: (ext.occurredAt ?? m.createdAt).toISOString(),
+  };
+  if (ext.quotedBody !== undefined) {
+    const quote: MessageQuoteView = { text: ext.quotedBody };
+    base.quote = quote;
+  }
+  if (media) base.media = media;
   if (m.direction === "outbound") base.status = m.status as MessageItem["status"];
   return base;
 }
@@ -94,6 +135,7 @@ export async function buildInboxView(
       windowStatus: isCustomerWindowOpen(conv.lastInboundAt, now) ? "open" : "closed",
       assignedToMe: conv.assigneeMembershipId !== null,
       automodeConflict: conflicts.has(conv.id),
+      historyState: (conv as Conversation & HistoryConversationFields).historyState ?? undefined,
     });
   }
 

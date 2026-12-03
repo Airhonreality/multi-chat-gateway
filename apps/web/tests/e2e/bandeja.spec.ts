@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { conversationRowMatcher, E2E_SERVERS, sendResponse } from "./helpers";
+import { conversationRowMatcher, E2E_SERVERS, mutationResponse, sendResponse } from "./helpers";
 
 /**
  * Pruebas de la bandeja en DATA_MODE=mock. Los escenarios de datos llegan con su propio
@@ -60,11 +60,16 @@ test.describe("Envío y estados de entrega", () => {
     await expect(attempts.first()).toHaveAttribute("data-status", "failed");
     await expect(attempts.first().getByText("Fallido", { exact: true })).toBeVisible();
 
+    const RETRY = /\/api\/inbox\/messages\/[^/]+\/retry$/;
+    const firstRetry = mutationResponse(page, RETRY);
     await attempts.last().getByRole("button", { name: "Reintentar", exact: true }).click();
+    await firstRetry;
     await expect(attempts).toHaveCount(2);
     await expect(attempts.last()).toHaveAttribute("data-status", "failed");
 
+    const secondRetry = mutationResponse(page, RETRY);
     await attempts.last().getByRole("button", { name: "Reintentar", exact: true }).click();
+    await secondRetry;
     await expect(attempts).toHaveCount(3);
     await expect(attempts.last()).toHaveAttribute("data-status", "sent");
   });
@@ -89,7 +94,9 @@ test.describe("Acciones de conversación", () => {
     // Marina (humano) no recibe envíos en el resto de pruebas: su versión no cambia en paralelo.
     await page.goto("/inbox");
     await conversationRow(page, "Marina López").click();
+    const toggled = mutationResponse(page, /\/api\/inbox\/conversations\/[^/]+\/automode$/);
     await page.getByRole("button", { name: "Activar IA", exact: true }).click();
+    await toggled;
     await expect(page.getByRole("button", { name: "Pasar a humano", exact: true })).toBeVisible();
   });
 
@@ -98,7 +105,9 @@ test.describe("Acciones de conversación", () => {
     await conversationRow(page, "Raquel Fernández").click();
     await expect(page.getByText("Borrador pendiente de aprobación", { exact: true })).toBeVisible();
 
+    const decided = mutationResponse(page, /\/api\/inbox\/drafts\/[^/]+\/decision$/);
     await page.getByRole("button", { name: "Aprobar", exact: true }).click();
+    await decided;
     await expect(page.getByText("Borrador pendiente de aprobación", { exact: true })).toHaveCount(0);
     await expect(messageWith(page, "Le confirmo la fecha de entrega")).toHaveAttribute("data-status", "sent");
   });

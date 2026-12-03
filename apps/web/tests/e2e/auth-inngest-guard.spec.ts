@@ -32,7 +32,7 @@ async function sdkHeader(body: unknown, key: string, tsSeconds = Math.round(Date
 }
 
 function jsonRequest(method: "POST" | "PUT", body: unknown, headers: Record<string, string> = {}): NextRequest {
-  return new NextRequest("http://localhost:3009/api/inngest", {
+  return new NextRequest(`${E2E_SERVERS.live}/api/inngest`, {
     method,
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
@@ -129,14 +129,14 @@ test.describe("E12 · guarda de /api/inngest (lógica)", () => {
   test("live: GET firmado se reenvía al manejador; GET sin firma no", async () => {
     const header = await sdkHeader("", KEY);
     const ok = await guardInngestRequest(
-      new NextRequest("http://localhost:3009/api/inngest", { headers: { "x-inngest-signature": header } }),
+      new NextRequest(`${E2E_SERVERS.live}/api/inngest`, { headers: { "x-inngest-signature": header } }),
       LIVE_ENV,
       async () => new Response("introspección"),
       undefined,
     );
     expect(ok.status).toBe(200);
     const denied = await guardInngestRequest(
-      new NextRequest("http://localhost:3009/api/inngest"),
+      new NextRequest(`${E2E_SERVERS.live}/api/inngest`),
       LIVE_ENV,
       async () => new Response("introspección"),
       undefined,

@@ -3,8 +3,11 @@
 import { useEffect, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { strings } from "@/lib/strings";
+import { GatewayStatusBadge } from "./gateway-status-badge";
+
+const QR = strings.canales.baileys.qr;
+const HEALTH = strings.canales.baileys.health;
 
 interface QrDisplayProps {
   qr: string;
@@ -49,89 +52,54 @@ export function QrDisplay({ qr, occurredAt, expired, ageSeconds, gatewayStatus }
       const res = await fetch("/api/gateway/health", { cache: "no-store", credentials: "include" });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        const newStatus = json.status ?? "desconocido";
-        setStatus({ status: newStatus, detail: json.lastHeartbeatAt ? `Último latido hace ${json.heartbeatAgeSeconds ?? 0}s` : undefined });
+        const newStatus = json.status ?? "unknown";
+        setStatus({
+          status: newStatus,
+          detail: json.lastHeartbeatAt
+            ? HEALTH.heartbeatAge.replace("{seconds}", String(json.heartbeatAgeSeconds ?? 0))
+            : undefined,
+        });
       } else {
         setStatus({ status: "error", detail: json.error ?? `HTTP ${res.status}` });
       }
     } catch {
-      setStatus({ status: "error", detail: "No se pudo verificar el estado." });
+      setStatus({ status: "error", detail: HEALTH.checkError });
     }
   }
 
-  const STATUS_LABEL: Record<string, string> = {
-    online: strings.canales.baileys.status.online,
-    degraded: strings.canales.baileys.status.degraded,
-    offline: strings.canales.baileys.status.offline,
-    never_connected: strings.canales.baileys.status.never_connected,
-    connecting: strings.canales.baileys.status.connecting,
-    disconnected: strings.canales.baileys.status.disconnected,
-    error: strings.status.error,
-    desconocido: strings.status.error,
-  };
-
-  const STATUS_VARIANT: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
-    online: "secondary",
-    degraded: "outline",
-    offline: "destructive",
-    never_connected: "outline",
-    connecting: "outline",
-    disconnected: "destructive",
-    error: "destructive",
-    desconocido: "destructive",
-  };
-
-  const currentStatus = status?.status ?? gatewayStatus ?? "desconocido";
+  const currentStatus = status?.status ?? gatewayStatus ?? "unknown";
   const currentDetail = status?.detail;
 
   return (
     <Card className="border border-border">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          {strings.canales.baileys.qr.title}
-        </CardTitle>
+        <CardTitle className="flex items-center gap-2">{QR.title}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-col items-center justify-center gap-4">
           <div className="flex flex-col items-center justify-center gap-2">
-            <Badge variant={STATUS_VARIANT[currentStatus] ?? "outline"}>
-              {STATUS_LABEL[currentStatus] ?? currentStatus}
-            </Badge>
-            {currentDetail && (
-              <span className="text-xs text-muted-foreground">{currentDetail}</span>
-            )}
+            <GatewayStatusBadge status={currentStatus} />
+            {currentDetail && <span className="text-xs text-muted-foreground">{currentDetail}</span>}
           </div>
 
-          <div
-            className="w-full max-w-xs bg-background border border-border p-4 rounded-lg"
-            aria-label="Código QR de vinculación"
-          >
+          <div className="w-full max-w-xs bg-background border border-border p-4 rounded-lg" role="group" aria-label={QR.cardLabel}>
             {isDataUrl ? (
-              <img src={qr} alt="Código QR de WhatsApp" className="w-48 h-48 mx-auto block" />
+              <img src={qr} alt={QR.imageAlt} className="w-48 h-48 mx-auto block" />
             ) : (
-              <pre className="font-mono text-sm break-all text-center leading-none mx-auto max-w-xs">
-                {qr}
-              </pre>
+              <pre className="font-mono text-sm break-all text-center leading-none mx-auto max-w-xs">{qr}</pre>
             )}
           </div>
 
-          <p className="text-sm text-muted-foreground text-center">{strings.canales.baileys.qr.instruction}</p>
-          <div className="flex items-center justify-center gap-2">
-            <span
-              className={`text-sm font-medium ${remaining === 0 || expired ? "text-destructive" : "text-muted-foreground"}`}
-            >
-              {strings.canales.baileys.qr.expiresIn.replace("{seconds}", String(remaining))}
-            </span>
-            {expired && (
-              <span className="text-xs text-destructive">{strings.canales.baileys.qr.expired}</span>
-            )}
-          </div>
+          <p className="text-sm text-muted-foreground text-center">{QR.instruction}</p>
+          <span className={`text-sm font-medium ${remaining === 0 || expired ? "text-destructive" : "text-muted-foreground"}`}>
+            {QR.expiresIn.replace("{seconds}", String(remaining))}
+          </span>
         </div>
 
         {expired ? (
           <Alert variant="destructive">
-            <AlertTitle>{strings.canales.baileys.qr.expired}</AlertTitle>
-            <AlertDescription>{strings.canales.baileys.qr.noQr}</AlertDescription>
+            <AlertTitle>{QR.expired}</AlertTitle>
+            <AlertDescription>{QR.noQr}</AlertDescription>
           </Alert>
         ) : null}
       </CardContent>

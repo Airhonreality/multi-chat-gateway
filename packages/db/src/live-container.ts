@@ -75,6 +75,10 @@ import {
 } from "./repositories";
 import { seedFixtures as seedBaseFixtures } from "./seed";
 import { DrizzleSecretsPort } from "./secrets-port";
+import { TxHistoryMessages } from "./history-tx";
+import { createHistoryImportState, type DrizzleHistoryImportState } from "./history-import-state";
+import { DrizzleMediaObjects } from "./media-objects-port";
+import { createHistoryRepository } from "./history-repo";
 import { InstanceRepository } from "./instance-repo";
 import { GatewayRepository, type GatewayCommandStoreDb } from "./gateway-repo";
 
@@ -141,6 +145,10 @@ export class LiveContainer implements ApplicationPorts {
   readonly aiRunDedupe: AiRunDedupePort;
   /** Unidad de trabajo: cada `run` abre una transacción y da repositorios ligados a ella. */
   readonly uow: UnitOfWork<TxRepos>;
+  /** Progreso e órdenes de la importación de historial por canal (HistoryImportPort). */
+  readonly historyImport: DrizzleHistoryImportState;
+  /** Registro de medios en media_objects (MediaObjectPort del núcleo). */
+  readonly mediaObjects: DrizzleMediaObjects;
 
   readonly channel: LiveChannel;
   readonly realtime: RealtimePort;
@@ -191,8 +199,10 @@ export class LiveContainer implements ApplicationPorts {
     this.segments = repos.segments;
     this.aiBudget = repos.aiBudget;
     this.aiRunDedupe = repos.aiRunDedupe;
+    this.historyImport = createHistoryImportState(client.db);
+    this.mediaObjects = new DrizzleMediaObjects(createHistoryRepository(client.db));
     this.uow = {
-      run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db)))),
+      run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db), tx as Db))),
     };
 
     this.clock = options.clock ?? { now: () => new Date() };
@@ -333,8 +343,9 @@ export class LiveContainer implements ApplicationPorts {
 }
 
 /** Repositorios que ven los casos de uso dentro de una unidad de trabajo (ver TxRepos en core). */
-function toTxRepos(repos: DrizzleRepositories): TxRepos {
+function toTxRepos(repos: DrizzleRepositories, tx: Db): TxRepos {
   return {
+    historyMessages: new TxHistoryMessages(tx),
     conversations: repos.conversations,
     messages: repos.messages,
     receipts: repos.receipts,

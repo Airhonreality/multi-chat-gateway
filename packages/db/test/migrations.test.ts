@@ -1,7 +1,12 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { type DbClient, openDatabase } from "../src/connection";
 import { migrateDatabase } from "../src/migrate";
+
+/** Número de migraciones del journal: no se escribe a mano, así añadir una no rompe esta prueba. */
+const MIGRATION_COUNT = (JSON.parse(readFileSync(path.join(__dirname, "..", "drizzle", "meta", "_journal.json"), "utf8")) as { entries: unknown[] }).entries.length;
 
 describe("E5: migraciones sobre PGlite desde cero", () => {
   let client: DbClient;
@@ -19,7 +24,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const applied = await client.db.execute<{ count: number }>(
       sql`select count(*)::int as count from drizzle.__drizzle_migrations`,
     );
-    expect(applied.rows[0]?.count).toBe(7);
+    expect(applied.rows[0]?.count).toBe(MIGRATION_COUNT);
   });
 
   it("es idempotente: aplicar de nuevo no falla ni duplica", async () => {
@@ -28,7 +33,7 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const applied = await client.db.execute<{ count: number }>(
       sql`select count(*)::int as count from drizzle.__drizzle_migrations`,
     );
-    expect(applied.rows[0]?.count).toBe(7);
+    expect(applied.rows[0]?.count).toBe(MIGRATION_COUNT);
   });
 
   it("crea las tablas del esquema", async () => {
@@ -36,7 +41,8 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const res = await client.db.execute<{ count: number }>(sql`
       select count(*)::int as count from information_schema.tables
        where table_schema = 'public' and table_type = 'BASE TABLE'`);
-    expect(res.rows[0]?.count).toBe(42);
+    // 44 tablas: 43 previas + history_import_progress (migración 0009).
+    expect(res.rows[0]?.count).toBe(44);
   });
 
   it("el rol de aplicación no es superusuario ni tiene BYPASSRLS", async () => {

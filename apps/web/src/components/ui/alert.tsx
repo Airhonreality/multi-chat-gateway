@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { Badge } from "./badge";
 
 interface AlertProps extends React.HTMLAttributes<HTMLDivElement> {
   variant?: "default" | "destructive" | "success" | "warning" | "info";
@@ -14,13 +13,13 @@ interface AlertProps extends React.HTMLAttributes<HTMLDivElement> {
 const variants = {
   default: "bg-primary text-primary-foreground border-border",
   destructive: "bg-destructive text-destructive-foreground border-border",
-  success: "bg-secondary text-secondary-foreground border-border",
-  warning: "bg-accent text-accent-foreground border-border",
-  info: "bg-muted text-muted-foreground border-border",
+  success: "bg-success/10 text-foreground border-success/40",
+  warning: "bg-warning/10 text-foreground border-warning/40",
+  info: "bg-info/10 text-foreground border-info/40",
 };
 
 const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
-  ({ className, variant = "default", title, description, ...props }, ref) => {
+  ({ className, variant = "default", title, description, children, ...props }, ref) => {
     return (
       <div
         ref={ref}
@@ -32,18 +31,10 @@ const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
         )}
         {...props}
       >
-        {variant !== "default" && (
-          <Badge
-            variant={
-              variant === "destructive" ? "destructive" : variant === "warning" ? "outline" : "outline"
-            }
-            className="mb-2 inline-block"
-          >
-            {variant}
-          </Badge>
-        )}
         {title && <AlertTitle>{title}</AlertTitle>}
         {description && <AlertDescription>{description}</AlertDescription>}
+        {/* Hijos del aviso. Antes se descartaban y el aviso salía vacío. */}
+        {children}
       </div>
     );
   }

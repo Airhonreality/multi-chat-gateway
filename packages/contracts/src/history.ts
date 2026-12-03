@@ -1,0 +1,132 @@
+import { z } from "zod";
+import { ISODateTime, UUID } from "./schemas";
+
+/**
+ * Contrato de historial (docs/08-plan-historial-completo.md). Versión 2: cubre entrantes y salientes,
+ * todos los tipos de contenido y medios por referencia a almacenamiento. El contrato v1
+ * (InboundEventV1) sigue vigente para el tiempo real.
+ */
+
+/** Clave de objeto en el almacenamiento de medios: `media/<organizationId>/<sha256>`. */
+export const MediaObjectKey = z.string().regex(/^media\/[0-9a-f-]{36}\/[0-9a-f]{64}$/, "clave de medio inválida");
+export type MediaObjectKey = z.infer<typeof MediaObjectKey>;
+
+export const HistoryMediaKind = z.enum(["image", "video", "audio", "document", "sticker"]);
+export type HistoryMediaKind = z.infer<typeof HistoryMediaKind>;
+
+/** Medio de un mensaje. `objectKey` está presente cuando el archivo ya está en el almacenamiento. */
+export const HistoryMedia = z.object({
+  kind: HistoryMediaKind,
+  mimeType: z.string().min(1),
+  fileName: z.string().nullable(),
+  fileSize: z.number().int().nonnegative().nullable(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  objectKey: MediaObjectKey.nullable(),
+  voiceNote: z.boolean().default(false),
+  /** null = disponible. Texto corto cuando no se pudo obtener (expirado, no reenviable, etc.). */
+  unavailableReason: z.string().nullable(),
+  caption: z.string().nullable(),
+});
+export type HistoryMedia = z.infer<typeof HistoryMedia>;
+
+export const HistoryContent = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), text: z.string().max(65_536) }),
+  z.object({ type: z.literal("media"), media: HistoryMedia }),
+  z.object({ type: z.literal("location"), lat: z.number(), lng: z.number(), label: z.string().nullable() }),
+  z.object({ type: z.literal("contact"), displayName: z.string(), vcard: z.string().nullable() }),
+  z.object({ type: z.literal("poll"), question: z.string(), options: z.array(z.string()).max(12) }),
+  z.object({ type: z.literal("system"), text: z.string() }),
+  z.object({ type: z.literal("unsupported"), rawType: z.string() }),
+]);
+export type HistoryContent = z.infer<typeof HistoryContent>;
+
+export const HistoryEventV2 = z.object({
+  schemaVersion: z.literal(2),
+  organizationId: UUID,
+  channelId: UUID,
+  provider: z.literal("baileys-gateway"),
+  /** Id del mensaje en WhatsApp. Clave de deduplicación por (canal, providerMessageId). */
+  providerMessageId: z.string().min(1),
+  /** Chat (contacto o grupo) al que pertenece el mensaje. */
+  chatJid: z.string().min(1),
+  chatKind: z.enum(["individual", "group"]),
+  chatDisplayName: z.string().nullable(),
+  direction: z.enum(["inbound", "outbound"]),
+  /** Remitente en grupos y en mensajes entrantes; null en salientes propios. */
+  senderJid: z.string().nullable(),
+  senderDisplayName: z.string().nullable(),
+  occurredAt: ISODateTime,
+  quotedProviderMessageId: z.string().nullable(),
+  editedAt: ISODateTime.nullable(),
+  deletedAt: ISODateTime.nullable(),
+  content: HistoryContent,
+  /** `history` = sincronización inicial o backfill; `realtime` = llegó en vivo. */
+  origin: z.enum(["history", "realtime"]),
+});
+export type HistoryEventV2 = z.infer<typeof HistoryEventV2>;
+
+/** Estados de la importación de historial, por chat y global. */
+export const HistoryImportState = z.enum(["pending", "importing", "complete", "partial", "paused", "failed"]);
+export type HistoryImportState = z.infer<typeof HistoryImportState>;
+
+/* ------------------------------------------------------------------ */
+/*  Subida de medios                                                   */
+/* ------------------------------------------------------------------ */
+
+export const MediaUploadPlanRequest = z.object({
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  mimeType: z.string().min(1),
+  fileSize: z.number().int().positive(),
+});
+export type MediaUploadPlanRequest = z.infer<typeof MediaUploadPlanRequest>;
+
+/**
+ * Respuesta del núcleo. `alreadyStored` = true: no hay que subir nada (deduplicación por sha256).
+ * `direct` = el gateway sube por URLs firmadas (S3/R2, multipart si `parts` tiene más de una).
+ * `local` = el adaptador `fs` acepta un PUT al `url` indicado (solo desarrollo local).
+ */
+export const MediaUploadPlan = z.object({
+  objectKey: MediaObjectKey,
+  alreadyStored: z.boolean(),
+  mode: z.enum(["direct", "local"]).nullable(),
+  uploadId: z.string().nullable(),
+  partSize: z.number().int().positive().nullable(),
+  parts: z.array(z.object({ partNumber: z.number().int().positive(), url: z.string().url(), expiresAt: ISODateTime })),
+});
+export type MediaUploadPlan = z.infer<typeof MediaUploadPlan>;
+
+/** Cancelación de una subida multipart abierta (el gateway la usa al fallar a mitad). */
+export const MediaUploadAbort = z.object({
+  objectKey: MediaObjectKey,
+  uploadId: z.string().nullable(),
+});
+export type MediaUploadAbort = z.infer<typeof MediaUploadAbort>;
+
+export const MediaUploadComplete = z.object({
+  objectKey: MediaObjectKey,
+  uploadId: z.string().nullable(),
+  parts: z.array(z.object({ partNumber: z.number().int().positive(), etag: z.string() })),
+});
+export type MediaUploadComplete = z.infer<typeof MediaUploadComplete>;
+
+/* ------------------------------------------------------------------ */
+/*  Control de la importación (gateway ⇄ operador)                     */
+/* ------------------------------------------------------------------ */
+
+export const HistoryControlCommand = z.object({
+  action: z.enum(["pause", "resume", "retry_failed"]),
+});
+export type HistoryControlCommand = z.infer<typeof HistoryControlCommand>;
+
+export const HistoryProgress = z.object({
+  state: HistoryImportState,
+  messagesImported: z.number().int().nonnegative(),
+  mediaUploaded: z.number().int().nonnegative(),
+  mediaUnavailable: z.number().int().nonnegative(),
+  chatsTotal: z.number().int().nonnegative(),
+  chatsComplete: z.number().int().nonnegative(),
+  queuePending: z.number().int().nonnegative(),
+  queueDead: z.number().int().nonnegative(),
+  updatedAt: ISODateTime,
+});
+export type HistoryProgress = z.infer<typeof HistoryProgress>;

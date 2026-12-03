@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
 import { loadEnv } from "@agency/core";
+// Relativo y no "@/": scripts/setup-instance.ts importa este módulo fuera del alias de Next.
+import { strings } from "../../lib/strings";
+
+const COPY = strings.setupCheck;
 
 /**
  * Comprobación de nivel 0 para una instancia (E12, docs/06 sección 3.2 paso 1 y docs/deploy/checklist.md).
@@ -61,8 +65,8 @@ function parseLoadEnvMessage(message: string): Array<{ name: string; message: st
 }
 
 function translateZodMessage(message: string): string {
-  if (/Invalid URL/i.test(message)) return "no es una URL válida";
-  return "formato no válido";
+  if (/Invalid URL/i.test(message)) return COPY.detailNotUrl;
+  return COPY.detailFormat;
 }
 
 export function checkLevel0(raw: EnvInput): Level0Result {
@@ -83,7 +87,7 @@ export function checkLevel0(raw: EnvInput): Level0Result {
   };
 
   if (!raw.APP_URL) {
-    push({ name: "APP_URL", kind: "missing", detail: "falta" });
+    push({ name: "APP_URL", kind: "missing", detail: strings.setup.issueMissing });
     candidate.APP_URL = PLACEHOLDER_APP_URL;
   } else if (!isValidUrl(raw.APP_URL)) {
     candidate.APP_URL = PLACEHOLDER_APP_URL;
@@ -94,22 +98,22 @@ export function checkLevel0(raw: EnvInput): Level0Result {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     for (const item of parseLoadEnvMessage(message)) {
-      if (!raw[item.name]) push({ name: item.name, kind: "missing", detail: "falta" });
+      if (!raw[item.name]) push({ name: item.name, kind: "missing", detail: strings.setup.issueMissing });
       else push({ name: item.name, kind: "invalid", detail: translateZodMessage(item.message) });
     }
   }
 
   if (raw.APP_URL && !isHttpsUrl(raw.APP_URL)) {
-    push({ name: "APP_URL", kind: "invalid", detail: "debe ser una URL HTTPS, ver docs/06 paso 1" });
+    push({ name: "APP_URL", kind: "invalid", detail: COPY.detailHttps });
   }
   if (raw.DATABASE_URL && !/^postgres(ql)?:\/\//.test(raw.DATABASE_URL)) {
-    push({ name: "DATABASE_URL", kind: "invalid", detail: "debe empezar por postgres:// o postgresql://" });
+    push({ name: "DATABASE_URL", kind: "invalid", detail: COPY.detailPostgres });
   }
   if (raw.ENCRYPTION_MASTER_KEY && !isMasterKey(raw.ENCRYPTION_MASTER_KEY)) {
     push({
       name: "ENCRYPTION_MASTER_KEY",
       kind: "invalid",
-      detail: "debe ser base64 de 32 bytes; generar con pnpm setup:keys u openssl rand -base64 32",
+      detail: COPY.detailMasterKey,
     });
   }
 
@@ -127,52 +131,52 @@ export interface HolderStep {
 export const HOLDER_STEPS: readonly HolderStep[] = [
   {
     id: "vercel",
-    title: "Cuenta de Vercel (verificar términos del plan) e importar el fork con directorio raíz apps/web",
+    title: COPY.holder.vercel,
     envVars: [],
   },
   {
     id: "neon",
-    title: "Base de datos en Neon de la cuenta del cliente; DATABASE_URL con sslmode=require",
+    title: COPY.holder.neon,
     envVars: ["DATABASE_URL"],
   },
   {
     id: "dominio",
-    title: "Dominio propio con HTTPS; APP_URL debe coincidir con él",
+    title: COPY.holder.dominio,
     envVars: ["APP_URL"],
   },
   {
     id: "clave-maestra",
-    title: "Guardar ENCRYPTION_MASTER_KEY en un gestor de contraseñas antes de cargarla en Vercel",
+    title: COPY.holder.claveMaestra,
     envVars: [],
   },
   {
     id: "inngest",
-    title: "Cuenta de Inngest del cliente; INNGEST_SIGNING_KEY e INNGEST_EVENT_KEY",
+    title: COPY.holder.inngest,
     envVars: ["INNGEST_SIGNING_KEY", "INNGEST_EVENT_KEY"],
   },
   {
     id: "ably",
-    title: "Ably: decisión pendiente (docs/decisions/e6-jobs-realtime.md §9). Claves exigidas por env.ts en live",
+    title: COPY.holder.ably,
     envVars: ["ABLY_API_KEY", "ABLY_PUBLIC_KEY", "ABLY_SECRET"],
   },
   {
     id: "meta",
-    title: "Meta for Developers: app de WhatsApp y número de prueba. App Secret y verify token se guardan en /canales (no son variables de Vercel)",
+    title: COPY.holder.meta,
     envVars: [],
   },
   {
     id: "llm",
-    title: "Proveedor de IA y su clave, guardada en la UI de secretos (no es variable de Vercel)",
+    title: COPY.holder.llm,
     envVars: [],
   },
   {
     id: "usuarios",
-    title: "Alta de usuarios y membresías: decisión pendiente. Sin alta nadie puede entrar en live",
+    title: COPY.holder.usuarios,
     envVars: [],
   },
   {
     id: "setup-token",
-    title: "Retirar SETUP_TOKEN de Vercel al terminar la instalación",
+    title: COPY.holder.setupToken,
     envVars: [],
   },
 ];

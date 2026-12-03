@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -15,6 +15,8 @@ import { openDatabase } from "../src/connection";
 
 const PKG = realpathSync(path.resolve(__dirname, ".."));
 const PKG_DRIZZLE = path.join(PKG, "drizzle");
+/** Número de migraciones del journal (se lee, no se escribe a mano). */
+const MIGRATION_COUNT = (JSON.parse(readFileSync(path.join(PKG_DRIZZLE, "meta", "_journal.json"), "utf8")) as { entries: unknown[] }).entries.length;
 const TSX_CJS = createRequire(path.join(PKG, "package.json")).resolve("tsx/cjs");
 
 /** Script del hijo: vive en un directorio temporal aparte, no en el directorio de trabajo. */
@@ -71,7 +73,7 @@ describe("E6 §12: resolución de la carpeta de migraciones (bundle-safe)", () =
     try {
       await migrateDatabase(client, { migrationsFolder: PKG_DRIZZLE });
       const res = await client.pg.query<{ n: number }>("select count(*)::int as n from drizzle.__drizzle_migrations");
-      expect(res.rows[0]?.n).toBe(7);
+      expect(res.rows[0]?.n).toBe(MIGRATION_COUNT);
     } finally {
       await client.close();
     }
@@ -81,12 +83,12 @@ describe("E6 §12: resolución de la carpeta de migraciones (bundle-safe)", () =
     const workdir = mkdtempSync(path.join(tmpdir(), "agency-workdir-"));
     const result = migrateInChild(workdir);
     expect(realpathSync(result.folder)).toBe(PKG_DRIZZLE);
-    expect(result).toMatchObject({ migrations: 6, pendingTable: true });
+    expect(result).toMatchObject({ migrations: MIGRATION_COUNT, pendingTable: true });
   }, 120_000);
 
   it("migra desde cero con MIGRATIONS_DIR desde otro directorio de trabajo", () => {
     const workdir = mkdtempSync(path.join(tmpdir(), "agency-workdir-"));
     const result = migrateInChild(workdir, { MIGRATIONS_DIR: PKG_DRIZZLE });
-    expect(result).toMatchObject({ migrations: 6, pendingTable: true });
+    expect(result).toMatchObject({ migrations: MIGRATION_COUNT, pendingTable: true });
   }, 120_000);
 });

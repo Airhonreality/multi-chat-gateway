@@ -1,0 +1,151 @@
+import {
+  abortMediaUpload,
+  applyHistoryControl,
+  completeMediaUpload,
+  getHistoryProgress,
+  ingestHistoryEvent,
+  planMediaUpload,
+  type Clock,
+} from "@agency/core";
+import type { HistoryProgress } from "@agency/contracts";
+import type { LiveContainer } from "@agency/db";
+import type { MediaStorageAdapter } from "@agency/media-storage";
+import type { HistoryPorts, HistoryIngestResult } from "./ports";
+
+/**
+ * Cableado de los puertos de historial con los casos de uso de core, la base (LiveContainer) y el
+ * almacenamiento de medios (MediaStorageAdapter). Es el único sitio de apps/web que une las tres
+ * piezas; las rutas solo ven `HistoryPorts`.
+ */
+export interface HistoryWiringOptions {
+  container: LiveContainer;
+  storage: MediaStorageAdapter;
+  clock?: Clock;
+}
+
+/** Progreso vacío para canales que aún no han reportado nada. */
+export function emptyHistoryProgress(now: Date): HistoryProgress {
+  return {
+    state: "pending",
+    messagesImported: 0,
+    mediaUploaded: 0,
+    mediaUnavailable: 0,
+    chatsTotal: 0,
+    chatsComplete: 0,
+    queuePending: 0,
+    queueDead: 0,
+    updatedAt: now.toISOString(),
+  };
+}
+
+const STATE_PRECEDENCE: Record<HistoryProgress["state"], number> = {
+  failed: 5,
+  paused: 4,
+  importing: 3,
+  partial: 2,
+  pending: 1,
+  complete: 0,
+};
+
+/** Suma de progresos de varios canales. El estado agregado es el más "urgente" de los canales. */
+export function aggregateHistoryProgress(items: HistoryProgress[], now: Date): HistoryProgress {
+  if (items.length === 0) return emptyHistoryProgress(now);
+  const sum = (pick: (p: HistoryProgress) => number) => items.reduce((acc, p) => acc + pick(p), 0);
+  const state = items.reduce<HistoryProgress["state"]>(
+    (worst, p) => (STATE_PRECEDENCE[p.state] > STATE_PRECEDENCE[worst] ? p.state : worst),
+    "complete",
+  );
+  const latest = items.reduce((max, p) => (p.updatedAt > max ? p.updatedAt : max), items[0]!.updatedAt);
+  return {
+    state,
+    messagesImported: sum((p) => p.messagesImported),
+    mediaUploaded: sum((p) => p.mediaUploaded),
+    mediaUnavailable: sum((p) => p.mediaUnavailable),
+    chatsTotal: sum((p) => p.chatsTotal),
+    chatsComplete: sum((p) => p.chatsComplete),
+    queuePending: sum((p) => p.queuePending),
+    queueDead: sum((p) => p.queueDead),
+    updatedAt: latest,
+  };
+}
+
+export function createHistoryPorts({ container, storage, clock }: HistoryWiringOptions): HistoryPorts {
+  const now = (): Date => (clock ?? container.clock).now();
+  const deps = { media: storage, mediaObjects: container.mediaObjects };
+  const importState = container.historyImport;
+
+  return {
+    async planMediaUpload({ organizationId, request }) {
+      const result = await planMediaUpload({ organizationId, request }, deps);
+      if (!result.ok) throw new Error(`planMediaUpload: ${result.error.code}`);
+      return result.value;
+    },
+
+    async completeMediaUpload({ organizationId, request }) {
+      const result = await completeMediaUpload({ organizationId, request }, deps);
+      if (!result.ok) throw new Error(`completeMediaUpload: ${result.error.code}`);
+    },
+
+    async abortMediaUpload({ organizationId, request }) {
+      const result = await abortMediaUpload({ organizationId, request }, deps);
+      if (!result.ok) throw new Error(`abortMediaUpload: ${result.error.code}`);
+    },
+
+    async ingestHistoryEvent({ organizationId, channelId, event }): Promise<HistoryIngestResult> {
+      const result = await ingestHistoryEvent(
+        // La firma HMAC del gateway ya la verificó la ruta antes de llegar aquí.
+        { event, organizationId, channelId, signatureVerified: true },
+        {
+          conversations: container.conversations,
+          messages: container.messages,
+          contacts: container.contacts,
+          uow: container.uow,
+          clock: container.clock,
+          ids: container.ids,
+        },
+      );
+      if (!result.ok) return { ok: false, code: result.error.code };
+      return { ok: true, duplicate: result.value.isDuplicate };
+    },
+
+    async reportProgress({ organizationId, channelId, progress }) {
+      return importState.saveProgress(organizationId, channelId, progress, now());
+    },
+
+    async progress({ organizationId, channelId }) {
+      if (channelId !== null) {
+        const result = await getHistoryProgress({ organizationId, channelId }, { historyImport: importState });
+        if (!result.ok) throw new Error(`getHistoryProgress: ${result.error.code}`);
+        return result.value ?? emptyHistoryProgress(now());
+      }
+      const all = await importState.listProgress(organizationId);
+      return aggregateHistoryProgress(all, now());
+    },
+
+    async control({ organizationId, channelId, command }) {
+      if (channelId === null) throw new Error("control: channelId es obligatorio");
+      const result = await applyHistoryControl(
+        { organizationId, channelId, command },
+        { historyImport: importState, clock: { now } },
+      );
+      if (!result.ok) throw new Error(`applyHistoryControl: ${result.error.code}`);
+      const progress = await getHistoryProgress({ organizationId, channelId }, { historyImport: importState });
+      if (!progress.ok) throw new Error(`getHistoryProgress: ${progress.error.code}`);
+      return progress.value ?? emptyHistoryProgress(now());
+    },
+
+    storage: {
+      exists: (objectKey) => storage.exists(objectKey),
+      readUrl: (objectKey, ttlSeconds) => storage.readUrl(objectKey, ttlSeconds),
+    },
+
+    localMedia: {
+      write: (objectKey, bytes, mimeType) => storage.putBytes(objectKey, bytes, { mimeType }),
+      read: async (objectKey) => {
+        if (!(await storage.exists(objectKey))) return null;
+        const bytes = await storage.getBytes(objectKey);
+        return { bytes, mimeType: "application/octet-stream" };
+      },
+    },
+  };
+}

@@ -32,9 +32,9 @@
     "@eslint/js": "10.0.1",
     "@types/node": "catalog:",
     "drizzle-kit": "0.31.11",
-    "eslint": "10.14.0",
+    "eslint": "catalog:",
     "typescript": "catalog:",
-    "typescript-eslint": "8.72.1",
+    "typescript-eslint": "catalog:",
     "vitest": "catalog:"
   }
 }

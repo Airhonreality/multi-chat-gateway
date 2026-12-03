@@ -16,7 +16,7 @@ export async function authenticateGateway(
   method: string,
   path: string,
   body: string | Uint8Array,
-): Promise<{ container: LiveRuntime["container"]; gatewayId: string }> {
+): Promise<GatewayAuthContext> {
   if (!isLiveContainer(container)) {
     throw new GatewayAuthError("GATEWAY_NOT_FOUND");
   }
@@ -41,7 +41,16 @@ export async function authenticateGateway(
     logger.warn("gateway.auth_failed", { gatewayId, code: result.code });
     throw new GatewayAuthError(result.code);
   }
-  return { container, gatewayId };
+  return { container, gatewayId, organizationId: row.organizationId, channelId: row.channelId };
+}
+
+/** Contexto de una petición autenticada del gateway: contenedor live y alcance (organización y canal). */
+export interface GatewayAuthContext {
+  container: LiveRuntime["container"];
+  gatewayId: string;
+  organizationId: string;
+  /** null si el gateway aún no está vinculado a un canal. */
+  channelId: string | null;
 }
 
 export class GatewayAuthError extends Error {

@@ -1,4 +1,51 @@
 import * as path from "node:path";
+import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type StoredGatewayConfig } from "./pairing";
+
+/**
+ * Ajustes de la importación de historial (docs/08-plan-historial-completo.md, §6).
+ *
+ * Variables de entorno (todas opcionales):
+ * - GATEWAY_HISTORY_SYNC                  "false" desactiva la sincronización de historial y el backfill. Por defecto: activo.
+ * - GATEWAY_HISTORY_CHAT_CONCURRENCY      Chats en backfill a la vez. Por defecto 1.
+ * - GATEWAY_HISTORY_MEDIA_CONCURRENCY     Descargas/subidas de medios simultáneas. Por defecto 3.
+ * - GATEWAY_HISTORY_BLOCK_SIZE            Mensajes por llamada a fetchMessageHistory (1–50). Por defecto 50.
+ * - GATEWAY_HISTORY_PAUSE_MIN_MS          Pausa mínima entre bloques de backfill. Por defecto 1000.
+ * - GATEWAY_HISTORY_PAUSE_MAX_MS          Pausa máxima entre bloques de backfill. Por defecto 3000.
+ * - GATEWAY_HISTORY_MAX_MESSAGES_PER_CHAT Límite de profundidad por chat (0 = sin límite). Por defecto 0.
+ * - GATEWAY_HISTORY_MAX_ATTEMPTS          Intentos por elemento antes de pasar a dead. Por defecto 5.
+ * - GATEWAY_HISTORY_BACKOFF_BASE_MS       Base del backoff exponencial. Por defecto 2000.
+ * - GATEWAY_HISTORY_BACKOFF_MAX_MS        Tope del backoff. Por defecto 900000 (15 min).
+ * - GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS   Espera máxima de la respuesta ON_DEMAND. Por defecto 60000.
+ * - GATEWAY_HISTORY_MAX_MEDIA_MB          Tamaño máximo de un medio a descargar. Por defecto 100.
+ * - GATEWAY_HISTORY_DISCONNECT_LIMIT      Desconexiones que disparan la pausa automática. Por defecto 3.
+ * - GATEWAY_HISTORY_DISCONNECT_WINDOW_MS  Ventana para contar desconexiones. Por defecto 600000 (10 min).
+ *
+ * Emparejamiento (D1):
+ * - GATEWAY_PAIRING_CODE  Código de un solo uso generado en Canales. Al arrancar, si no hay configuración
+ *                         guardada, el gateway lo canjea y guarda <GATEWAY_DATA_DIR>/gateway.json (0600, cifrado
+ *                         con una clave ligada a este equipo; ver pairing.ts). Un código usado no se persiste.
+ *                         Las variables de configuración, si existen, tienen prioridad sobre ese archivo.
+ *
+ * Control local:
+ * - GATEWAY_CONTROL_TOKEN  Bearer para /api/gateway/history/*. Si no se define, esas rutas devuelven 503 y
+ *                          el servidor solo escucha en 127.0.0.1. Debe tener al menos 32 caracteres.
+ */
+export interface HistoryConfig {
+  enabled: boolean;
+  chatConcurrency: number;
+  mediaConcurrency: number;
+  blockSize: number;
+  pauseMinMs: number;
+  pauseMaxMs: number;
+  maxMessagesPerChat: number;
+  maxAttempts: number;
+  backoffBaseMs: number;
+  backoffMaxMs: number;
+  responseTimeoutMs: number;
+  maxMediaBytes: number;
+  disconnectLimit: number;
+  disconnectWindowMs: number;
+}
 
 export interface GatewayConfig {
   appUrl: string;
@@ -13,15 +60,24 @@ export interface GatewayConfig {
   sessionFile: string;
   pollIntervalMs: number;
   heartbeatIntervalMs: number;
+  history: HistoryConfig;
+  controlToken: string | null;
   logLevel: string;
 }
 
-function requiredEnv(name: string): string {
+/** Variable de entorno (prioridad) o, si falta, el valor del emparejamiento guardado en `<dataDir>/gateway.json`. */
+function requiredSetting(
+  name: string,
+  stored: StoredGatewayConfig | null,
+  field: keyof StoredGatewayConfig,
+  unreadableFile: string | null,
+): string {
   const value = process.env[name];
-  if (value === undefined || value.length === 0) {
-    throw new Error(`Variable de entorno requerida: ${name}`);
-  }
-  return value;
+  if (value !== undefined && value.length > 0) return value;
+  const fallback = stored?.[field];
+  if (fallback) return fallback;
+  if (unreadableFile !== null) throw new StoredConfigUnreadableError(unreadableFile);
+  throw new Error(`Variable de entorno requerida: ${name}`);
 }
 
 function parsePositiveMs(name: string, fallback: number): number {
@@ -32,17 +88,64 @@ function parsePositiveMs(name: string, fallback: number): number {
   return parsed;
 }
 
+/** Entero no negativo; valores no válidos devuelven el valor por defecto. */
+function parseIntEnv(name: string, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim().length === 0) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return fallback;
+  return parsed;
+}
+
+export function loadHistoryConfig(): HistoryConfig {
+  const pauseMinMs = parseIntEnv("GATEWAY_HISTORY_PAUSE_MIN_MS", 1_000, 0);
+  const pauseMaxMs = Math.max(pauseMinMs, parseIntEnv("GATEWAY_HISTORY_PAUSE_MAX_MS", 3_000, 0));
+  return {
+    enabled: process.env.GATEWAY_HISTORY_SYNC !== "false",
+    chatConcurrency: parseIntEnv("GATEWAY_HISTORY_CHAT_CONCURRENCY", 1, 1, 10),
+    mediaConcurrency: parseIntEnv("GATEWAY_HISTORY_MEDIA_CONCURRENCY", 3, 1, 20),
+    blockSize: parseIntEnv("GATEWAY_HISTORY_BLOCK_SIZE", 50, 1, 50),
+    pauseMinMs,
+    pauseMaxMs,
+    maxMessagesPerChat: parseIntEnv("GATEWAY_HISTORY_MAX_MESSAGES_PER_CHAT", 0, 0),
+    maxAttempts: parseIntEnv("GATEWAY_HISTORY_MAX_ATTEMPTS", 5, 1),
+    backoffBaseMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_BASE_MS", 2_000, 1),
+    backoffMaxMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_MAX_MS", 900_000, 1),
+    responseTimeoutMs: parseIntEnv("GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS", 60_000, 1_000),
+    maxMediaBytes: parseIntEnv("GATEWAY_HISTORY_MAX_MEDIA_MB", 100, 1) * 1024 * 1024,
+    disconnectLimit: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_LIMIT", 3, 1),
+    disconnectWindowMs: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_WINDOW_MS", 600_000, 1_000),
+  };
+}
+
+function loadControlToken(): string | null {
+  const raw = process.env.GATEWAY_CONTROL_TOKEN?.trim() ?? "";
+  if (raw.length === 0) return null;
+  if (raw.length < 32) {
+    throw new Error("GATEWAY_CONTROL_TOKEN debe tener al menos 32 caracteres");
+  }
+  return raw;
+}
+
 export function loadConfig(): GatewayConfig {
-  const appUrl = requiredEnv("APP_URL").replace(/\/$/, "");
-  const gatewayId = requiredEnv("GATEWAY_ID");
-  const sharedSecret = requiredEnv("GATEWAY_SHARED_SECRET");
-  const encryptionKey = Buffer.from(requiredEnv("GATEWAY_ENCRYPTION_KEY"), "base64");
+  const dataDir = process.env.GATEWAY_DATA_DIR ?? "./data";
+  let stored: StoredGatewayConfig | null = null;
+  let unreadableFile: string | null = null;
+  try {
+    stored = readStoredConfig(dataDir);
+  } catch (error) {
+    if (!(error instanceof StoredConfigUnreadableError)) throw error;
+    unreadableFile = storedConfigPath(dataDir);
+  }
+  const appUrl = requiredSetting("APP_URL", stored, "appUrl", unreadableFile).replace(/\/$/, "");
+  const gatewayId = requiredSetting("GATEWAY_ID", stored, "gatewayId", unreadableFile);
+  const sharedSecret = requiredSetting("GATEWAY_SHARED_SECRET", stored, "sharedSecret", unreadableFile);
+  const encryptionKey = Buffer.from(requiredSetting("GATEWAY_ENCRYPTION_KEY", stored, "encryptionKey", unreadableFile), "base64");
   if (encryptionKey.length !== 32) {
     throw new Error("GATEWAY_ENCRYPTION_KEY debe tener 32 bytes codificados en base64");
   }
-  const organizationId = requiredEnv("GATEWAY_ORGANIZATION_ID");
-  const channelId = requiredEnv("GATEWAY_CHANNEL_ID");
-  const dataDir = process.env.GATEWAY_DATA_DIR ?? "./data";
+  const organizationId = requiredSetting("GATEWAY_ORGANIZATION_ID", stored, "organizationId", unreadableFile);
+  const channelId = requiredSetting("GATEWAY_CHANNEL_ID", stored, "channelId", unreadableFile);
   return {
     appUrl,
     gatewayId,
@@ -56,6 +159,8 @@ export function loadConfig(): GatewayConfig {
     sessionFile: path.join(dataDir, `session-${gatewayId}.json.enc`),
     pollIntervalMs: parsePositiveMs("GATEWAY_POLL_INTERVAL_MS", 5_000),
     heartbeatIntervalMs: parsePositiveMs("GATEWAY_HEARTBEAT_INTERVAL_MS", 30_000),
+    history: loadHistoryConfig(),
+    controlToken: loadControlToken(),
     logLevel: process.env.LOG_LEVEL ?? "info",
   };
 }

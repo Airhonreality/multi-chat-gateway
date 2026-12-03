@@ -3,9 +3,10 @@ import type { Logger } from "pino";
 import type { GatewayAckBody, GatewayCommand } from "@agency/channel-baileys-client";
 import type { InboundEventV1 } from "@agency/contracts";
 import { DisconnectReason } from "@whiskeysockets/baileys";
-import { BaileysClient, type IncomingMessage } from "./socket";
+import { BaileysClient, type HistoryBatch, type IncomingMessage } from "./socket";
 import { CoreClient } from "./protocol";
 import { SessionVault } from "./vault";
+import type { HistoryService } from "./history/service";
 
 type AckResult = GatewayAckBody["result"];
 
@@ -19,6 +20,7 @@ export class Gateway {
     public readonly client: BaileysClient,
     public readonly core: CoreClient,
     public readonly vault: SessionVault,
+    public readonly history: HistoryService,
   ) {
     this.wireHandlers();
   }
@@ -41,6 +43,7 @@ export class Gateway {
         statusCode === DisconnectReason.loggedOut || statusCode === DisconnectReason.badSession ? "session_closed"
         : statusCode === DisconnectReason.connectionReplaced ? "connection_replaced"
         : "disconnected";
+      if (healthType === "disconnected") this.history.noteDisconnect();
       void this.core.postHealth(healthType, {}).catch((err) => {
         this.logger.warn({ error: String(err) }, "gateway.disconnected_post_failed");
       });
@@ -50,10 +53,25 @@ export class Gateway {
         this.logger.warn({ error: String(error) }, "gateway.inbound_post_failed");
       });
     };
+    this.client.handlers.onRealtime = (message) => {
+      try {
+        this.history.captureRealtime(message);
+      } catch (error) {
+        this.logger.warn({ error: String(error) }, "gateway.realtime_capture_failed");
+      }
+    };
+    this.client.handlers.onHistorySync = (batch: HistoryBatch) => {
+      try {
+        this.history.captureSync(batch);
+      } catch (error) {
+        this.logger.warn({ error: String(error) }, "gateway.history_capture_failed");
+      }
+    };
   }
 
-  private async handleInbound(message: IncomingMessage): Promise<void> {
-    const event: InboundEventV1 = {
+  /** Texto entrante en tiempo real: InboundEventV1 (dispara el flujo normal del núcleo). */
+  private toEvent(message: IncomingMessage): InboundEventV1 {
+    return {
       schemaVersion: 1,
       organizationId: this.config.organizationId,
       channelId: this.config.channelId,
@@ -66,7 +84,10 @@ export class Gateway {
       direction: "inbound",
       content: { type: "text", text: message.text },
     };
-    await this.core.postInbound(event);
+  }
+
+  private async handleInbound(message: IncomingMessage): Promise<void> {
+    await this.core.postInbound(this.toEvent(message));
   }
 
   async heartbeat(): Promise<void> {
@@ -118,6 +139,7 @@ export class Gateway {
   }
 
   run(): void {
+    this.history.start();
     void this.client.start().catch((error) => {
       this.logger.error({ error: String(error) }, "gateway.socket_start_failed");
     });

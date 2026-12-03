@@ -33,18 +33,18 @@ export default async function Page() {
           </div>
           <CardTitle className="mb-2 text-center">{strings.app.title}</CardTitle>
           <p className="text-center text-muted-foreground mb-8">
-            Bandeja de mensajería multicanal en modo de desarrollo. Los datos son simulados.
+            {strings.home.description}
           </p>
           <Alert variant="info">
-            <AlertTitle>Modo mock</AlertTitle>
+            <AlertTitle>{strings.home.mockTitle}</AlertTitle>
             <AlertDescription>
-              Esta versión no requiere instalación ni credenciales. Úsala para explorar la interfaz.
+              {strings.home.mockBody}
             </AlertDescription>
           </Alert>
           <div className="flex flex-col sm:flex-row gap-3 justify-center mt-8">
             <Button asChild className="w-full sm:w-auto">
               <a href="/inbox" className="w-full sm:w-auto">
-                Ir a la bandeja
+                {strings.home.goToInbox}
               </a>
             </Button>
           </div>

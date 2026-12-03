@@ -12,17 +12,20 @@ export interface ChannelFormState {
 
 export const INITIAL_CHANNEL_STATE: ChannelFormState = { ok: false };
 
-/** Estado del formulario de alta de gateway Baileys. Sin valor de secreto compartido. */
+/**
+ * Estado del alta de gateway Baileys y de la regeneración del comando de emparejamiento. No lleva el
+ * secreto compartido: el gateway lo recibe al canjear el código (D1).
+ */
 export interface BaileysGatewayState {
   ok: boolean;
   error?: string;
   fields?: Record<string, string>;
   values?: { displayName: string };
   detail?: string;
-  fingerprint?: string;
-  keyVersion?: number;
-  /** Valor del secreto compartido en texto plano. Solo se muestra una vez tras la creación. */
-  sharedSecret?: string;
+  /** Comando único de emparejamiento (contiene un token de un solo uso). */
+  command?: string;
+  /** Hora ISO de caducidad del token del comando. */
+  expiresAt?: string;
 }
 
 export const INITIAL_BAILEYS_STATE: BaileysGatewayState = { ok: false };

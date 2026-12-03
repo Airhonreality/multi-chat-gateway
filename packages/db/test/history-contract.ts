@@ -1,0 +1,319 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { type DbClient, withTenant } from "../src/connection";
+import { DrizzleHistoryRepository, type HistoryMessageInput } from "../src/history-repo";
+import * as schema from "../src/schema";
+import { createConversation, type ConversationFixture } from "./helpers";
+
+/*
+ * Contrato del repositorio de historial, compartido por PGlite (history-repo.test.ts) y por
+ * Postgres real (history-repo.pg.test.ts). Las mismas aserciones en ambos drivers validan que el
+ * SQL es portable entre PGlite y Neon.
+ */
+
+export interface HistoryContractEnv {
+  client: DbClient;
+  /** Libera la base de la prueba (cierra la conexión y, si procede, borra la base temporal). */
+  dispose: () => Promise<void>;
+}
+
+export interface HistoryContractOptions {
+  /** Abre una base migrada desde cero, aislada para cada prueba. */
+  open: () => Promise<HistoryContractEnv>;
+}
+
+const T1 = new Date("2024-01-01T10:00:00Z");
+const T2 = new Date("2024-01-02T10:00:00Z");
+const T3 = new Date("2024-01-03T10:00:00Z");
+
+function historyInput(f: ConversationFixture, providerMessageId: string, occurredAt: Date, text = "hola"): HistoryMessageInput {
+  return {
+    organizationId: f.orgId,
+    channelId: f.channelId,
+    conversationId: f.conversationId,
+    providerMessageId,
+    direction: "inbound",
+    authorType: "contact",
+    contentType: "text",
+    body: text,
+    content: { type: "text", text },
+    occurredAt,
+    quotedProviderMessageId: null,
+    senderJid: null,
+    senderDisplayName: null,
+  };
+}
+
+export function historyRepositoryContract(label: string, opts: HistoryContractOptions): void {
+  describe(label, () => {
+    async function setup() {
+      const env = await opts.open();
+      const f = await createConversation(env.client);
+      const repo = new DrizzleHistoryRepository(env.client.db);
+      return { env, f, repo, db: env.client.db };
+    }
+
+    it("upsert de historial es idempotente: un segundo intento no crea ni cambia nada", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        const first = await repo.upsertHistoryMessage(historyInput(f, "WA-1", T1));
+        const second = await repo.upsertHistoryMessage(historyInput(f, "WA-1", T1, "otro texto"));
+        expect(first.inserted).toBe(true);
+        expect(second).toEqual({ id: first.id, seq: first.seq, inserted: false });
+
+        const rows = await db.select().from(schema.messages).where(eq(schema.messages.providerMessageId, "WA-1"));
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.body).toBe("hola");
+        expect(rows[0]!.origin).toBe("history");
+        const [conv] = await db.select().from(schema.conversations).where(eq(schema.conversations.id, f.conversationId));
+        expect(Number(conv!.lastSeq)).toBe(1);
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("dedupe entre historial y tiempo real: el índice (canal, id de WhatsApp) rechaza un duplicado", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        await repo.upsertHistoryMessage(historyInput(f, "WA-2", T1));
+        await expect(
+          db.insert(schema.messages).values({
+            organizationId: f.orgId,
+            conversationId: f.conversationId,
+            channelId: f.channelId,
+            seq: 99,
+            direction: "inbound",
+            authorType: "contact",
+            contentType: "text",
+            content: {},
+            status: "received",
+            providerMessageId: "WA-2",
+            clientRef: "otra-referencia",
+          }),
+        ).rejects.toThrow();
+        const found = await repo.findMessageByProviderId(f.orgId, f.channelId, "WA-2");
+        expect(found?.origin).toBe("history");
+        expect(await repo.findMessageByProviderId(f.orgId, f.channelId, "WA-NO")).toBeNull();
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("ediciones: una edición reciente se aplica y una anterior se ignora", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        await repo.upsertHistoryMessage(historyInput(f, "WA-3", T1, "original"));
+        const edit = (at: Date, text: string) => ({
+          kind: "edit" as const,
+          editedAt: at,
+          contentType: "text" as const,
+          body: text,
+          content: { type: "text", text },
+        });
+        expect(await repo.updateMessageEditDelete(f.orgId, f.channelId, "WA-3", edit(T2, "editado"))).toBe("applied");
+        expect(await repo.updateMessageEditDelete(f.orgId, f.channelId, "WA-3", edit(T1, "viejo"))).toBe("ignored");
+
+        const [row] = await db.select().from(schema.messages).where(eq(schema.messages.providerMessageId, "WA-3"));
+        expect(row!.body).toBe("editado");
+        expect(row!.editedAt?.toISOString()).toBe(T2.toISOString());
+        const count = await db.select().from(schema.messages).where(eq(schema.messages.conversationId, f.conversationId));
+        expect(count).toHaveLength(1);
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("eliminaciones: vacían el contenido, no crean mensaje y bloquean ediciones posteriores", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        await repo.upsertHistoryMessage(historyInput(f, "WA-4", T1, "secreto"));
+        expect(await repo.updateMessageEditDelete(f.orgId, f.channelId, "WA-4", { kind: "delete", deletedAt: T2 })).toBe("applied");
+        expect(await repo.updateMessageEditDelete(f.orgId, f.channelId, "WA-4", { kind: "delete", deletedAt: T2 })).toBe("ignored");
+        expect(
+          await repo.updateMessageEditDelete(f.orgId, f.channelId, "WA-4", {
+            kind: "edit",
+            editedAt: T3,
+            contentType: "text",
+            body: "tarde",
+            content: { type: "text", text: "tarde" },
+          }),
+        ).toBe("ignored");
+        expect(await repo.updateMessageEditDelete(f.orgId, f.channelId, "WA-NO", { kind: "delete", deletedAt: T2 })).toBe("not_found");
+
+        const [row] = await db.select().from(schema.messages).where(eq(schema.messages.providerMessageId, "WA-4"));
+        expect(row!.body).toBeNull();
+        expect(row!.content).toEqual({});
+        expect(row!.deletedAt?.toISOString()).toBe(T2.toISOString());
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("reasignación de seq: el orden queda cronológico aunque la carga llegue desordenada", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        // Mensaje de tiempo real anterior a la carga (created_at antiguo, seq 1).
+        await db.insert(schema.messages).values({
+          organizationId: f.orgId,
+          conversationId: f.conversationId,
+          channelId: f.channelId,
+          seq: 1,
+          direction: "inbound",
+          authorType: "contact",
+          contentType: "text",
+          body: "tiempo real",
+          content: { type: "text", text: "tiempo real" },
+          status: "received",
+          clientRef: "rt-1",
+          createdAt: new Date("2001-01-01T00:00:00Z"),
+        });
+        await db.update(schema.conversations).set({ lastSeq: 1 }).where(eq(schema.conversations.id, f.conversationId));
+
+        // La carga llega en orden T3, T1, T2.
+        await repo.upsertHistoryMessage(historyInput(f, "WA-T3", T3, "tres"));
+        await repo.upsertHistoryMessage(historyInput(f, "WA-T1", T1, "uno"));
+        await repo.upsertHistoryMessage(historyInput(f, "WA-T2", T2, "dos"));
+
+        const before = await db.select().from(schema.messages).where(eq(schema.messages.conversationId, f.conversationId));
+        expect(before.find((m) => m.providerMessageId === "WA-T3")!.seq).toBe(2);
+
+        const result = await repo.reassignSequence(f.orgId, f.conversationId);
+        expect(result).toEqual({ messages: 4, lastSeq: 4 });
+
+        const ordered = await db
+          .select({ text: schema.messages.body, seq: schema.messages.seq })
+          .from(schema.messages)
+          .where(eq(schema.messages.conversationId, f.conversationId))
+          .orderBy(schema.messages.seq);
+        expect(ordered.map((m) => m.text)).toEqual(["tiempo real", "uno", "dos", "tres"]);
+        expect(ordered.map((m) => Number(m.seq))).toEqual([1, 2, 3, 4]);
+
+        const [conv] = await db.select().from(schema.conversations).where(eq(schema.conversations.id, f.conversationId));
+        expect(Number(conv!.lastSeq)).toBe(4);
+        // Tras reasignar, la siguiente carga continúa en 5.
+        const next = await repo.upsertHistoryMessage(historyInput(f, "WA-T4", new Date("2024-01-04T00:00:00Z")));
+        expect(next.seq).toBe(5);
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("la carga de historial no toca la bandeja: unread_count y automode sin cambios", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        await repo.upsertHistoryMessage(historyInput(f, "WA-5", T1));
+        const [conv] = await db.select().from(schema.conversations).where(eq(schema.conversations.id, f.conversationId));
+        expect(conv!.unreadCount).toBe(0);
+        expect(conv!.automode).toBe("AI_ON");
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("ensureConversation es idempotente y actualiza el nombre del chat", async () => {
+      const { env, f, repo } = await setup();
+      try {
+        const base = {
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "34600000000@s.whatsapp.net",
+          chatKind: "individual" as const,
+          chatDisplayName: null,
+        };
+        const a = await repo.ensureConversation(base);
+        const b = await repo.ensureConversation({ ...base, chatDisplayName: "Ana" });
+        expect(a.created).toBe(true);
+        expect(b).toEqual({ id: a.id, created: false });
+        const rows = await repo.listHistoryConversations(f.orgId, f.channelId);
+        expect(rows.map((r) => [r.id, r.chatDisplayName, r.chatKind])).toEqual([[a.id, "Ana", "individual"]]);
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("progreso: contadores derivados de la base y estado por conversación", async () => {
+      const { env, f, repo } = await setup();
+      try {
+        const conv = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "grupo@g.us",
+          chatKind: "group",
+          chatDisplayName: "Grupo",
+        });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "G-1", T1), conversationId: conv.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "G-2", T2), conversationId: conv.id });
+        expect(await repo.historyCounters(f.orgId, f.channelId)).toEqual({
+          messagesImported: 2,
+          mediaUploaded: 0,
+          mediaUnavailable: 0,
+          chatsTotal: 1,
+          chatsComplete: 0,
+        });
+        await repo.setHistoryState(f.orgId, conv.id, "complete");
+        expect((await repo.historyCounters(f.orgId, f.channelId)).chatsComplete).toBe(1);
+      } finally {
+        await env.dispose();
+      }
+    });
+
+    it("medios: guardado idempotente, cambio de estado y aislamiento entre organizaciones (RLS)", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        const otherOrg = randomUUID();
+        await db.insert(schema.organizations).values({ id: otherOrg, name: "Otra", timezone: "Europe/Madrid" });
+
+        const sha = "a".repeat(64);
+        const key = `media/${f.orgId}/${sha}`;
+        const saved = await repo.saveMediaObject({
+          organizationId: f.orgId,
+          objectKey: key,
+          sha256: sha,
+          mimeType: "image/jpeg",
+          fileSize: 1234,
+        });
+        expect(saved.created).toBe(true);
+        expect(saved.row.status).toBe("uploading");
+        const again = await repo.saveMediaObject({
+          organizationId: f.orgId,
+          objectKey: key,
+          sha256: sha,
+          mimeType: "image/jpeg",
+          fileSize: 1234,
+        });
+        expect(again).toEqual({ row: saved.row, created: false });
+
+        expect(await repo.updateMediaObjectStatus(f.orgId, key, "stored", null)).toBe(true);
+        expect((await repo.findMediaObject(f.orgId, sha))?.status).toBe("stored");
+        expect((await repo.historyCounters(f.orgId, f.channelId)).mediaUploaded).toBe(1);
+
+        // Otra organización no ve el medio, ni por hash ni por lectura directa con su contexto.
+        expect(await repo.findMediaObject(otherOrg, sha)).toBeNull();
+        const visibleToOther = await withTenant(db, otherOrg, (tx) => tx.select().from(schema.mediaObjects));
+        expect(visibleToOther).toHaveLength(0);
+        const visibleToOwner = await withTenant(db, f.orgId, (tx) => tx.select().from(schema.mediaObjects));
+        expect(visibleToOwner.map((r) => r.objectKey)).toEqual([key]);
+
+        // Una organización no puede escribir un medio en otra (WITH CHECK).
+        await expect(
+          withTenant(db, otherOrg, (tx) =>
+            tx.insert(schema.mediaObjects).values({
+              organizationId: f.orgId,
+              objectKey: `media/${f.orgId}/${"b".repeat(64)}`,
+              sha256: "b".repeat(64),
+              mimeType: "image/png",
+              fileSize: 1,
+            }),
+          ),
+        ).rejects.toThrow();
+      } finally {
+        await env.dispose();
+      }
+    });
+  });
+}

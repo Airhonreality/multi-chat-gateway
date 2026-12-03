@@ -15,7 +15,7 @@ let container: MockContainer;
 
 test.beforeAll(async () => {
   container = await bootMock({
-    env: { DATA_MODE: "mock", NODE_ENV: "test", CHANNEL_MODE: "simulated", APP_URL: "http://localhost:3000" },
+    env: { DATA_MODE: "mock", NODE_ENV: "test", CHANNEL_MODE: "simulated", APP_URL: BASE },
     scenario: undefined,
   });
 });

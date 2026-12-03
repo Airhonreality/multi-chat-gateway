@@ -106,6 +106,35 @@ export interface PendingReceipt {
   errorCode: string | null;
 }
 
+/**
+ * Operaciones de historial sobre mensajes existentes (plan §3.3). Va separado de MessageRepository
+ * para no romper los adaptadores actuales (mismo criterio que MessageReceiptRepository).
+ */
+export interface HistoryMessageRepository {
+  /** Mensaje de esa conversación con ese id de proveedor (deduplicación del historial). */
+  findByProviderMessageId(
+    conversationId: string,
+    organizationId: string,
+    providerMessageId: string,
+  ): Promise<Message | null>;
+  /** Aplica una edición o eliminación al mensaje existente. Solo los campos presentes en `patch`. */
+  patch(id: string, organizationId: string, patch: HistoryMessagePatch): Promise<void>;
+  /** Reasigna `seq` a los mensajes de la conversación (reconstrucción de orden, ver orderHistoryMessages). */
+  assignSeqs(
+    conversationId: string,
+    organizationId: string,
+    assignments: Array<{ id: string; seq: number }>,
+  ): Promise<void>;
+}
+
+export interface HistoryMessagePatch {
+  contentType?: string;
+  body?: string | null;
+  content?: unknown;
+  editedAt?: Date | null;
+  deletedAt?: Date | null;
+}
+
 export interface OutboxRepository {
   claimPending(
     limit: number,
@@ -352,6 +381,11 @@ export interface TxRepos {
   catalog: CatalogRepository;
   quotes: QuoteRepository;
   aiDrafts: AiDraftRepository & AiDraftReads;
+  /**
+   * Operaciones de historial. Opcional para que los adaptadores que aún no la implementan sigan
+   * compilando; los casos de uso de historial fallan con error explícito si falta.
+   */
+  historyMessages?: HistoryMessageRepository;
 }
 
 /** Dependencia de unidad de trabajo para los casos de uso que escriben varias tablas. */

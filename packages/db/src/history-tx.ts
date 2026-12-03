@@ -1,0 +1,88 @@
+import { and, eq, inArray } from "drizzle-orm";
+import type { HistoryMessagePatch, HistoryMessageRepository, Message } from "@agency/core";
+import { type Db, withTenant } from "./connection";
+import { mapMessage } from "./repositories";
+import * as schema from "./schema";
+
+/**
+ * Adaptador de `HistoryMessageRepository` (core) sobre un handle de transacción de Drizzle. Lo usa
+ * `toTxRepos` dentro de `uow.run`: así el caso de uso `ingestHistoryEvent` escribe en la misma
+ * transacción que el resto de la ingesta (plan §3.3).
+ */
+export class TxHistoryMessages implements HistoryMessageRepository {
+  constructor(private readonly db: Db) {}
+
+  async findByProviderMessageId(
+    conversationId: string,
+    organizationId: string,
+    providerMessageId: string,
+  ): Promise<Message | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.messages)
+        .where(
+          and(
+            eq(schema.messages.conversationId, conversationId),
+            eq(schema.messages.organizationId, organizationId),
+            eq(schema.messages.providerMessageId, providerMessageId),
+          ),
+        )
+        .limit(1);
+      return row ? mapMessage(row) : null;
+    });
+  }
+
+  async patch(id: string, organizationId: string, patch: HistoryMessagePatch): Promise<void> {
+    const set: Partial<typeof schema.messages.$inferInsert> = {};
+    if (patch.contentType !== undefined) set.contentType = patch.contentType as typeof schema.messages.$inferInsert.contentType;
+    if (patch.body !== undefined) set.body = patch.body;
+    if (patch.content !== undefined) set.content = patch.content as Record<string, unknown>;
+    if (patch.editedAt !== undefined) set.editedAt = patch.editedAt;
+    if (patch.deletedAt !== undefined) set.deletedAt = patch.deletedAt;
+    if (Object.keys(set).length === 0) return;
+    await withTenant(this.db, organizationId, async (tx) => {
+      await tx
+        .update(schema.messages)
+        .set(set)
+        .where(and(eq(schema.messages.id, id), eq(schema.messages.organizationId, organizationId)));
+    });
+  }
+
+  /**
+   * Reasigna `seq` sin violar `unique(conversation_id, seq)`: primero valores negativos temporales
+   * (únicos y libres), después los definitivos. Dentro de la transacción del llamador.
+   */
+  async assignSeqs(
+    conversationId: string,
+    organizationId: string,
+    assignments: Array<{ id: string; seq: number }>,
+  ): Promise<void> {
+    if (assignments.length === 0) return;
+    await withTenant(this.db, organizationId, async (tx) => {
+      const ids = assignments.map((a) => a.id);
+      const owned = await tx
+        .select({ id: schema.messages.id })
+        .from(schema.messages)
+        .where(
+          and(
+            inArray(schema.messages.id, ids),
+            eq(schema.messages.conversationId, conversationId),
+            eq(schema.messages.organizationId, organizationId),
+          ),
+        );
+      if (owned.length !== ids.length) {
+        throw new Error("assignSeqs: algún mensaje no pertenece a la conversación o a la organización");
+      }
+      for (let i = 0; i < assignments.length; i++) {
+        await tx
+          .update(schema.messages)
+          .set({ seq: -(i + 1) })
+          .where(eq(schema.messages.id, assignments[i]!.id));
+      }
+      for (const a of assignments) {
+        await tx.update(schema.messages).set({ seq: a.seq }).where(eq(schema.messages.id, a.id));
+      }
+    });
+  }
+}

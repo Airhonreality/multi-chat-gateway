@@ -1,0 +1,314 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+
+/**
+ * Cola persistente de la importación de historial (plan §3.1). Usa `node:sqlite` (sin dependencias
+ * nativas). Cada elemento tiene una clave natural única: encolar dos veces lo mismo no hace nada,
+ * aunque el primero ya esté `done`.
+ *
+ * Tiempos en epoch ms (enteros). Los estados de la cola son: pending | running | done | dead.
+ */
+
+export type QueueKind = "message" | "media" | "backfill_chat";
+export type QueueStatus = "pending" | "running" | "done" | "dead";
+export type ChatKind = "individual" | "group";
+export type ChatState = "pending" | "importing" | "complete" | "partial";
+
+export interface QueueItem {
+  id: number;
+  kind: QueueKind;
+  naturalKey: string;
+  payload: string;
+  status: QueueStatus;
+  attempts: number;
+  nextAttemptAt: number;
+  lastError: string | null;
+  createdAt: number;
+}
+
+export interface ChatRow {
+  jid: string;
+  kind: ChatKind;
+  displayName: string | null;
+  /** JSON de la clave del mensaje más antiguo conocido (cursor de backfill). */
+  oldestKey: string | null;
+  /** Timestamp del mensaje más antiguo, en segundos (como lo entrega WhatsApp). */
+  oldestTs: number | null;
+  state: ChatState;
+  messagesImported: number;
+}
+
+export interface ChatCounts {
+  total: number;
+  complete: number;
+  importing: number;
+  pending: number;
+  partial: number;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS history_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('message', 'media', 'backfill_chat')),
+  natural_key TEXT NOT NULL UNIQUE,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done', 'dead')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL,
+  last_error TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_queue_due ON history_queue (status, next_attempt_at);
+
+CREATE TABLE IF NOT EXISTS history_chats (
+  jid TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('individual', 'group')),
+  display_name TEXT,
+  oldest_key TEXT,
+  oldest_ts INTEGER,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'importing', 'complete', 'partial')),
+  messages_imported INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS history_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`;
+
+type Row = Record<string, SQLOutputValue>;
+
+function toItem(row: Row): QueueItem {
+  return {
+    id: Number(row.id),
+    kind: row.kind as QueueKind,
+    naturalKey: String(row.natural_key),
+    payload: String(row.payload),
+    status: row.status as QueueStatus,
+    attempts: Number(row.attempts),
+    nextAttemptAt: Number(row.next_attempt_at),
+    lastError: row.last_error === null ? null : String(row.last_error),
+    createdAt: Number(row.created_at),
+  };
+}
+
+function toChat(row: Row): ChatRow {
+  return {
+    jid: String(row.jid),
+    kind: row.kind as ChatKind,
+    displayName: row.display_name === null ? null : String(row.display_name),
+    oldestKey: row.oldest_key === null ? null : String(row.oldest_key),
+    oldestTs: row.oldest_ts === null ? null : Number(row.oldest_ts),
+    state: row.state as ChatState,
+    messagesImported: Number(row.messages_imported),
+  };
+}
+
+export class HistoryStore {
+  private readonly db: DatabaseSync;
+
+  /** `file` = ":memory:" para tests. */
+  constructor(file: string) {
+    if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+    this.db.exec(SCHEMA);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Encola un elemento. Devuelve false si la clave natural ya existía (no se duplica). */
+  enqueue(kind: QueueKind, naturalKey: string, payload: unknown, now: number): boolean {
+    const result = this.db
+      .prepare(
+        "INSERT OR IGNORE INTO history_queue (kind, natural_key, payload, status, attempts, next_attempt_at, created_at) VALUES (?, ?, ?, 'pending', 0, ?, ?)",
+      )
+      .run(kind, naturalKey, JSON.stringify(payload), now, now);
+    return Number(result.changes) > 0;
+  }
+
+  /**
+   * Reclama atómicamente el siguiente elemento vencido de los tipos indicados (orden de inserción).
+   * Incrementa `attempts`: cada reclamación cuenta como un intento.
+   */
+  claim(kinds: readonly QueueKind[], now: number): QueueItem | null {
+    if (kinds.length === 0) return null;
+    const placeholders = kinds.map(() => "?").join(", ");
+    const row = this.db
+      .prepare(
+        `UPDATE history_queue SET status = 'running', attempts = attempts + 1
+         WHERE id = (
+           SELECT id FROM history_queue
+           WHERE status = 'pending' AND next_attempt_at <= ? AND kind IN (${placeholders})
+           ORDER BY id LIMIT 1
+         )
+         RETURNING *`,
+      )
+      .get(now, ...kinds) as Row | undefined;
+    return row ? toItem(row) : null;
+  }
+
+  /** Marca como hecho. */
+  complete(id: number): void {
+    this.db.prepare("UPDATE history_queue SET status = 'done', last_error = NULL WHERE id = ?").run(id);
+  }
+
+  /** Vuelve a pendiente con un nuevo instante de reintento (el intento sí cuenta). */
+  retryLater(id: number, nextAttemptAt: number, error: string): void {
+    this.db
+      .prepare("UPDATE history_queue SET status = 'pending', next_attempt_at = ?, last_error = ? WHERE id = ?")
+      .run(nextAttemptAt, error, id);
+  }
+
+  /** Vuelve a pendiente sin contar el intento (fallo de infraestructura, no del elemento). */
+  release(id: number, nextAttemptAt: number, error: string): void {
+    this.db
+      .prepare(
+        "UPDATE history_queue SET status = 'pending', attempts = MAX(attempts - 1, 0), next_attempt_at = ?, last_error = ? WHERE id = ?",
+      )
+      .run(nextAttemptAt, error, id);
+  }
+
+  /** Reprograma un bloque ya completado (backfill): pendiente, sin acumular intentos. */
+  requeue(id: number, nextAttemptAt: number): void {
+    this.db
+      .prepare("UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE id = ?")
+      .run(nextAttemptAt, id);
+  }
+
+  dead(id: number, error: string): void {
+    this.db.prepare("UPDATE history_queue SET status = 'dead', last_error = ? WHERE id = ?").run(error, id);
+  }
+
+  /** Tras reinicio: los elementos `running` se interrumpieron; vuelven a pendiente sin contar el intento. */
+  recoverRunning(now: number): number {
+    const result = this.db
+      .prepare(
+        "UPDATE history_queue SET status = 'pending', attempts = MAX(attempts - 1, 0), next_attempt_at = ? WHERE status = 'running'",
+      )
+      .run(now);
+    return Number(result.changes);
+  }
+
+  /** Reintento manual de los `dead`: vuelven a pendiente con intentos a cero. */
+  retryDead(now: number): number {
+    const result = this.db
+      .prepare(
+        "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE status = 'dead'",
+      )
+      .run(now);
+    return Number(result.changes);
+  }
+
+  queueCounts(): Record<QueueStatus, number> {
+    const counts: Record<QueueStatus, number> = { pending: 0, running: 0, done: 0, dead: 0 };
+    const rows = this.db.prepare("SELECT status, COUNT(*) AS n FROM history_queue GROUP BY status").all() as Row[];
+    for (const row of rows) {
+      counts[row.status as QueueStatus] = Number(row.n);
+    }
+    return counts;
+  }
+
+  /* ---------------------------- chats ---------------------------- */
+
+  /** Crea el chat si no existe; si llega un nombre nuevo, lo actualiza. */
+  ensureChat(jid: string, kind: ChatKind, displayName: string | null): void {
+    this.db
+      .prepare(
+        `INSERT INTO history_chats (jid, kind, display_name) VALUES (?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET display_name = COALESCE(excluded.display_name, history_chats.display_name)`,
+      )
+      .run(jid, kind, displayName);
+  }
+
+  getChat(jid: string): ChatRow | null {
+    const row = this.db.prepare("SELECT * FROM history_chats WHERE jid = ?").get(jid) as Row | undefined;
+    return row ? toChat(row) : null;
+  }
+
+  chatsInState(state: ChatState): ChatRow[] {
+    const rows = this.db.prepare("SELECT * FROM history_chats WHERE state = ? ORDER BY jid").all(state) as Row[];
+    return rows.map(toChat);
+  }
+
+  /** Mueve el cursor solo si el mensaje es más antiguo que el cursor actual (o no hay cursor). */
+  advanceCursor(jid: string, keyJson: string, ts: number): void {
+    this.db
+      .prepare(
+        `UPDATE history_chats
+         SET oldest_key = CASE WHEN oldest_ts IS NULL OR ? < oldest_ts THEN ? ELSE oldest_key END,
+             oldest_ts = CASE WHEN oldest_ts IS NULL OR ? < oldest_ts THEN ? ELSE oldest_ts END
+         WHERE jid = ?`,
+      )
+      .run(ts, keyJson, ts, ts, jid);
+  }
+
+  setChatState(jid: string, state: ChatState): void {
+    this.db.prepare("UPDATE history_chats SET state = ? WHERE jid = ?").run(state, jid);
+  }
+
+  addChatImported(jid: string, count: number): void {
+    this.db.prepare("UPDATE history_chats SET messages_imported = messages_imported + ? WHERE jid = ?").run(count, jid);
+  }
+
+  /**
+   * Tras un reintento manual: los chats parciales cuyo backfill volvió a pendiente pasan a pendiente.
+   * Los que se detuvieron por límite de profundidad (item done) no se tocan.
+   */
+  reopenPartialChats(): number {
+    const result = this.db
+      .prepare(
+        `UPDATE history_chats SET state = 'pending'
+         WHERE state = 'partial' AND jid IN (
+           SELECT json_extract(payload, '$.chatJid') FROM history_queue
+           WHERE kind = 'backfill_chat' AND status = 'pending'
+         )`,
+      )
+      .run();
+    return Number(result.changes);
+  }
+
+  chatCounts(): ChatCounts {
+    const rows = this.db.prepare("SELECT state, COUNT(*) AS n FROM history_chats GROUP BY state").all() as Row[];
+    const counts: ChatCounts = { total: 0, complete: 0, importing: 0, pending: 0, partial: 0 };
+    for (const row of rows) {
+      const n = Number(row.n);
+      counts.total += n;
+      if (row.state === "complete") counts.complete = n;
+      else if (row.state === "importing") counts.importing = n;
+      else if (row.state === "pending") counts.pending = n;
+      else if (row.state === "partial") counts.partial = n;
+    }
+    return counts;
+  }
+
+  /* ---------------------------- meta ---------------------------- */
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare("SELECT value FROM history_meta WHERE key = ?").get(key) as Row | undefined;
+    return row ? String(row.value) : null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare("INSERT INTO history_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, value);
+  }
+
+  /** Contador persistente (mensajes importados, medios subidos, etc.). */
+  increment(key: string, by = 1): void {
+    this.db
+      .prepare(
+        "INSERT INTO history_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + excluded.value AS TEXT)",
+      )
+      .run(key, String(by));
+  }
+
+  counter(key: string): number {
+    const value = this.getMeta(key);
+    return value === null ? 0 : Number(value);
+  }
+}

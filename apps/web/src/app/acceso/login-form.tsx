@@ -1,74 +1,166 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import { AlertCircle, Info } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { FormControl, FormField, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { strings } from "@/lib/strings";
+import {
+  describeSignInFailure,
+  installationPendingNotice,
+  sessionExpiredNotice,
+  validateLoginFields,
+  type LoginFieldErrors,
+  type LoginNotice,
+} from "./auth-errors";
+
+const COPY = strings.auth;
+
+/** Aviso con icono y título. Error: rojo. Notice: neutral. Siempre con texto. */
+function NoticeBox({ notice }: { notice: LoginNotice }) {
+  const isError = notice.tone === "error";
+  const Icon = isError ? AlertCircle : Info;
+  return (
+    <Alert
+      variant={isError ? "destructive" : "info"}
+      role={isError ? "alert" : "status"}
+      className="flex items-start gap-3 p-4"
+    >
+      <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+      <div className="min-w-0 space-y-1">
+        <AlertTitle>{notice.title}</AlertTitle>
+        <AlertDescription className="leading-snug">{notice.message}</AlertDescription>
+        {notice.code ? <p className="text-xs opacity-80">{COPY.supportCode(notice.code)}</p> : null}
+        {notice.action ? (
+          <a href={notice.action.href} className="inline-block pt-1 text-sm font-medium underline underline-offset-4">
+            {notice.action.label}
+          </a>
+        ) : null}
+      </div>
+    </Alert>
+  );
+}
 
 /** Formulario de acceso con Better Auth (correo y contraseña). El registro público está deshabilitado. */
-export function LoginForm({ next }: { next: string }) {
-  const [error, setError] = useState<string | null>(null);
+export function LoginForm({
+  next,
+  installationPending = false,
+  sessionExpired = false,
+}: {
+  next: string;
+  installationPending?: boolean;
+  sessionExpired?: boolean;
+}) {
+  const [notice, setNotice] = useState<LoginNotice | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<LoginFieldErrors>({});
   const [pending, setPending] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const email = String(emailRef.current?.value ?? "").trim();
+    const password = String(passwordRef.current?.value ?? "");
+    const errors = validateLoginFields(email, password);
+    setFieldErrors(errors);
+    setNotice(null);
+    if (errors.email || errors.password) {
+      (errors.email ? emailRef : passwordRef).current?.focus();
+      return;
+    }
+
     setPending(true);
-    setError(null);
     try {
       const res = await fetch("/api/auth/sign-in/email", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: data.get("email"), password: data.get("password") }),
+        body: JSON.stringify({ email, password }),
       });
       if (res.ok) {
         window.location.assign(next);
         return;
       }
-      setError(res.status === 503 ? "El acceso no está disponible en este momento." : "Correo o contraseña no válidos.");
+      const body: unknown = await res.json().catch(() => null);
+      setNotice(describeSignInFailure(res.status, body));
+      // Con credenciales incorrectas se borra solo la contraseña; el correo se conserva.
+      if (res.status === 401 && passwordRef.current) {
+        passwordRef.current.value = "";
+        passwordRef.current.focus();
+      }
     } catch {
-      setError("No se pudo contactar con el servidor. Inténtalo de nuevo.");
+      setNotice(describeSignInFailure(0, null));
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <Card>
-      <CardTitle className="mb-6 text-center">Acceder</CardTitle>
-      <form onSubmit={onSubmit} className="space-y-4">
-        <FormField>
-          <FormLabel>Correo electrónico</FormLabel>
-          <FormControl>
-            <Input name="email" type="email" required autoComplete="username" />
-          </FormControl>
-          <FormMessage />
-        </FormField>
-        <FormField>
-          <FormLabel>Contraseña</FormLabel>
-          <FormControl>
-            <Input name="password" type="password" required autoComplete="current-password" />
-          </FormControl>
-          <FormMessage />
-        </FormField>
-        {error ? (
-          <Alert variant="destructive">
-            <AlertTitle>Error de acceso</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        <Button type="submit" disabled={pending} className="w-full">
-          Entrar
-        </Button>
-        <p className="text-center text-xs text-muted-foreground mt-4">
-          ¿No tienes cuenta?{" "}
-          <a href="/registro" className="underline underline-offset-4 hover:text-primary">
-            Crea una cuenta
-          </a>
-        </p>
-      </form>
+    <Card className="w-full sm:w-[400px]">
+      <div className="p-6 sm:p-8">
+        <CardTitle className="mb-6 text-center">{COPY.loginTitle}</CardTitle>
+        <form method="post" onSubmit={onSubmit} noValidate aria-label={COPY.loginFormLabel} className="space-y-4">
+          {installationPending ? <NoticeBox notice={installationPendingNotice()} /> : null}
+          {sessionExpired && !notice ? (
+            <NoticeBox notice={sessionExpiredNotice()} />
+          ) : null}
+          {notice ? <NoticeBox notice={notice} /> : null}
+          <FormField>
+            <FormLabel htmlFor="login-email">{COPY.email}</FormLabel>
+            <FormControl>
+              <Input
+                id="login-email"
+                ref={emailRef}
+                name="email"
+                type="email"
+                inputMode="email"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                aria-invalid={fieldErrors.email ? true : undefined}
+                aria-describedby={fieldErrors.email ? "login-email-error" : undefined}
+              />
+            </FormControl>
+            {fieldErrors.email ? (
+              <FormMessage id="login-email-error" variant="destructive">
+                {fieldErrors.email}
+              </FormMessage>
+            ) : null}
+          </FormField>
+          <FormField>
+            <FormLabel htmlFor="login-password">{COPY.password}</FormLabel>
+            <FormControl>
+              <Input
+                id="login-password"
+                ref={passwordRef}
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                aria-invalid={fieldErrors.password ? true : undefined}
+                aria-describedby={fieldErrors.password ? "login-password-error" : undefined}
+              />
+            </FormControl>
+            {fieldErrors.password ? (
+              <FormMessage id="login-password-error" variant="destructive">
+                {fieldErrors.password}
+              </FormMessage>
+            ) : null}
+          </FormField>
+          <Button type="submit" disabled={pending} aria-busy={pending} className="w-full">
+            {pending ? COPY.loginPending : COPY.loginSubmit}
+          </Button>
+          <p className="mt-4 text-center text-xs text-muted-foreground">
+            {COPY.noAccount}{" "}
+            <a href="/registro" className="underline underline-offset-4 hover:text-primary">
+              {COPY.createAccount}
+            </a>
+          </p>
+        </form>
+      </div>
     </Card>
   );
 }

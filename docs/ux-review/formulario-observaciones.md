@@ -14,6 +14,30 @@
 
 ## Observaciones por tarea
 
+### T0 — Conectar WhatsApp y sincronizar desde cero
+
+**¿Completó la tarea sin ayuda?** ☐ Sí ☐ No
+
+**¿En qué paso del asistente se detuvo (Conectar / Escanear QR / Listo / Sincronizar)?**
+
+________________________________________________________________________
+
+**Errores observados:**
+
+________________________________________________________________________
+________________________________________________________________________
+
+**¿Tuvo que editar variables o copiar secretos a mano?** ☐ Sí ☐ No
+
+**Comentarios del participante:**
+
+________________________________________________________________________
+________________________________________________________________________
+
+**Tiempo (segundos, sin contar el escaneo del QR):** ________
+
+---
+
 ### T1 — Atender un chat nuevo de un lead y responder una pregunta de precio
 
 **¿Completó la tarea sin ayuda?** ☐ Sí ☐ No

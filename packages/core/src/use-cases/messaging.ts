@@ -300,7 +300,7 @@ async function planIngestInTx(
       // Reconciliación: el mensaje existe pero el evento no se marcó. Si la IA está activa, la
       // emisión (mismo id) se repite; el pipeline la deduplica si ya corrió.
       const aiRun =
-        conversation.automode === "AI_ON" && existing.direction === "inbound"
+        conversation.automode === "AI_ON" && existing.direction === "inbound" && !event.historical
           ? { conversationId: conversation.id, messageId: existing.id }
           : null;
       return { output: duplicate, aiRun, markProcessedId: inserted.id };
@@ -380,15 +380,19 @@ async function planIngestInTx(
 
   const latest = await tx.conversations.findById(conversation.id, organizationId);
   if (!latest) throw abortUseCase("NOT_FOUND", "Conversación no encontrada tras la ingesta");
-  await tx.conversations.save({
-    ...latest,
-    lastInboundAt: occurredAt,
-    lastMessageAt: occurredAt,
-    unreadCount: latest.unreadCount + 1,
-    status: "open",
-    updatedAt: now,
-  });
-  const routedToAi = latest.automode === "AI_ON";
+  // Historial importado: no mueve la bandeja, no cuenta como no leído y nunca dispara IA.
+  const historical = event.historical === true;
+  if (!historical) {
+    await tx.conversations.save({
+      ...latest,
+      lastInboundAt: occurredAt,
+      lastMessageAt: occurredAt,
+      unreadCount: latest.unreadCount + 1,
+      status: "open",
+      updatedAt: now,
+    });
+  }
+  const routedToAi = !historical && latest.automode === "AI_ON";
 
   return {
     output: {

@@ -25,6 +25,13 @@ export interface Conversation {
   assigneeMembershipId: string | null;
   status: ConversationStatus;
   unreadCount: number;
+  /**
+   * Tipo de chat del proveedor. Opcional para no romper las conversaciones previas: ausente = individual.
+   * Los grupos (`group`) se identifican por su jid de grupo, igual que los individuales por su jid.
+   */
+  chatKind?: "individual" | "group";
+  /** Jid del chat del proveedor (historial). Opcional: las conversaciones en vivo lo tienen en la identidad. */
+  chatJid?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -49,6 +56,18 @@ export interface Message {
   deliveredAt: Date | null;
   readAt: Date | null;
   createdAt: Date;
+  /** Historial: nombre del remitente en grupos. Opcional (mensajes en vivo no lo guardan). */
+  senderDisplayName?: string | null;
+  /** Historial: remitente (jid) y cita del proveedor. Opcionales para mensajes en vivo. */
+  senderJid?: string | null;
+  quotedProviderMessageId?: string | null;
+  /** Fecha original del mensaje en WhatsApp (null en tiempo real). */
+  occurredAt?: Date | null;
+  /** Origen: carga de historial o llegada en vivo. Por defecto realtime. */
+  origin?: "history" | "realtime";
+  /** Historial: marca de edición y de eliminación (plan §4). Opcionales para mensajes previos. */
+  editedAt?: Date | null;
+  deletedAt?: Date | null;
 }
 
 export interface OutboxItem {

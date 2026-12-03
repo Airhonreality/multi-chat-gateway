@@ -1,3 +1,4 @@
+import { PAGE_TITLE_CLASS } from "@/components/ui/control-size";
 import type { ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { checkLevel0, HOLDER_STEPS, holderStepStatus, type Level0Result } from "./instance-check";
@@ -11,6 +12,9 @@ import { SECRET_NAMES } from "@/lib/secrets/catalog";
 import { CloseForm, InstanceForm, OwnerForm, TokenForm } from "./wizard-forms";
 import { SecretForm } from "@/lib/secrets/secret-form";
 import { secretStepAction } from "./actions";
+import { strings } from "@/lib/strings";
+
+const COPY = strings.setup;
 
 /**
  * /setup: asistente de instalación (docs/06, sección 3). Orden:
@@ -22,15 +26,13 @@ import { secretStepAction } from "./actions";
  */
 export const dynamic = "force-dynamic";
 
-const STATUS_LABEL = { listo: "Listo", pendiente: "Pendiente", manual: "Manual" } as const;
-
 export default async function SetupPage() {
   const access = decideSetupAccess(process.env, await setupGateOpen());
   if (access === "not_found") notFound();
   if (access === "token_required") {
     return (
-      <Shell title="Asistente de instalación">
-        <p>Esta instancia exige el token de instalación (SETUP_TOKEN). Introdúcelo para continuar.</p>
+      <Shell title={COPY.title}>
+        <p>{COPY.tokenRequired}</p>
         <TokenForm />
       </Shell>
     );
@@ -66,12 +68,13 @@ export default async function SetupPage() {
   return <Wizard state={state} devHttpAppUrl={devHttpAppUrl} />;
 }
 
+/** El layout ya aporta el <main>: aquí solo un contenedor (sin landmark anidado). */
 function Shell({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="p-6 max-w-3xl mx-auto">
-      <h1>{title}</h1>
+    <div className="p-6 max-w-3xl mx-auto">
+      <h1 className={PAGE_TITLE_CLASS}>{title}</h1>
       {children}
-    </main>
+    </div>
   );
 }
 
@@ -79,45 +82,39 @@ function Wizard({ state, devHttpAppUrl }: { state: SetupState; devHttpAppUrl: bo
   const ownerDone = state.status !== "pending";
   const instanceDone = state.instanceConfigured;
   return (
-    <Shell title="Asistente de instalación">
-      {devHttpAppUrl ? (
-        <p role="note">APP_URL usa http:// (aceptado en desarrollo). En producción debe ser HTTPS.</p>
-      ) : null}
-      <ol aria-label="Pasos" className="pl-4 list-disc space-y-1">
-        <li data-step="verificacion" data-state="listo">Verificación de nivel 0: correcta.</li>
+    <Shell title={COPY.title}>
+      {devHttpAppUrl ? <p role="note">{COPY.devHttpNote}</p> : null}
+      <ol aria-label={COPY.stepsLabel} className="pl-4 list-disc space-y-1">
+        <li data-step="verificacion" data-state="listo">{COPY.stepLevel0}</li>
         <li data-step="propietario" data-state={ownerDone ? "listo" : "pendiente"}>
-          Propietario {ownerDone ? "creado" : "pendiente"}.
+          {ownerDone ? COPY.stepOwnerCreated : COPY.stepOwnerPending}
         </li>
         <li data-step="instancia" data-state={instanceDone ? "listo" : "pendiente"}>
-          Datos de la instancia {instanceDone ? "guardados" : "pendientes"}.
+          {instanceDone ? COPY.stepInstanceSaved : COPY.stepInstancePending}
         </li>
-        <li data-step="secretos" data-state={instanceDone ? "pendiente" : "bloqueado"}>
-          Secretos de nivel 1 (omitibles; también se pueden añadir después en /canales y /ajustes/ia).
-        </li>
-        <li data-step="gateway" data-state="manual">
-          Gateway WhatsApp no oficial: no disponible en esta versión (ola 2).
-        </li>
-        <li data-step="cierre" data-state="pendiente">Cierre de la instalación.</li>
+        <li data-step="secretos" data-state={instanceDone ? "pendiente" : "bloqueado"}>{COPY.stepSecrets}</li>
+        <li data-step="gateway" data-state="manual">{COPY.stepGateway}</li>
+        <li data-step="cierre" data-state="pendiente">{COPY.stepClose}</li>
       </ol>
 
       {!ownerDone ? (
         <section aria-labelledby="h-owner">
-          <h2 id="h-owner">3 · Propietario</h2>
+          <h2 id="h-owner">{COPY.ownerSection}</h2>
           <OwnerForm />
         </section>
       ) : null}
 
       {ownerDone && !instanceDone ? (
         <section aria-labelledby="h-instancia">
-          <h2 id="h-instancia">4 · Datos de la instancia</h2>
+          <h2 id="h-instancia">{COPY.instanceSection}</h2>
           <InstanceForm />
         </section>
       ) : null}
 
       {instanceDone ? (
         <section aria-labelledby="h-secretos">
-          <h2 id="h-secretos">5 · Secretos de nivel 1</h2>
-          <p>Cada secreto se prueba antes de guardarse. Los que dejes en blanco se pueden añadir después.</p>
+          <h2 id="h-secretos">{COPY.secretsSection}</h2>
+          <p>{COPY.secretsIntro}</p>
           {SECRET_NAMES.map((name) => (
             <div key={name} className="border-t border-border py-2">
               <SecretForm
@@ -134,7 +131,7 @@ function Wizard({ state, devHttpAppUrl }: { state: SetupState; devHttpAppUrl: bo
 
       {instanceDone ? (
         <section aria-labelledby="h-cierre">
-          <h2 id="h-cierre">7 · Cierre</h2>
+          <h2 id="h-cierre">{COPY.closeSection}</h2>
           <CloseForm />
         </section>
       ) : null}
@@ -145,25 +142,26 @@ function Wizard({ state, devHttpAppUrl }: { state: SetupState; devHttpAppUrl: bo
 function ReadOnlyCheck({ result, unavailable = false }: { result: Level0Result; unavailable?: boolean }) {
   const raw = process.env;
   return (
-    <main className="p-6 max-w-3xl mx-auto">
-      <h1>Asistente de instalación</h1>
+    <div className="p-6 max-w-3xl mx-auto">
+      <h1 className={PAGE_TITLE_CLASS}>{COPY.title}</h1>
       <p>
-        Comprobación de nivel 0 para <code>DATA_MODE=live</code>: lo que el arranque en producción necesita.
-        {raw.DATA_MODE === "mock" ? " Este servidor usa DATA_MODE=mock, así que el resultado describe lo que haría falta para live." : null}
-        {unavailable ? " La base de datos no respondió o la clave maestra no es válida; el asistente no puede continuar." : null}
+        {COPY.readOnlyIntro}
+        {raw.DATA_MODE === "mock" ? ` ${COPY.readOnlyMock}` : null}
+        {unavailable ? ` ${COPY.readOnlyUnavailable}` : null}
       </p>
 
       <section aria-labelledby="h-nivel0">
-        <h2 id="h-nivel0">Variables de arranque</h2>
+        <h2 id="h-nivel0">{COPY.varsSection}</h2>
         {result.ok ? (
-          <p data-state="ok">Nivel 0 completo y válido.</p>
+          <p data-state="ok">{COPY.level0Ok}</p>
         ) : (
           <>
-            <p data-state="incompleto">Faltan o no son válidas {result.issues.length} variable(s):</p>
+            <p data-state="incompleto">{COPY.level0Issues.replace("{count}", String(result.issues.length))}</p>
             <ul data-testid="issues">
               {result.issues.map((issue) => (
                 <li key={issue.name} data-kind={issue.kind}>
-                  <code>{issue.name}</code>: {issue.kind === "missing" ? "falta" : `no válida: ${issue.detail}`}
+                  <code>{issue.name}</code>:{" "}
+                  {issue.kind === "missing" ? COPY.issueMissing : COPY.issueInvalid.replace("{detail}", issue.detail)}
                 </li>
               ))}
             </ul>
@@ -172,23 +170,20 @@ function ReadOnlyCheck({ result, unavailable = false }: { result: Level0Result; 
       </section>
 
       <section aria-labelledby="h-titular">
-        <h2 id="h-titular">Pasos del titular (cuentas y decisiones)</h2>
+        <h2 id="h-titular">{COPY.holderSection}</h2>
         <ul data-testid="holder-steps" className="list-none p-0">
           {HOLDER_STEPS.map((step) => {
             const status = holderStepStatus(step, raw, result.issues);
             return (
               <li key={step.id} data-step={step.id} data-state={status}>
-                <strong>{STATUS_LABEL[status]}</strong> · {step.title}
+                <strong>{COPY.stepStatus[status]}</strong> · {step.title}
               </li>
             );
           })}
         </ul>
       </section>
 
-      <p>
-        Para generar claves y guardar DATABASE_URL en <code>.env.local</code> (fuera de Git), ejecutar{" "}
-        <code>pnpm setup:instance</code> en la terminal.
-      </p>
-    </main>
+      <p>{COPY.generateKeysHint}</p>
+    </div>
   );
 }

@@ -1,29 +1,29 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useRef } from "react";
 import { saveAiSettingsAction } from "./actions";
 import { INITIAL_AI_FORM_STATE } from "./state";
 import { AI_PROFILES, AI_PROVIDERS, type AiSettings } from "./profiles";
-import {
-  FormItem,
-  FormLabel,
-  FormControl,
-  FormMessage,
-} from "@/components/ui/form";
+import { strings } from "@/lib/strings";
+import { FormControl, FormField, FormLabel, FormMessage, useFocusFirstInvalid } from "@/components/ui/form";
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
+const COPY = strings.aiSettings;
+
 export function AiSettingsForm({ settings }: { settings: AiSettings }) {
   const [state, action, pending] = useActionState(saveAiSettingsAction, INITIAL_AI_FORM_STATE);
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusFirstInvalid(formRef, state.fields);
   const current = state.saved ?? settings;
   return (
-    <form action={action} aria-label="Ajustes de IA" className="space-y-6">
-      <FormItem separator={false}>
-        <FormLabel htmlFor="ai-provider">Proveedor</FormLabel>
+    <form ref={formRef} action={action} aria-label={COPY.formLabel} className="space-y-6">
+      <FormField>
+        <FormLabel htmlFor="ai-provider">{COPY.provider}</FormLabel>
         <FormControl>
           <Select name="provider" defaultValue={current.provider}>
-            <SelectTrigger id="ai-provider">
+            <SelectTrigger id="ai-provider" aria-invalid={state.fields?.provider ? true : undefined}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -36,14 +36,14 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
           </Select>
         </FormControl>
         {state.fields?.provider ? (
-          <FormMessage variant="destructive">{state.fields.provider}</FormMessage>
+          <FormMessage id="provider-error" variant="destructive">{state.fields.provider}</FormMessage>
         ) : null}
-      </FormItem>
-      <FormItem separator={false}>
-        <FormLabel htmlFor="ai-profile">Perfil de modelo</FormLabel>
+      </FormField>
+      <FormField>
+        <FormLabel htmlFor="ai-profile">{COPY.profile}</FormLabel>
         <FormControl>
           <Select name="profile" defaultValue={current.profile}>
-            <SelectTrigger id="ai-profile">
+            <SelectTrigger id="ai-profile" aria-invalid={state.fields?.profile ? true : undefined}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -56,11 +56,11 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
           </Select>
         </FormControl>
         {state.fields?.profile ? (
-          <FormMessage variant="destructive">{state.fields.profile}</FormMessage>
+          <FormMessage id="profile-error" variant="destructive">{state.fields.profile}</FormMessage>
         ) : null}
-      </FormItem>
-      <FormItem separator={false}>
-        <FormLabel htmlFor="ai-budget">Presupuesto diario (USD)</FormLabel>
+      </FormField>
+      <FormField>
+        <FormLabel htmlFor="ai-budget">{COPY.budget}</FormLabel>
         <FormControl>
           <Input
             id="ai-budget"
@@ -71,16 +71,19 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
             max="1000"
             required
             defaultValue={current.dailyBudgetUsd}
+            aria-invalid={state.fields?.dailyBudgetUsd ? true : undefined}
+            aria-describedby={state.fields?.dailyBudgetUsd ? "ai-budget-help ai-budget-error" : "ai-budget-help"}
           />
         </FormControl>
+        <FormMessage id="ai-budget-help">{COPY.budgetHelp}</FormMessage>
         {state.fields?.dailyBudgetUsd ? (
-          <FormMessage variant="destructive">{state.fields.dailyBudgetUsd}</FormMessage>
+          <FormMessage id="ai-budget-error" variant="destructive">{state.fields.dailyBudgetUsd}</FormMessage>
         ) : null}
-      </FormItem>
+      </FormField>
       <Button type="submit" disabled={pending}>
-        Guardar ajustes
+        {COPY.save}
       </Button>
-      {state.ok ? <p role="status">Ajustes guardados.</p> : null}
+      {state.ok ? <p role="status">{COPY.saved}</p> : null}
       {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
     </form>
   );

@@ -31,7 +31,7 @@ export type Automode = z.infer<typeof Automode>;
 export const MessageDirection = z.enum(["inbound", "outbound"]);
 export type MessageDirection = z.infer<typeof MessageDirection>;
 
-export const AuthorType = z.enum(["contact", "ai", "human", "system"]);
+export const AuthorType = z.enum(["contact", "ai", "human", "system", "device"]);
 export type AuthorType = z.infer<typeof AuthorType>;
 
 export const ContentType = z.enum([
@@ -235,6 +235,11 @@ export const InboundEventV1 = z.object({
     z.object({ type: z.literal("interactive"), replyId: z.string(), title: z.string() }),
     z.object({ type: z.literal("unsupported"), rawType: z.string() }),
   ]),
+  /**
+   * Mensaje de historial importado (no en tiempo real). El núcleo lo guarda sin disparar IA ni
+   * contar como no leído.
+   */
+  historical: z.boolean().optional(),
   raw: z.unknown().optional(),
 });
 export type InboundEventV1 = z.infer<typeof InboundEventV1>;

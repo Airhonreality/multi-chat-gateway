@@ -1,0 +1,366 @@
+import {
+  getContentType,
+  normalizeMessageContent,
+  WAMessageStubType,
+  type WAMessage,
+} from "@whiskeysockets/baileys";
+import type { HistoryContent, HistoryEventV2, HistoryMedia, HistoryMediaKind } from "@agency/contracts";
+
+/**
+ * Traduce un WAMessage de Baileys a HistoryEventV2 (plan §4). Es pura: no toca red ni base de datos.
+ *
+ * Decisiones:
+ * - Reacciones: se omiten. El contrato no tiene campo de reacciones y no se modifica aquí.
+ * - Votos de encuesta, actualizaciones de estado y claves de cifrado: se omiten (no son mensajes visibles).
+ * - Revocación (protocolMessage REVOKE): evento sobre el mensaje original con `deletedAt`; el contenido
+ *   es un aviso de sistema. El núcleo debe aplicar solo `deletedAt` al mensaje existente.
+ * - Edición (protocolMessage MESSAGE_EDIT): evento sobre el mensaje original con `editedAt` y el contenido nuevo.
+ * - Medios: si hay que descargarlos, `needsMedia = true` y `objectKey` queda null hasta que el worker lo suba.
+ */
+
+/** Límite de texto del contrato (HistoryContent.text). */
+const MAX_TEXT_LENGTH = 65_536;
+
+export interface MapContext {
+  organizationId: string;
+  channelId: string;
+  origin: "history" | "realtime";
+  /** Nombre del chat ya conocido (de la sincronización), o null. */
+  chatName: (jid: string) => string | null;
+  /** Medios mayores que esto no se descargan: se marcan como no disponibles. */
+  maxMediaBytes: number;
+}
+
+export type MapResult =
+  | {
+      status: "ok";
+      event: HistoryEventV2;
+      /** Variante para la clave natural: "msg", "revoke" o "edit:<ts>". */
+      variant: string;
+      /** true si el medio debe descargarse y subirse antes de enviar el evento. */
+      needsMedia: boolean;
+    }
+  | { status: "skipped"; reason: "sin_clave" | "estado" | "reaccion" | "protocolo" | "voto" | "sistema_vacio" | "ignorado" };
+
+const IGNORED_CONTENT_KEYS = new Set([
+  "messageContextInfo",
+  "senderKeyDistributionMessage",
+  "reactionMessage",
+  "encReactionMessage",
+  "pollUpdateMessage",
+  "encEventResponseMessage",
+  "keepInChatMessage",
+  "pinInChatMessage",
+  "botInvokeMessage",
+]);
+
+function toNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (value && typeof (value as { toNumber?: unknown }).toNumber === "function") {
+    const n = (value as { toNumber: () => number }).toNumber();
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/** Timestamp del mensaje en segundos (WhatsApp lo entrega como number o Long). */
+export function messageSeconds(message: WAMessage): number {
+  return toNumber(message.messageTimestamp) ?? 0;
+}
+
+/** Segundos de WhatsApp a ISO 8601. */
+function toIso(seconds: number): string {
+  return new Date(seconds * 1000).toISOString();
+}
+
+function mediaBase(
+  kind: HistoryMediaKind,
+  mimeType: string | null | undefined,
+  fileName: string | null | undefined,
+  fileLength: unknown,
+  caption: string | null | undefined,
+  voiceNote = false,
+): HistoryMedia {
+  const size = toNumber(fileLength);
+  return {
+    kind,
+    mimeType: mimeType && mimeType.length > 0 ? mimeType : "application/octet-stream",
+    fileName: fileName ?? null,
+    fileSize: size !== null && Number.isInteger(size) && size >= 0 ? size : null,
+    sha256: null,
+    objectKey: null,
+    voiceNote,
+    unavailableReason: null,
+    caption: caption ?? null,
+  };
+}
+
+function clipText(text: string): string {
+  return text.length > MAX_TEXT_LENGTH ? text.slice(0, MAX_TEXT_LENGTH) : text;
+}
+
+interface ContentMapping {
+  content: HistoryContent;
+  /** Medio pendiente de descarga (solo mensajes normales, no ediciones). */
+  media: HistoryMedia | null;
+}
+
+/** Mapea el contenido normalizado (sin envoltorios) al contrato. */
+function mapContent(
+  content: NonNullable<ReturnType<typeof normalizeMessageContent>>,
+  maxMediaBytes: number,
+): ContentMapping | null {
+  const c = content as Record<string, any>;
+
+  if (typeof c.conversation === "string") {
+    return { content: { type: "text", text: clipText(c.conversation) }, media: null };
+  }
+  if (c.extendedTextMessage && typeof c.extendedTextMessage.text === "string") {
+    return { content: { type: "text", text: clipText(c.extendedTextMessage.text) }, media: null };
+  }
+
+  const mediaSpec: Array<{ key: string; kind: HistoryMediaKind }> = [
+    { key: "imageMessage", kind: "image" },
+    { key: "videoMessage", kind: "video" },
+    { key: "audioMessage", kind: "audio" },
+    { key: "documentMessage", kind: "document" },
+    { key: "stickerMessage", kind: "sticker" },
+  ];
+  for (const spec of mediaSpec) {
+    const m = c[spec.key];
+    if (!m) continue;
+    const media = mediaBase(
+      spec.kind,
+      m.mimetype,
+      spec.kind === "document" ? (m.fileName ?? null) : null,
+      m.fileLength,
+      m.caption ?? null,
+      spec.kind === "audio" && m.ptt === true,
+    );
+    const size = media.fileSize;
+    if (size !== null && size > maxMediaBytes) {
+      media.unavailableReason = "demasiado_grande";
+      return { content: { type: "media", media }, media: null };
+    }
+    return { content: { type: "media", media }, media };
+  }
+
+  const location = c.locationMessage ?? c.liveLocationMessage;
+  if (location && typeof location.degreesLatitude === "number" && typeof location.degreesLongitude === "number") {
+    return {
+      content: {
+        type: "location",
+        lat: location.degreesLatitude,
+        lng: location.degreesLongitude,
+        label: location.name ?? location.address ?? null,
+      },
+      media: null,
+    };
+  }
+
+  if (c.contactMessage) {
+    return {
+      content: {
+        type: "contact",
+        displayName: c.contactMessage.displayName ?? "",
+        vcard: c.contactMessage.vcard ?? null,
+      },
+      media: null,
+    };
+  }
+  if (c.contactsArrayMessage) {
+    const contacts = (c.contactsArrayMessage.contacts ?? []) as Array<{ vcard?: string | null }>;
+    const vcards = contacts.map((x) => x.vcard).filter((v): v is string => typeof v === "string");
+    return {
+      content: {
+        type: "contact",
+        displayName: c.contactsArrayMessage.displayName ?? "",
+        vcard: vcards.length > 0 ? vcards.join("\n") : null,
+      },
+      media: null,
+    };
+  }
+
+  // Encuestas: pollCreationMessage, V2, V3… (la versión cambia según el emisor).
+  const pollKey = Object.keys(c).find((k) => k.startsWith("pollCreationMessage"));
+  if (pollKey) {
+    const poll = c[pollKey] as { name?: string | null; options?: Array<{ optionName?: string | null }> };
+    const options = (poll.options ?? [])
+      .map((o) => o.optionName ?? "")
+      .filter((o) => o.length > 0)
+      .slice(0, 12);
+    return { content: { type: "poll", question: poll.name ?? "", options }, media: null };
+  }
+
+  return null;
+}
+
+function systemText(stubType: number | null | undefined, params: string[] | null | undefined): string {
+  const name = stubType !== null && stubType !== undefined ? (WAMessageStubType[stubType] ?? `tipo_${stubType}`) : "aviso";
+  const detail = params && params.length > 0 ? `: ${params.join(", ")}` : "";
+  return `Aviso de sistema (${name.toLowerCase()})${detail}`;
+}
+
+/** Ids de chat: grupos terminan en @g.us. El resto se trata como contacto individual. */
+function chatKindOf(jid: string): "group" | "individual" {
+  return jid.endsWith("@g.us") ? "group" : "individual";
+}
+
+export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
+  const key = message.key;
+  const id = key.id ?? null;
+  const jid = key.remoteJid ?? null;
+  if (!id || !jid) return { status: "skipped", reason: "sin_clave" };
+  if (jid === "status@broadcast") return { status: "skipped", reason: "estado" };
+
+  const fromMe = key.fromMe === true;
+  const kind = chatKindOf(jid);
+  const seconds = toNumber(message.messageTimestamp) ?? 0;
+  const occurredAt = toIso(seconds);
+
+  const base = {
+    schemaVersion: 2 as const,
+    organizationId: ctx.organizationId,
+    channelId: ctx.channelId,
+    provider: "baileys-gateway" as const,
+    chatJid: jid,
+    chatKind: kind,
+    chatDisplayName: ctx.chatName(jid),
+    origin: ctx.origin,
+  };
+
+  const content = normalizeMessageContent(message.message ?? undefined);
+
+  // Aviso de sistema sin contenido (grupo creado, cambio de participantes…).
+  if (!content) {
+    if (message.messageStubType === undefined || message.messageStubType === null) {
+      return { status: "skipped", reason: "sistema_vacio" };
+    }
+    const text = systemText(message.messageStubType, message.messageStubParameters);
+    return {
+      status: "ok",
+      variant: "msg",
+      needsMedia: false,
+      event: {
+        ...base,
+        providerMessageId: id,
+        direction: fromMe ? "outbound" : "inbound",
+        senderJid: fromMe ? null : kind === "group" ? (key.participant ?? null) : jid,
+        senderDisplayName: null,
+        occurredAt,
+        quotedProviderMessageId: null,
+        editedAt: null,
+        deletedAt: null,
+        content: { type: "system", text },
+      },
+    };
+  }
+
+  const c = content as Record<string, any>;
+
+  // Protocolo: revocaciones y ediciones aplican sobre el mensaje original; el resto se omite.
+  if (c.protocolMessage) {
+    const proto = c.protocolMessage as {
+      type?: number | null;
+      key?: { id?: string | null; fromMe?: boolean | null; remoteJid?: string | null } | null;
+      editedMessage?: unknown;
+    };
+    const targetId = proto.key?.id ?? null;
+    if (!targetId) return { status: "skipped", reason: "protocolo" };
+    const targetDirection = proto.key?.fromMe ? "outbound" : "inbound";
+    // El protocolo se ubica en el chat de su mensaje objetivo (WhatsApp envía su remoteJid). Si la
+    // clave exterior y el objetivo difieren, usar el del objetivo evita duplicar el mensaje en otro chat.
+    const targetJid = proto.key?.remoteJid ?? jid;
+    const common = {
+      ...base,
+      chatJid: targetJid,
+      chatKind: chatKindOf(targetJid),
+      providerMessageId: targetId,
+      direction: targetDirection as "inbound" | "outbound",
+      senderJid: null,
+      senderDisplayName: null,
+      occurredAt,
+      quotedProviderMessageId: null,
+    };
+
+    if (proto.type === 0) {
+      // REVOKE
+      return {
+        status: "ok",
+        variant: "revoke",
+        needsMedia: false,
+        event: {
+          ...common,
+          editedAt: null,
+          deletedAt: occurredAt,
+          content: { type: "system", text: "Mensaje eliminado" },
+        },
+      };
+    }
+
+    if (proto.type === 14 && proto.editedMessage) {
+      // MESSAGE_EDIT
+      const edited = normalizeMessageContent(proto.editedMessage as Parameters<typeof normalizeMessageContent>[0]);
+      const mapped = edited ? mapContent(edited, ctx.maxMediaBytes) : null;
+      if (!mapped) return { status: "skipped", reason: "protocolo" };
+      // Los medios de una edición no se descargan: se conserva el aviso de no disponible.
+      const editedContent: HistoryContent =
+        mapped.content.type === "media"
+          ? { type: "media", media: { ...mapped.content.media, unavailableReason: "edicion_sin_descarga" } }
+          : mapped.content;
+      return {
+        status: "ok",
+        variant: `edit:${seconds}`,
+        needsMedia: false,
+        event: { ...common, editedAt: occurredAt, deletedAt: null, content: editedContent },
+      };
+    }
+
+    return { status: "skipped", reason: "protocolo" };
+  }
+
+  const type = getContentType(content);
+  if (c.reactionMessage || c.encReactionMessage) return { status: "skipped", reason: "reaccion" };
+  if (type && IGNORED_CONTENT_KEYS.has(type)) {
+    return { status: "skipped", reason: type === "pollUpdateMessage" ? "voto" : "ignorado" };
+  }
+
+  const mapped = mapContent(content, ctx.maxMediaBytes);
+
+  const common = {
+    ...base,
+    providerMessageId: id,
+    direction: (fromMe ? "outbound" : "inbound") as "inbound" | "outbound",
+    senderJid: fromMe ? null : kind === "group" ? (key.participant ?? null) : jid,
+    senderDisplayName: fromMe ? null : (message.pushName ?? null),
+    occurredAt,
+    quotedProviderMessageId: mediaContextStanza(c),
+    editedAt: null,
+    deletedAt: null,
+  };
+
+  if (!mapped) {
+    return {
+      status: "ok",
+      variant: "msg",
+      needsMedia: false,
+      event: { ...common, content: { type: "unsupported", rawType: type ?? "desconocido" } },
+    };
+  }
+
+  return {
+    status: "ok",
+    variant: "msg",
+    needsMedia: mapped.media !== null && mapped.media.unavailableReason === null,
+    event: { ...common, content: mapped.content },
+  };
+}
+
+/** Id citado en cualquier tipo de mensaje que lleve contextInfo (imagen citada, audio citado…). */
+function mediaContextStanza(c: Record<string, any>): string | null {
+  for (const value of Object.values(c)) {
+    const stanza = (value as { contextInfo?: { stanzaId?: string | null } } | null)?.contextInfo?.stanzaId;
+    if (typeof stanza === "string" && stanza.length > 0) return stanza;
+  }
+  return null;
+}

@@ -1,0 +1,427 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { CoreHttpError } from "../src/protocol";
+import { CONTACT, GROUP, makeHarness, ORG, syncBatch, waMessage } from "./helpers";
+
+/** Error con la forma que Baileys (Boom) da a las respuestas HTTP de WhatsApp. */
+function httpError(statusCode: number): Error {
+  return Object.assign(new Error(`Bad response ${statusCode}`), { output: { statusCode } });
+}
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+describe("HistoryService: captura y cola", () => {
+  it("encola texto, saliente, grupo y medio; cada mensaje se publica una sola vez aunque llegue dos veces", async () => {
+    const h = makeHarness();
+    const batch = [
+      waMessage({ id: "A", seconds: 1000, message: { conversation: "hola" } }),
+      waMessage({ id: "B", seconds: 1001, fromMe: true, message: { conversation: "desde el teléfono" } }),
+      waMessage({
+        id: "C",
+        jid: GROUP,
+        seconds: 1002,
+        participant: "5215599999999@s.whatsapp.net",
+        pushName: "Pedro",
+        message: { imageMessage: { mimetype: "image/jpeg", fileLength: 10 } },
+      }),
+    ];
+    h.service.captureSync(syncBatch({ messages: batch, chats: [{ id: CONTACT, name: "Ana" }, { id: GROUP, name: "Familia" }] }));
+    h.service.captureSync(syncBatch({ messages: batch }));
+    await h.service.drain();
+
+    const posted = h.core.posted.map((e) => `${e.providerMessageId}:${e.direction}:${e.content.type}`).sort();
+    expect(posted).toEqual(["A:inbound:text", "B:outbound:text", "C:inbound:media"]);
+    const groupEvent = h.core.posted.find((e) => e.providerMessageId === "C");
+    expect(groupEvent).toMatchObject({ chatKind: "group", senderDisplayName: "Pedro", chatDisplayName: "Familia" });
+    expect(h.store.counter("messages_imported")).toBe(3);
+  });
+
+  it("realtime saliente y edición/revocación van como eventos separados del original", async () => {
+    const h = makeHarness();
+    h.service.captureRealtime(waMessage({ id: "T1", fromMe: true, message: { conversation: "original" } }));
+    h.service.captureRealtime(
+      waMessage({
+        id: "E1",
+        fromMe: true,
+        seconds: 1_700_000_100,
+        message: { protocolMessage: { type: 14, key: { remoteJid: CONTACT, fromMe: true, id: "T1" }, editedMessage: { conversation: "editado" } } },
+      }),
+    );
+    h.service.captureRealtime(
+      waMessage({ id: "R1", seconds: 1_700_000_200, message: { protocolMessage: { type: 0, key: { remoteJid: CONTACT, fromMe: false, id: "T1" } } } }),
+    );
+    await h.service.drain();
+
+    expect(h.core.posted).toHaveLength(3);
+    expect(h.core.posted.every((e) => e.origin === "realtime")).toBe(true);
+    expect(h.core.posted.filter((e) => e.providerMessageId === "T1")).toHaveLength(3);
+    expect(h.core.posted.find((e) => e.editedAt !== null)?.content).toEqual({ type: "text", text: "editado" });
+    expect(h.core.posted.find((e) => e.deletedAt !== null)?.providerMessageId).toBe("T1");
+  });
+
+  it("con historial desactivado no se captura la sincronización pero sí el realtime", async () => {
+    const h = makeHarness({ config: { enabled: false } });
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "S1", message: { conversation: "x" } })] }));
+    h.service.captureRealtime(waMessage({ id: "R1", fromMe: true, message: { conversation: "y" } }));
+    await h.service.drain();
+    expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["R1"]);
+  });
+});
+
+describe("HistoryService: backfill por chat", () => {
+  it("encadena bloques con el cursor hasta una respuesta vacía, y completa el chat", async () => {
+    const h = makeHarness();
+    const pages = [
+      [waMessage({ id: "M900", seconds: 900, message: { conversation: "n900" } }), waMessage({ id: "M800", seconds: 800, message: { conversation: "n800" } })],
+      [waMessage({ id: "M700", seconds: 700, message: { conversation: "n700" } })],
+      [],
+    ];
+    const requests: Array<{ id: string | undefined; tsMs: number }> = [];
+    let page = 0;
+    h.net.fetchOlder.mockImplementation(async (key: { id?: string }, tsMs: number) => {
+      requests.push({ id: key.id, tsMs });
+      const sid = `sid-${page + 1}`;
+      const messages = pages[page] ?? [];
+      page += 1;
+      // La respuesta llega después de que el backfill espere, como en WhatsApp.
+      setImmediate(() => h.service.captureSync(syncBatch({ messages, onDemandSessionId: sid })));
+      return sid;
+    });
+
+    h.service.captureSync(
+      syncBatch({ messages: [waMessage({ id: "M1000", seconds: 1000, message: { conversation: "n1000" } })], chats: [{ id: CONTACT, name: "Ana" }], isLatest: true }),
+    );
+    await h.service.drain();
+
+    expect(requests).toEqual([
+      { id: "M1000", tsMs: 1_000_000 },
+      { id: "M800", tsMs: 800_000 },
+      { id: "M700", tsMs: 700_000 },
+    ]);
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", messagesImported: 4 });
+    expect(h.core.posted.map((e) => e.providerMessageId).sort()).toEqual(["M1000", "M700", "M800", "M900"]);
+    expect(h.service.progress()).toMatchObject({ state: "complete", chatsTotal: 1, chatsComplete: 1, queueDead: 0 });
+  });
+
+  it("respuesta ON_DEMAND que llega antes de que el backfill espere también se usa", async () => {
+    const h = makeHarness();
+    h.net.fetchOlder.mockImplementation(async () => {
+      h.service.captureSync(
+        syncBatch({ messages: [waMessage({ id: "EARLY", seconds: 500, message: { conversation: "antes" } })], onDemandSessionId: "early-1" }),
+      );
+      return "early-1";
+    });
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "M1000", seconds: 1000, message: { conversation: "x" } })], isLatest: true }));
+    await h.service.drain();
+    expect(h.core.posted.map((e) => e.providerMessageId)).toContain("EARLY");
+    expect(h.store.getChat(CONTACT)?.state).toBe("complete");
+  });
+
+  it("límite de profundidad por chat: marca parcial sin pedir más", async () => {
+    const h = makeHarness({ config: { maxMessagesPerChat: 2 } });
+    h.service.captureSync(
+      syncBatch({
+        messages: [
+          waMessage({ id: "P1", seconds: 1000, message: { conversation: "a" } }),
+          waMessage({ id: "P2", seconds: 999, message: { conversation: "b" } }),
+        ],
+        isLatest: true,
+      }),
+    );
+    await h.service.drain();
+    expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    expect(h.store.getChat(CONTACT)?.state).toBe("partial");
+    expect(h.service.progress().state).toBe("partial");
+  });
+
+  it("un chat sin mensajes conocidos no tiene cursor: se completa sin pedir nada", async () => {
+    const h = makeHarness();
+    h.service.captureSync(syncBatch({ messages: [], chats: [{ id: CONTACT, name: "Vacío" }], isLatest: true }));
+    await h.service.drain();
+    expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    expect(h.store.getChat(CONTACT)?.state).toBe("complete");
+  });
+});
+
+describe("HistoryService: medios", () => {
+  const imageMessage = () =>
+    waMessage({ id: "IMG", message: { imageMessage: { mimetype: "image/jpeg", caption: "foto", fileLength: 18 } } });
+
+  it("descarga, calcula sha256, sube en modo direct de una parte y cierra con complete", async () => {
+    const h = makeHarness();
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+
+    const digest = sha("contenido de prueba");
+    expect(h.core.planMedia).toHaveBeenCalledWith({ sha256: digest, mimeType: "image/jpeg", fileSize: 19 });
+    expect(h.uploader.put).toHaveBeenCalledTimes(1);
+    expect(h.core.completeMedia).toHaveBeenCalledWith({
+      objectKey: `media/${ORG}/${digest}`,
+      uploadId: null,
+      parts: [{ partNumber: 1, etag: '"etag-1"' }],
+    });
+    const event = h.core.posted[0]!;
+    expect(event.content).toMatchObject({ type: "media", media: { sha256: digest, fileSize: 19, objectKey: `media/${ORG}/${digest}`, unavailableReason: null } });
+    expect(h.service.progress()).toMatchObject({ mediaUploaded: 1, messagesImported: 1 });
+  });
+
+  it("si el núcleo ya tiene el objeto (alreadyStored) no sube bytes", async () => {
+    const h = makeHarness();
+    const digest = sha("contenido de prueba");
+    h.core.planMedia.mockImplementationOnce(async () => ({
+      objectKey: `media/${ORG}/${digest}`,
+      alreadyStored: true,
+      mode: null,
+      uploadId: null,
+      partSize: null,
+      parts: [],
+    }));
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+    expect(h.uploader.put).not.toHaveBeenCalled();
+    expect(h.core.completeMedia).not.toHaveBeenCalled();
+    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: `media/${ORG}/${digest}` } });
+    expect(h.service.progress().mediaUploaded).toBe(0);
+  });
+
+  it("multipart: trocea en partSize, guarda etags y cierra con el uploadId", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockImplementation(async () => Buffer.from("0123456789"));
+    h.core.planMedia.mockImplementationOnce(async () => ({
+      objectKey: `media/${ORG}/x`,
+      alreadyStored: false,
+      mode: "direct",
+      uploadId: "up-1",
+      partSize: 4,
+      parts: [
+        { partNumber: 1, url: "https://s/1", expiresAt: "2030-01-01T00:00:00.000Z" },
+        { partNumber: 2, url: "https://s/2", expiresAt: "2030-01-01T00:00:00.000Z" },
+        { partNumber: 3, url: "https://s/3", expiresAt: "2030-01-01T00:00:00.000Z" },
+      ],
+    }));
+    let etag = 0;
+    h.uploader.put.mockImplementation(async () => ({ etag: `"e${++etag}"` }));
+
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+
+    const sizes = h.uploader.put.mock.calls.map((call) => (call[1] as Uint8Array).length);
+    expect(sizes).toEqual([4, 4, 2]);
+    expect(h.core.completeMedia).toHaveBeenCalledWith({
+      objectKey: expect.any(String),
+      uploadId: "up-1",
+      parts: [
+        { partNumber: 1, etag: '"e1"' },
+        { partNumber: 2, etag: '"e2"' },
+        { partNumber: 3, etag: '"e3"' },
+      ],
+    });
+  });
+
+  it("fallo a mitad de multipart: aborta el uploadId y el elemento se reintenta", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockImplementation(async () => Buffer.from("0123456789"));
+    h.core.planMedia.mockImplementationOnce(async () => ({
+      objectKey: `media/${ORG}/x`,
+      alreadyStored: false,
+      mode: "direct",
+      uploadId: "up-2",
+      partSize: 5,
+      parts: [
+        { partNumber: 1, url: "https://s/1", expiresAt: "2030-01-01T00:00:00.000Z" },
+        { partNumber: 2, url: "https://s/2", expiresAt: "2030-01-01T00:00:00.000Z" },
+      ],
+    }));
+    h.uploader.put.mockImplementation(async (url: string) => {
+      if (url.endsWith("/2")) throw new Error("PUT de medio rechazado: 403");
+      return { etag: '"ok"' };
+    });
+
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+
+    expect(h.core.abortMedia).toHaveBeenCalledWith({ objectKey: `media/${ORG}/x`, uploadId: "up-2" });
+    expect(h.core.completeMedia).not.toHaveBeenCalled();
+    expect(h.store.queueCounts().pending).toBe(1);
+    expect(h.core.posted).toHaveLength(0);
+  });
+
+  it("medio caducado: pide reenvío al teléfono y lo descarga cuando llega la versión completa", async () => {
+    const h = makeHarness();
+    const resent = waMessage({ id: "IMG", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } });
+    h.net.downloadMedia.mockImplementationOnce(async () => {
+      throw httpError(410);
+    });
+    h.net.requestPlaceholderResend.mockImplementation(async () => {
+      // El teléfono responde con el mensaje completo por el canal realtime.
+      h.service.captureRealtime(resent);
+      return "req-resend";
+    });
+
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
+    expect(h.core.posted).toHaveLength(1);
+    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { unavailableReason: null, objectKey: expect.any(String) } });
+  });
+
+  it("medio no recuperable: queda como no disponible con motivo, sin error", async () => {
+    const h = makeHarness({ config: { responseTimeoutMs: 20 } });
+    h.net.downloadMedia.mockImplementation(async () => {
+      throw httpError(404);
+    });
+
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+
+    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_sin_medio" } });
+    expect(h.service.progress().mediaUnavailable).toBe(1);
+    expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0 });
+  });
+
+  it("error de red al descargar se reintenta; no se da el medio por perdido", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockImplementationOnce(async () => {
+      throw new Error("socket hang up");
+    });
+    h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
+    await h.service.drain();
+    expect(h.core.posted).toHaveLength(0);
+    expect(h.store.queueCounts().pending).toBe(1);
+
+    h.advance(60_000);
+    await h.service.drain();
+    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: expect.any(String) } });
+  });
+});
+
+describe("HistoryService: errores, reintentos y límites", () => {
+  it("error de infraestructura del núcleo no consume intentos", async () => {
+    const h = makeHarness();
+    h.core.postHistory.mockRejectedValueOnce(new CoreHttpError(503, "POST", "/api/webhooks/baileys-gateway"));
+    h.service.captureRealtime(waMessage({ id: "R", fromMe: true, message: { conversation: "x" } }));
+    await h.service.drain();
+    expect(h.store.queueCounts().pending).toBe(1);
+    h.advance(60_000);
+    await h.service.drain();
+    expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["R"]);
+  });
+
+  it("error de petición (400) reintenta con backoff y pasa a dead tras maxAttempts", async () => {
+    const h = makeHarness({ config: { maxAttempts: 3 } });
+    h.core.postHistory.mockRejectedValue(new CoreHttpError(400, "POST", "/api/webhooks/baileys-gateway"));
+    h.service.captureRealtime(waMessage({ id: "BAD", fromMe: true, message: { conversation: "x" } }));
+
+    for (let i = 0; i < 3; i += 1) {
+      h.advance(10_000_000);
+      await h.service.processOne(["message"]);
+    }
+    expect(h.store.queueCounts().dead).toBe(1);
+    expect(h.store.queueCounts().pending).toBe(0);
+    expect(h.service.progress().queueDead).toBe(1);
+
+    h.core.postHistory.mockImplementation(async (event) => {
+      h.core.posted.push(event);
+    });
+    await h.service.control({ action: "retry_failed" });
+    await h.service.drain();
+    expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["BAD"]);
+  });
+
+  it("el backoff crece exponencialmente y tiene tope", () => {
+    const h = makeHarness({ config: { backoffBaseMs: 1000, backoffMaxMs: 5000 } });
+    expect(h.service.backoffFor(1)).toBe(1000);
+    expect(h.service.backoffFor(2)).toBe(2000);
+    expect(h.service.backoffFor(3)).toBe(4000);
+    expect(h.service.backoffFor(4)).toBe(5000);
+  });
+
+  it("la pausa entre bloques cae dentro del rango configurado", () => {
+    const h = makeHarness({ config: { pauseMinMs: 1000, pauseMaxMs: 3000 } });
+    expect(h.service.pauseDelay()).toBe(2000);
+  });
+
+  it("429 de WhatsApp en el backfill: pausa automática con motivo y no gasta intentos", async () => {
+    const h = makeHarness();
+    h.net.fetchOlder.mockImplementation(async () => {
+      throw httpError(429);
+    });
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "M1", seconds: 1000, message: { conversation: "x" } })], isLatest: true }));
+    await h.service.drain();
+
+    const status = h.service.status();
+    expect(status).toMatchObject({ paused: true, auto: true, state: "paused" });
+    expect(status.reason).toMatch(/429/);
+    // El mensaje de la primera sincronización sí se importó; el backfill quedó parado.
+    expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["M1"]);
+    const backfill = h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER);
+    expect(backfill?.attempts).toBe(1);
+  });
+
+  it("desconexiones repetidas disparan la pausa automática; la reanudación es manual", () => {
+    const h = makeHarness({ config: { disconnectLimit: 3 } });
+    h.service.noteDisconnect();
+    h.service.noteDisconnect();
+    expect(h.service.status().paused).toBe(false);
+    h.service.noteDisconnect();
+    expect(h.service.status()).toMatchObject({ paused: true, auto: true });
+    expect(h.service.status().reason).toMatch(/desconexiones/);
+
+    return h.service.control({ action: "resume" }).then(() => {
+      expect(h.service.status()).toMatchObject({ paused: false, reason: null, auto: false });
+    });
+  });
+
+  it("pausa del operador: estado paused, no automática", async () => {
+    const h = makeHarness();
+    await h.service.control({ action: "pause" });
+    expect(h.service.status()).toMatchObject({ state: "paused", paused: true, auto: false, reason: null });
+  });
+
+  it("progreso: importando mientras la sincronización no ha terminado", () => {
+    const h = makeHarness();
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "X", message: { conversation: "x" } })] }));
+    expect(h.service.progress().state).toBe("importing");
+  });
+
+  it("progreso se publica al núcleo con la forma del contrato", async () => {
+    const h = makeHarness();
+    await h.service.pushProgress();
+    expect(h.core.postProgress).toHaveBeenCalledTimes(1);
+    expect(Object.keys(h.core.progress[0]!).sort()).toEqual(
+      ["chatsComplete", "chatsTotal", "mediaUnavailable", "mediaUploaded", "messagesImported", "queueDead", "queuePending", "state", "updatedAt"].sort(),
+    );
+  });
+});
+
+describe("HistoryService: lanes en marcha", () => {
+  it("con start(), los lanes procesan la cola; la pausa la detiene y reanudar la retoma", async () => {
+    const h = makeHarness({ realSleep: true });
+    h.service.start();
+    try {
+      h.service.captureRealtime(waMessage({ id: "L1", fromMe: true, message: { conversation: "uno" } }));
+      await waitFor(() => h.core.posted.length === 1);
+      expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["L1"]);
+
+      await h.service.control({ action: "pause" });
+      h.service.captureRealtime(waMessage({ id: "L2", fromMe: true, message: { conversation: "dos" } }));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(h.core.posted).toHaveLength(1);
+
+      await h.service.control({ action: "resume" });
+      await waitFor(() => h.core.posted.length === 2);
+      expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["L1", "L2"]);
+    } finally {
+      h.service.stop();
+    }
+  });
+});
+
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("tiempo agotado esperando la condición");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}

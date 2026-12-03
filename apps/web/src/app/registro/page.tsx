@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormControl, FormField, FormLabel, FormMessage } from "@/components/ui/form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { strings } from "@/lib/strings";
+
+const COPY = strings.auth;
 
 /** Página de registro público. Crea una cuenta de usuario y su membresía en una organización. */
 export default function RegistroPage() {
@@ -32,12 +35,12 @@ export default function RegistroPage() {
       });
       if (!res.ok) {
         const json = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(json.error || "No se pudo crear la cuenta.");
+        setError(json.error || COPY.registerFallback);
         return;
       }
       router.push("/acceso");
     } catch {
-      setError("No se pudo contactar con el servidor. Inténtalo de nuevo.");
+      setError(COPY.network);
     } finally {
       setPending(false);
     }
@@ -45,24 +48,24 @@ export default function RegistroPage() {
 
   return (
     <Card className="p-6">
-      <CardTitle className="mb-6 text-center">Crear cuenta</CardTitle>
-      <form onSubmit={onSubmit} aria-label="Registro de cuenta" className="space-y-6">
+      <CardTitle className="mb-6 text-center">{COPY.registerTitle}</CardTitle>
+      <form onSubmit={onSubmit} aria-label={COPY.registerFormLabel} className="space-y-6">
         <FormField>
-          <FormLabel htmlFor="reg-name">Nombre</FormLabel>
+          <FormLabel htmlFor="reg-name">{COPY.name}</FormLabel>
           <FormControl>
             <Input id="reg-name" name="name" type="text" required autoComplete="name" />
           </FormControl>
           <FormMessage />
         </FormField>
         <FormField>
-          <FormLabel htmlFor="reg-email">Correo electrónico</FormLabel>
+          <FormLabel htmlFor="reg-email">{COPY.email}</FormLabel>
           <FormControl>
             <Input id="reg-email" name="email" type="email" required autoComplete="username" />
           </FormControl>
           <FormMessage />
         </FormField>
         <FormField>
-          <FormLabel htmlFor="reg-organization">Nombre de la organización</FormLabel>
+          <FormLabel htmlFor="reg-organization">{COPY.organizationName}</FormLabel>
           <FormControl>
             <Input
               id="reg-organization"
@@ -70,13 +73,13 @@ export default function RegistroPage() {
               type="text"
               required
               autoComplete="organization"
-              defaultValue="Mi organización"
+              defaultValue={COPY.organizationDefault}
             />
           </FormControl>
           <FormMessage />
         </FormField>
         <FormField>
-          <FormLabel htmlFor="reg-password">Contraseña (mínimo 12 caracteres)</FormLabel>
+          <FormLabel htmlFor="reg-password">{COPY.registerPassword}</FormLabel>
           <FormControl>
             <Input id="reg-password" name="password" type="password" required autoComplete="new-password" />
           </FormControl>
@@ -84,18 +87,18 @@ export default function RegistroPage() {
         </FormField>
         {error ? (
           <Alert variant="destructive">
-            <AlertTitle>Error al crear la cuenta</AlertTitle>
+            <AlertTitle>{COPY.registerErrorTitle}</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
         <Button type="submit" disabled={pending} className="w-full">
-          {pending ? "Creando…" : "Crear cuenta"}
+          {pending ? COPY.registerPending : COPY.registerSubmit}
         </Button>
       </form>
       <p className="text-center text-xs text-muted-foreground mt-4">
-        ¿Ya tienes cuenta?{" "}
+        {COPY.hasAccount}{" "}
         <a href="/acceso" className="underline underline-offset-4 hover:text-primary">
-          Inicia sesión
+          {COPY.signIn}
         </a>
       </p>
     </Card>

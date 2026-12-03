@@ -10,6 +10,6 @@
       "@agency/channel-baileys-client": ["../../packages/channel-baileys-client/src/index.ts"]
     }
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "test/**/*"],
   "exclude": ["node_modules", "dist"]
 }

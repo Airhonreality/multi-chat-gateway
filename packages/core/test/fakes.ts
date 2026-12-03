@@ -9,6 +9,8 @@ import type {
   Clock,
   Contact,
   Conversation,
+  HistoryMessagePatch,
+  HistoryMessageRepository,
   IdGenerator,
   InboundEvent,
   Message,
@@ -180,6 +182,36 @@ export class FakeMessages {
     const taken = this.pending.filter((p) => p.organizationId === organizationId && p.providerMessageId === providerMessageId);
     this.pending = this.pending.filter((p) => !taken.includes(p));
     return taken.map((p) => ({ ...p.receipt })).sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+  }
+}
+
+/** Operaciones de historial sobre el mismo mapa de mensajes que FakeMessages (mismo almacén). */
+export class FakeHistoryMessages implements HistoryMessageRepository {
+  constructor(private readonly messages: FakeMessages) {}
+
+  async findByProviderMessageId(conversationId: string, organizationId: string, providerMessageId: string) {
+    for (const m of this.messages.items.values()) {
+      if (m.conversationId === conversationId && m.organizationId === organizationId && m.providerMessageId === providerMessageId) {
+        return { ...m };
+      }
+    }
+    return null;
+  }
+  async patch(id: string, organizationId: string, patch: HistoryMessagePatch): Promise<void> {
+    const m = this.messages.items.get(id);
+    if (m && m.organizationId === organizationId) this.messages.items.set(id, { ...m, ...patch });
+  }
+  async assignSeqs(
+    conversationId: string,
+    organizationId: string,
+    assignments: Array<{ id: string; seq: number }>,
+  ): Promise<void> {
+    for (const a of assignments) {
+      const m = this.messages.items.get(a.id);
+      if (m && m.conversationId === conversationId && m.organizationId === organizationId) {
+        this.messages.items.set(a.id, { ...m, seq: a.seq });
+      }
+    }
   }
 }
 
@@ -374,7 +406,8 @@ export function emptyPorts() {
   const aiDrafts = new FakeAiDrafts();
   const catalog = new FakeCatalog();
   const quotes = new FakeQuotes();
-  return withUow({ conversations, messages, outbox, inboundEvents, contacts, aiDrafts, catalog, quotes });
+  const historyMessages = new FakeHistoryMessages(messages);
+  return withUow({ conversations, messages, outbox, inboundEvents, contacts, aiDrafts, catalog, quotes, historyMessages });
 }
 
 export type FakePorts = ReturnType<typeof emptyPorts>;

@@ -1,3 +1,4 @@
+import { strings } from "@/lib/strings";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { loadEnv } from "@agency/core";
@@ -57,26 +58,26 @@ export default async function AdminHealthPage() {
   if (!decideAccess(session, "admin:manage").allowed) notFound();
   const r = await currentReport();
   return (
-    <main className="p-6 max-w-3xl mx-auto font-sans">
-      <h1>Salud de la instancia</h1>
-      <p>Comprobado: <time dateTime={r.checkedAt}>{r.checkedAt}</time></p>
+    <div className="p-6 max-w-3xl mx-auto font-sans">
+      <h1>{strings.adminHealth.title}</h1>
+      <p>{strings.adminHealth.checkedAt}: <time dateTime={r.checkedAt}>{r.checkedAt}</time></p>
 
       <section aria-labelledby="h-modo">
-        <h2 id="h-modo">Modo de datos</h2>
+        <h2 id="h-modo">{strings.adminHealth.dataMode}</h2>
         <p>
           <strong>{r.dataMode.value}</strong> · <Badge state={r.dataMode.state} /> · {r.dataMode.detail}
         </p>
       </section>
 
       <section aria-labelledby="h-base">
-        <h2 id="h-base">Base de datos</h2>
+        <h2 id="h-base">{strings.adminHealth.database}</h2>
         <p>
           <Badge state={r.database.state} /> · {r.database.kind} · {r.database.detail}
         </p>
       </section>
 
       <section aria-labelledby="h-jobs">
-        <h2 id="h-jobs">Cola de jobs (outbox)</h2>
+        <h2 id="h-jobs">{strings.adminHealth.jobs}</h2>
         <p>
           <Badge state={r.jobs.state} /> · Pendientes: <span data-count="pending">{r.jobs.pending}</span>{" "}
           (reintento: {r.jobs.retry}, reclamados: {r.jobs.claimed}) · Dead: <span data-count="dead">{r.jobs.dead}</span>
@@ -101,6 +102,6 @@ export default async function AdminHealthPage() {
         </p>
         <p>{r.aiBudget.detail}</p>
       </section>
-    </main>
+    </div>
   );
 }

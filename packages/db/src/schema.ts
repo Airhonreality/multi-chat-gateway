@@ -39,6 +39,8 @@ export const authorTypeEnum = pgEnum("author_type", [
   "ai",
   "human",
   "system",
+  // Saliente del historial enviado desde el teléfono u otro dispositivo (docs/08 §3.3).
+  "device",
 ]);
 
 export const contentTypeEnum = pgEnum("content_type", [
@@ -52,6 +54,35 @@ export const contentTypeEnum = pgEnum("content_type", [
   "template",
   "reaction",
   "unsupported",
+  // Historial (docs/08 §3.2). Los valores previos siguen existiendo para el tiempo real.
+  "media",
+  "contact",
+  "poll",
+  "system",
+]);
+
+/** Origen del mensaje: carga de historial (sync inicial/backfill) o llegada en vivo. */
+export const messageOriginEnum = pgEnum("message_origin", ["history", "realtime"]);
+
+/** Tipo de chat de WhatsApp (docs/08 §5). */
+export const chatKindEnum = pgEnum("chat_kind", ["individual", "group"]);
+
+/** Estado de la importación de historial por conversación (contracts HistoryImportState). */
+export const historyImportStateEnum = pgEnum("history_import_state", [
+  "pending",
+  "importing",
+  "complete",
+  "partial",
+  "paused",
+  "failed",
+]);
+
+/** Estado de un objeto de medio en el almacenamiento (docs/08 §13.3). */
+export const mediaObjectStatusEnum = pgEnum("media_object_status", [
+  "uploading",
+  "stored",
+  "missing",
+  "deleted",
 ]);
 
 export const messageStatusEnum = pgEnum("message_status", [
@@ -487,6 +518,11 @@ export const conversations = pgTable(
     assigneeMembershipId: uuid("assignee_membership_id"),
     status: conversationStatusEnum("status").notNull().default("open"),
     unreadCount: integer("unread_count").notNull().default(0),
+    /** JID del chat en WhatsApp (contacto o grupo). Null en conversaciones solo de tiempo real anteriores. */
+    chatJid: text("chat_jid"),
+    chatKind: chatKindEnum("chat_kind"),
+    chatDisplayName: text("chat_display_name"),
+    historyState: historyImportStateEnum("history_state").notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -495,7 +531,70 @@ export const conversations = pgTable(
       t.channelId,
       t.identityId,
     ),
+    // Un chat de WhatsApp es una sola conversación por canal (docs/08 §3.3, dedupe).
+    uniqueIndex("conversations_channel_chat_jid_unique")
+      .on(t.channelId, t.chatJid)
+      .where(sql`chat_jid is not null`),
+    // Bandeja: conversaciones de la organización por última actividad.
+    index("conversations_org_last_message_idx").on(t.organizationId, t.lastMessageAt),
+    index("conversations_org_history_state_idx").on(t.organizationId, t.channelId, t.historyState),
   ],
+);
+
+/* ------------------------------------------------------------------ */
+/*  Medios del historial (docs/08 §3.4, §13.3)                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Metadatos de un objeto en el almacenamiento (puerto MediaStorage). `object_key` es
+ * `media/<organizationId>/<sha256>`, así que es estable y deduplica archivos reenviados.
+ * No guarda bytes. Los mensajes referencian el medio por `objectKey` dentro de `content`.
+ */
+export const mediaObjects = pgTable(
+  "media_objects",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    objectKey: text("object_key").notNull(),
+    sha256: text("sha256").notNull(),
+    mimeType: text("mime_type").notNull(),
+    fileSize: bigint("file_size", { mode: "number" }).notNull(),
+    status: mediaObjectStatusEnum("status").notNull().default("uploading"),
+    /** Id de la subida multipart en el proveedor, mientras esté en curso. */
+    uploadId: text("upload_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("media_objects_object_key_unique").on(t.objectKey),
+    uniqueIndex("media_objects_org_sha256_unique").on(t.organizationId, t.sha256),
+    index("media_objects_org_status_idx").on(t.organizationId, t.status, t.updatedAt),
+    check("media_objects_file_size_nonneg", sql`file_size >= 0`),
+  ],
+);
+
+/**
+ * Estado de la importación de historial por canal (plan §3.3, §13.4). El gateway reporta su
+ * progreso cada pocos segundos; la UI lo lee; las órdenes de pausa/reanudación quedan pendientes
+ * hasta que el gateway las recoge en su siguiente reporte.
+ */
+export const historyImportProgress = pgTable(
+  "history_import_progress",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
+    progress: jsonb("progress").notNull().default({}),
+    /** Orden pendiente para el gateway: pause | resume | retry_failed. Null = ninguna. */
+    pendingControl: text("pending_control"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.organizationId, t.channelId] })],
 );
 
 /* ------------------------------------------------------------------ */
@@ -522,11 +621,28 @@ export const messages = pgTable(
     content: jsonb("content").notNull().default({}),
     status: messageStatusEnum("status").notNull().default("received"),
     providerMessageId: text("provider_message_id"),
+    /**
+     * Canal del mensaje, denormalizado desde la conversación para la clave de deduplicación
+     * (channel_id, provider_message_id). Lo rellena el trigger messages_set_channel si la
+     * inserción no lo trae (migración 0007).
+     */
+    channelId: uuid("channel_id")
+      .notNull()
+      .references(() => channels.id, { onDelete: "cascade" }),
     clientRef: text("client_ref").notNull(),
     error: jsonb("error"),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     readAt: timestamp("read_at", { withTimezone: true }),
+    /** Fecha original del mensaje en WhatsApp. Null en mensajes de tiempo real (se usa created_at). */
+    occurredAt: timestamp("occurred_at", { withTimezone: true }),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    /** Eliminado para todos. El cuerpo y el contenido se vacían al marcarlo (ver history-repo). */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    quotedProviderMessageId: text("quoted_provider_message_id"),
+    origin: messageOriginEnum("origin").notNull().default("realtime"),
+    senderJid: text("sender_jid"),
+    senderDisplayName: text("sender_display_name"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -535,6 +651,15 @@ export const messages = pgTable(
       t.conversationId,
       t.clientRef,
     ),
+    // Dedupe por id de WhatsApp entre historial y tiempo real. Parcial: los mensajes
+    // sin id de proveedor (p. ej. salientes creados en el CRM) no entran en el índice.
+    uniqueIndex("messages_channel_provider_message_unique")
+      .on(t.channelId, t.providerMessageId)
+      .where(sql`provider_message_id is not null`),
+    // Resolver citas (quoted) dentro del canal.
+    index("messages_channel_quoted_idx")
+      .on(t.channelId, t.quotedProviderMessageId)
+      .where(sql`quoted_provider_message_id is not null`),
   ],
 );
 
@@ -1087,6 +1212,7 @@ export const schema = {
   contactIdentities,
   conversations,
   messages,
+  mediaObjects,
   inboundEvents,
   messageReceipts,
   outbox,

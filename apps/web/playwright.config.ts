@@ -8,7 +8,7 @@ import { E2E_SERVERS, E2E_SETUP_DB_NAME, withDatabaseName } from "./tests/e2e/he
 const DATA_MODE_ENV = {
   DATA_MODE: "mock",
   CHANNEL_MODE: "simulated",
-  APP_URL: "http://localhost:3000",
+  APP_URL: E2E_SERVERS.base,
 };
 
 /**
@@ -105,8 +105,9 @@ export default defineConfig({
     return {
       command: `pnpm exec next dev --port ${port}`,
       // El servidor live no tiene adaptadores: su raíz respondería 500. /api/inbox responde 401 (aceptado por Playwright).
-      // setupPg: /acceso no toca la base sin sesión, así la comprobación no crea nada antes de la prueba.
-      url: E2E_SERVERS[key] + (key === "setupPg" ? "/acceso" : env?.DATA_MODE === "live" ? "/api/inbox" : ""),
+      // setupPg: /setup con SETUP_TOKEN responde el formulario de token antes de tocar la base; así la
+      // comprobación no migra la base que la prueba recrea (/acceso ya inicializa el runtime en live).
+      url: E2E_SERVERS[key] + (key === "setupPg" ? "/setup" : env?.DATA_MODE === "live" ? "/api/inbox" : ""),
       env: {
         ...DATA_MODE_ENV,
         NEXT_DIST_DIR: `.next/e2e-${port}`,

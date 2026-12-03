@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { cn } from "@/lib/utils";
+import { CONTROL_HEIGHT } from "./control-size";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
@@ -38,11 +39,15 @@ const variants = {
   link: "text-primary underline-offset-4 hover:underline",
 };
 
+/**
+ * `sm` queda reservado a contextos densos (ver control-size.ts). Los formularios usan `default`.
+ * `lg` no se usa en formularios: es una acción de bloque de tarjeta o de estado vacío.
+ */
 const sizes = {
-  default: "h-10 px-4 py-2",
-  sm: "h-9 rounded-md px-3",
+  default: `${CONTROL_HEIGHT.default} px-4 py-2`,
+  sm: `${CONTROL_HEIGHT.sm} rounded-md px-3`,
   lg: "h-11 rounded-md px-8",
-  icon: "h-10 w-10",
+  icon: `${CONTROL_HEIGHT.default} w-10`,
 };
 
 export { Button };

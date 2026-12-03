@@ -1,0 +1,465 @@
+import { randomUUID } from "node:crypto";
+import { and, asc, count, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { type Db, type Tx, withTenant } from "./connection";
+import * as schema from "./schema";
+
+/*
+ * Repositorio de historial (docs/08-plan-historial-completo.md, §3.3, §3.4, §13.3).
+ *
+ * Todas las operaciones van dentro de withTenant: RLS aplica igual en PGlite y en Postgres/Neon.
+ * El SQL es el de Drizzle estándar (sin extensiones de un solo driver), para que la misma suite
+ * pase en ambos (ver test/history-repo.pg.test.ts).
+ *
+ * Reglas:
+ * - Deduplicación por (canal, providerMessageId). Un historial repetido no crea filas nuevas.
+ * - Los mensajes de historial no mueven la bandeja: no tocan unread_count ni automode. Solo
+ *   avanzan last_seq y, si el mensaje es más reciente que el último, last_message_at.
+ * - `seq` durante la carga = last_seq + 1 (atómico, bajo bloqueo de la conversación). Al terminar
+ *   la carga, reassignSequence() reconstruye el orden cronológico de toda la conversación.
+ * - Ediciones y eliminaciones actualizan el mensaje existente; nunca crean uno nuevo.
+ */
+
+export type HistoryContentType = "text" | "media" | "location" | "contact" | "poll" | "system" | "unsupported";
+export type HistoryImportStateValue = (typeof schema.historyImportStateEnum.enumValues)[number];
+export type MediaObjectStatus = (typeof schema.mediaObjectStatusEnum.enumValues)[number];
+
+/** Mensaje de historial ya normalizado por el núcleo. `content` es el HistoryContent (jsonb). */
+export interface HistoryMessageInput {
+  organizationId: string;
+  channelId: string;
+  conversationId: string;
+  providerMessageId: string;
+  direction: "inbound" | "outbound";
+  /** "contact" para entrantes; "human" para salientes enviados desde el teléfono u otro dispositivo. */
+  authorType: "contact" | "human";
+  contentType: HistoryContentType;
+  body: string | null;
+  content: Record<string, unknown>;
+  occurredAt: Date;
+  quotedProviderMessageId: string | null;
+  senderJid: string | null;
+  senderDisplayName: string | null;
+}
+
+export interface UpsertHistoryMessageResult {
+  id: string;
+  seq: number;
+  /** false si ya existía (deduplicado): no se modificó nada. */
+  inserted: boolean;
+}
+
+/** Conversación de un chat de WhatsApp. `identityId` lo calcula el núcleo (channelIdentityId). */
+export interface HistoryChatInput {
+  organizationId: string;
+  channelId: string;
+  identityId: string;
+  contactId: string | null;
+  chatJid: string;
+  chatKind: "individual" | "group";
+  chatDisplayName: string | null;
+}
+
+/** Edición o eliminación de un mensaje ya existente, identificado por su id de WhatsApp. */
+export type MessageEditDelete =
+  | { kind: "edit"; editedAt: Date; contentType: HistoryContentType; body: string | null; content: Record<string, unknown> }
+  | { kind: "delete"; deletedAt: Date };
+
+/**
+ * applied: se aplicó. ignored: ya estaba aplicada una versión igual o más reciente, o el mensaje
+ * está eliminado. not_found: aún no se ha importado el mensaje (el núcleo decide si reintenta).
+ */
+export type EditDeleteResult = "applied" | "ignored" | "not_found";
+
+export interface MediaObjectInput {
+  organizationId: string;
+  objectKey: string;
+  sha256: string;
+  mimeType: string;
+  fileSize: number;
+  status?: MediaObjectStatus;
+  uploadId?: string | null;
+}
+
+export type MediaObjectRow = typeof schema.mediaObjects.$inferSelect;
+export type ConversationHistoryRow = typeof schema.conversations.$inferSelect;
+
+/**
+ * Contadores que la base puede dar. `queuePending`, `queueDead` y el estado global los
+ * mantiene la cola del gateway (SQLite local, docs/08 §3.1): no se duplican aquí.
+ */
+export interface HistoryCounters {
+  messagesImported: number;
+  mediaUploaded: number;
+  mediaUnavailable: number;
+  chatsTotal: number;
+  chatsComplete: number;
+}
+
+export interface MessageLocator {
+  id: string;
+  conversationId: string;
+  seq: number;
+  origin: "history" | "realtime";
+  editedAt: Date | null;
+  deletedAt: Date | null;
+}
+
+/** Conversión segura de bigint (mode number) a número para seq y contadores. */
+function num(value: unknown): number {
+  return Number(value ?? 0);
+}
+
+export class DrizzleHistoryRepository {
+  constructor(private readonly db: Db) {}
+
+  /** Mensaje por id de WhatsApp dentro del canal. Null si aún no se ha importado. */
+  async findMessageByProviderId(
+    organizationId: string,
+    channelId: string,
+    providerMessageId: string,
+  ): Promise<MessageLocator | null> {
+    return withTenant(this.db, organizationId, (tx) => findMessageTx(tx, channelId, providerMessageId));
+  }
+
+  /**
+   * Crea o recupera la conversación de un chat (por canal + identidad, o por JID del chat).
+   * Actualiza el nombre y el tipo de chat si cambian. No toca automode ni la bandeja.
+   */
+  async ensureConversation(input: HistoryChatInput): Promise<{ id: string; created: boolean }> {
+    return withTenant(this.db, input.organizationId, async (tx) => {
+      const inserted = await tx
+        .insert(schema.conversations)
+        .values({
+          organizationId: input.organizationId,
+          channelId: input.channelId,
+          identityId: input.identityId,
+          contactId: input.contactId,
+          chatJid: input.chatJid,
+          chatKind: input.chatKind,
+          chatDisplayName: input.chatDisplayName,
+        })
+        .onConflictDoNothing()
+        .returning({ id: schema.conversations.id });
+
+      let id = inserted[0]?.id;
+      if (!id) {
+        const [row] = await tx
+          .select({ id: schema.conversations.id })
+          .from(schema.conversations)
+          .where(
+            and(
+              eq(schema.conversations.channelId, input.channelId),
+              sql`(${schema.conversations.identityId} = ${input.identityId} or ${schema.conversations.chatJid} = ${input.chatJid})`,
+            ),
+          );
+        if (!row) throw new Error("ensureConversation: conflicto sin fila existente");
+        id = row.id;
+        await tx
+          .update(schema.conversations)
+          .set({
+            chatJid: input.chatJid,
+            chatKind: input.chatKind,
+            chatDisplayName: sql`coalesce(${input.chatDisplayName}, ${schema.conversations.chatDisplayName})`,
+          })
+          .where(eq(schema.conversations.id, id));
+      }
+      return { id, created: inserted.length > 0 };
+    });
+  }
+
+  /**
+   * Inserta un mensaje de historial de forma idempotente. Si ya existe (mismo canal y id de
+   * WhatsApp), no cambia nada y devuelve la fila existente. Bloquea la conversación para que el
+   * seq y la comprobación de duplicados sean consistentes frente a tiempo real.
+   */
+  async upsertHistoryMessage(input: HistoryMessageInput): Promise<UpsertHistoryMessageResult> {
+    return withTenant(this.db, input.organizationId, async (tx) => {
+      const existing = await findMessageTx(tx, input.channelId, input.providerMessageId);
+      if (existing) return { id: existing.id, seq: existing.seq, inserted: false };
+
+      // Bloqueo de la conversación: serializa escrituras de historial y tiempo real.
+      const [locked] = await tx
+        .select({ id: schema.conversations.id })
+        .from(schema.conversations)
+        .where(eq(schema.conversations.id, input.conversationId))
+        .for("update");
+      if (!locked) throw new Error("upsertHistoryMessage: conversación inexistente");
+
+      // Incremento atómico. No se toca `version`, para no invalidar borradores de IA con CAS.
+      const [advanced] = await tx
+        .update(schema.conversations)
+        .set({
+          lastSeq: sql`${schema.conversations.lastSeq} + 1`,
+          lastMessageAt: sql`greatest(coalesce(${schema.conversations.lastMessageAt}, ${input.occurredAt.toISOString()}::timestamptz), ${input.occurredAt.toISOString()}::timestamptz)`,
+        })
+        .where(eq(schema.conversations.id, input.conversationId))
+        .returning({ lastSeq: schema.conversations.lastSeq });
+      const seq = num(advanced?.lastSeq);
+
+      const id = randomUUID();
+      const rows = await tx
+        .insert(schema.messages)
+        .values({
+          id,
+          organizationId: input.organizationId,
+          conversationId: input.conversationId,
+          channelId: input.channelId,
+          seq,
+          direction: input.direction,
+          authorType: input.authorType,
+          contentType: input.contentType,
+          body: input.body,
+          content: input.content,
+          status: input.direction === "inbound" ? "received" : "sent",
+          providerMessageId: input.providerMessageId,
+          clientRef: input.providerMessageId,
+          occurredAt: input.occurredAt,
+          quotedProviderMessageId: input.quotedProviderMessageId,
+          origin: "history",
+          senderJid: input.senderJid,
+          senderDisplayName: input.senderDisplayName,
+        })
+        .onConflictDoNothing({
+          target: [schema.messages.channelId, schema.messages.providerMessageId],
+          where: sql`provider_message_id is not null`,
+        })
+        .returning({ id: schema.messages.id });
+
+      if (rows.length === 0) {
+        // No debería ocurrir bajo el bloqueo; si ocurre, la fila que ganó es la válida.
+        const winner = await findMessageTx(tx, input.channelId, input.providerMessageId);
+        if (!winner) throw new Error("upsertHistoryMessage: conflicto sin fila existente");
+        return { id: winner.id, seq: winner.seq, inserted: false };
+      }
+      return { id: rows[0]!.id, seq, inserted: true };
+    });
+  }
+
+  /**
+   * Aplica una edición o eliminación al mensaje existente. Una edición anterior o igual a la
+   * aplicada se ignora, así que llegadas desordenadas no revierten cambios. Eliminar vacía el
+   * cuerpo y el contenido (el mensaje se muestra como eliminado).
+   */
+  async updateMessageEditDelete(
+    organizationId: string,
+    channelId: string,
+    providerMessageId: string,
+    change: MessageEditDelete,
+  ): Promise<EditDeleteResult> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const target = await findMessageTx(tx, channelId, providerMessageId);
+      if (!target) return "not_found";
+      if (target.deletedAt) return "ignored";
+
+      if (change.kind === "delete") {
+        await tx
+          .update(schema.messages)
+          .set({ deletedAt: change.deletedAt, body: null, content: {} })
+          .where(eq(schema.messages.id, target.id));
+        return "applied";
+      }
+
+      if (target.editedAt && target.editedAt.getTime() >= change.editedAt.getTime()) return "ignored";
+      await tx
+        .update(schema.messages)
+        .set({
+          editedAt: change.editedAt,
+          contentType: change.contentType,
+          body: change.body,
+          content: change.content,
+        })
+        .where(eq(schema.messages.id, target.id));
+      return "applied";
+    });
+  }
+
+  /** Objeto de medio por hash dentro de la organización (deduplicación). */
+  async findMediaObject(organizationId: string, sha256: string): Promise<MediaObjectRow | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.mediaObjects)
+        .where(eq(schema.mediaObjects.sha256, sha256));
+      return row ?? null;
+    });
+  }
+
+  /**
+   * Registra un objeto. Idempotente por (organización, sha256) y por object_key: si ya existe,
+   * devuelve la fila existente sin cambiarla. `created` indica si esta llamada la insertó.
+   */
+  async saveMediaObject(input: MediaObjectInput): Promise<{ row: MediaObjectRow; created: boolean }> {
+    return withTenant(this.db, input.organizationId, async (tx) => {
+      const inserted = await tx
+        .insert(schema.mediaObjects)
+        .values({
+          organizationId: input.organizationId,
+          objectKey: input.objectKey,
+          sha256: input.sha256,
+          mimeType: input.mimeType,
+          fileSize: input.fileSize,
+          status: input.status ?? "uploading",
+          uploadId: input.uploadId ?? null,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (inserted[0]) return { row: inserted[0], created: true };
+
+      const [row] = await tx
+        .select()
+        .from(schema.mediaObjects)
+        .where(eq(schema.mediaObjects.objectKey, input.objectKey));
+      if (!row) throw new Error("saveMediaObject: conflicto sin fila existente");
+      return { row, created: false };
+    });
+  }
+
+  /** Cambia el estado de un objeto (uploading -> stored, missing, deleted). Devuelve false si no existe. */
+  async updateMediaObjectStatus(
+    organizationId: string,
+    objectKey: string,
+    status: MediaObjectStatus,
+    uploadId?: string | null,
+  ): Promise<boolean> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const patch: Partial<typeof schema.mediaObjects.$inferInsert> = { status, updatedAt: new Date() };
+      if (uploadId !== undefined) patch.uploadId = uploadId;
+      const rows = await tx
+        .update(schema.mediaObjects)
+        .set(patch)
+        .where(eq(schema.mediaObjects.objectKey, objectKey))
+        .returning({ id: schema.mediaObjects.id });
+      return rows.length > 0;
+    });
+  }
+
+  /**
+   * Reasigna seq en toda la conversación en orden cronológico: occurred_at (o created_at si no
+   * hay), luego provider_message_id como desempate, y por último created_at e id. Se hace en dos
+   * pasos (negar y luego asignar) para no violar la unicidad (conversation_id, seq) a mitad.
+   * Ejecutar al terminar la carga; si hay carga en curso, el orden final sigue siendo cronológico
+   * porque se bloquea la conversación durante toda la transacción.
+   */
+  async reassignSequence(organizationId: string, conversationId: string): Promise<{ messages: number; lastSeq: number }> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [locked] = await tx
+        .select({ id: schema.conversations.id })
+        .from(schema.conversations)
+        .where(eq(schema.conversations.id, conversationId))
+        .for("update");
+      if (!locked) throw new Error("reassignSequence: conversación inexistente");
+
+      await tx.execute(sql`
+        update messages set seq = -seq where conversation_id = ${conversationId}`);
+      await tx.execute(sql`
+        update messages m set seq = r.rn
+          from (
+            select id, row_number() over (
+              order by coalesce(occurred_at, created_at), provider_message_id nulls last, created_at, id
+            ) as rn
+            from messages where conversation_id = ${conversationId}
+          ) r
+         where m.id = r.id`);
+
+      const [totals] = await tx
+        .select({ total: count() })
+        .from(schema.messages)
+        .where(eq(schema.messages.conversationId, conversationId));
+      const lastSeq = num(totals?.total);
+      await tx
+        .update(schema.conversations)
+        .set({ lastSeq })
+        .where(eq(schema.conversations.id, conversationId));
+      return { messages: lastSeq, lastSeq };
+    });
+  }
+
+  /** Estado de importación de una conversación. */
+  async setHistoryState(
+    organizationId: string,
+    conversationId: string,
+    state: HistoryImportStateValue,
+  ): Promise<void> {
+    await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .update(schema.conversations)
+        .set({ historyState: state, updatedAt: new Date() })
+        .where(eq(schema.conversations.id, conversationId)),
+    );
+  }
+
+  /** Conversaciones de historial de un canal, para la vista de progreso. */
+  async listHistoryConversations(organizationId: string, channelId: string): Promise<ConversationHistoryRow[]> {
+    return withTenant(this.db, organizationId, (tx) =>
+      tx
+        .select()
+        .from(schema.conversations)
+        .where(and(eq(schema.conversations.channelId, channelId), isNotNull(schema.conversations.chatJid)))
+        .orderBy(desc(schema.conversations.lastMessageAt), asc(schema.conversations.id)),
+    );
+  }
+
+  /** Contadores de progreso que sí se derivan de la base (ver HistoryCounters). */
+  async historyCounters(organizationId: string, channelId: string): Promise<HistoryCounters> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [imported] = await tx
+        .select({ n: count() })
+        .from(schema.messages)
+        .where(and(eq(schema.messages.channelId, channelId), eq(schema.messages.origin, "history")));
+      const [chats] = await tx
+        .select({
+          total: count(),
+          complete: sql<number>`count(*) filter (where ${schema.conversations.historyState} = 'complete')`,
+        })
+        .from(schema.conversations)
+        .where(and(eq(schema.conversations.channelId, channelId), isNotNull(schema.conversations.chatJid)));
+      const [media] = await tx
+        .select({
+          uploaded: sql<number>`count(*) filter (where ${schema.mediaObjects.status} = 'stored')`,
+          unavailable: sql<number>`count(*) filter (where ${schema.mediaObjects.status} = 'missing')`,
+        })
+        .from(schema.mediaObjects)
+        .where(eq(schema.mediaObjects.organizationId, organizationId));
+      return {
+        messagesImported: num(imported?.n),
+        chatsTotal: num(chats?.total),
+        chatsComplete: num(chats?.complete),
+        mediaUploaded: num(media?.uploaded),
+        mediaUnavailable: num(media?.unavailable),
+      };
+    });
+  }
+}
+
+/** Búsqueda por id de WhatsApp dentro de una transacción ya abierta con contexto de tenant. */
+async function findMessageTx(tx: Tx, channelId: string, providerMessageId: string): Promise<MessageLocator | null> {
+  const [row] = await tx
+    .select({
+      id: schema.messages.id,
+      conversationId: schema.messages.conversationId,
+      seq: schema.messages.seq,
+      origin: schema.messages.origin,
+      editedAt: schema.messages.editedAt,
+      deletedAt: schema.messages.deletedAt,
+    })
+    .from(schema.messages)
+    .where(
+      and(
+        eq(schema.messages.channelId, channelId),
+        eq(schema.messages.providerMessageId, providerMessageId),
+      ),
+    );
+  if (!row) return null;
+  return {
+    id: row.id,
+    conversationId: row.conversationId,
+    seq: num(row.seq),
+    origin: row.origin,
+    editedAt: row.editedAt,
+    deletedAt: row.deletedAt,
+  };
+}
+
+export function createHistoryRepository(db: Db): DrizzleHistoryRepository {
+  return new DrizzleHistoryRepository(db);
+}

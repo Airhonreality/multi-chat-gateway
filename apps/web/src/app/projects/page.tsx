@@ -4,11 +4,11 @@ import { getRuntime } from "@/lib/runtime";
 import { resolveSession } from "@/lib/auth/session";
 import { decideAccess } from "@/lib/auth/guard";
 import { strings } from "@/lib/strings";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { EmptyState, PageHeader } from "@/components/ui/index";
 
 interface Project {
   id: string;
@@ -34,30 +34,28 @@ export default async function ProjectsPage() {
 
   await getRuntime();
 
-  const projects: Project[] = [
-    { id: "1", name: "Reforma cocina", client: "Clientes Pérez", stage: "active" },
-    { id: "2", name: "Oficina central", client: "Inmobiliaria Norte", stage: "planned" },
-    { id: "3", name: "Local comercial", client: "Retail Sur", stage: "delivered" },
-  ];
+  const projects: Project[] = [];
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{strings.projects.title}</h1>
-          <p className="text-muted-foreground">{strings.projects.emptyDescription}</p>
-        </div>
-        <div className="flex w-full flex-col lg:flex-row lg:items-center gap-2 lg:gap-0">
-          <Input placeholder={strings.projects.searchPlaceholder} className="w-full lg:w-72" />
-          <Button variant="outline">{strings.projects.new}</Button>
-        </div>
-      </div>
+      <PageHeader
+        title={strings.projects.title}
+        actions={
+          <>
+            <Input placeholder={strings.projects.searchPlaceholder} className="w-full lg:w-72" />
+            <Badge variant="outline">{strings.common.comingSoon}</Badge>
+          </>
+        }
+      />
       <Separator />
       <Card className="border border-border">
         <CardHeader>
           <CardTitle>{strings.projects.title}</CardTitle>
         </CardHeader>
         <CardContent>
+          {projects.length === 0 ? (
+            <EmptyState title={strings.projects.emptyTitle} description={strings.projects.emptyDescription} />
+          ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead>
@@ -82,6 +80,7 @@ export default async function ProjectsPage() {
               </tbody>
             </table>
           </div>
+          )}
         </CardContent>
       </Card>
     </div>

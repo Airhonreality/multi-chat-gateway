@@ -142,6 +142,8 @@ export class DrizzleConversationRepository implements ConversationRepository {
           assigneeMembershipId: conversation.assigneeMembershipId,
           status: conversation.status,
           unreadCount: conversation.unreadCount,
+          chatJid: conversation.chatJid ?? null,
+          chatKind: conversation.chatKind ?? null,
           // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
           createdAt: conversation.createdAt,
           updatedAt: conversation.updatedAt,
@@ -257,6 +259,8 @@ export async function casAdvanceConversation(
 
 function mapConversation(row: ConversationRow): Conversation {
   return {
+    chatJid: row.chatJid ?? null,
+    ...(row.chatKind ? { chatKind: row.chatKind } : {}),
     id: row.id,
     organizationId: row.organizationId,
     channelId: row.channelId,
@@ -313,6 +317,7 @@ export class DrizzleMessageRepository implements MessageRepository {
           id: message.id,
           organizationId: message.organizationId,
           conversationId: message.conversationId,
+          channelId: sql`(select channel_id from conversations where id = ${message.conversationId})`,
           seq: message.seq,
           direction: message.direction,
           authorType: message.authorType,
@@ -329,6 +334,14 @@ export class DrizzleMessageRepository implements MessageRepository {
           deliveredAt: message.deliveredAt,
           readAt: message.readAt,
           createdAt: message.createdAt,
+          // Campos de historial (opcionales en vivo: sin valor, la columna usa su default).
+          origin: message.origin,
+          occurredAt: message.occurredAt ?? null,
+          senderJid: message.senderJid ?? null,
+          senderDisplayName: message.senderDisplayName ?? null,
+          quotedProviderMessageId: message.quotedProviderMessageId ?? null,
+          editedAt: message.editedAt ?? null,
+          deletedAt: message.deletedAt ?? null,
         })
         .onConflictDoNothing({ target: [schema.messages.conversationId, schema.messages.clientRef] });
     });
@@ -350,7 +363,7 @@ export class DrizzleMessageRepository implements MessageRepository {
   }
 }
 
-function mapMessage(row: MessageRow): Message {
+export function mapMessage(row: MessageRow): Message {
   return {
     id: row.id,
     organizationId: row.organizationId,
@@ -371,6 +384,13 @@ function mapMessage(row: MessageRow): Message {
     deliveredAt: row.deliveredAt,
     readAt: row.readAt,
     createdAt: row.createdAt,
+    origin: row.origin,
+    occurredAt: row.occurredAt ?? null,
+    senderJid: row.senderJid ?? null,
+    senderDisplayName: row.senderDisplayName ?? null,
+    quotedProviderMessageId: row.quotedProviderMessageId ?? null,
+    editedAt: row.editedAt ?? null,
+    deletedAt: row.deletedAt ?? null,
   };
 }
 

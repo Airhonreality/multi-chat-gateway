@@ -9,3 +9,8 @@ export * from "./secrets-crypto";
 export * from "./secrets-port";
 export * from "./instance-repo";
 export * from "./gateway-repo";
+export * from "./history-repo";
+
+export * from "./history-tx";
+export * from "./history-import-state";
+export * from "./media-objects-port";

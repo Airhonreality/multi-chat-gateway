@@ -17,13 +17,14 @@ import {
 } from "../../src/lib/auth/better-auth";
 import { requireSession } from "../../src/lib/auth/guard";
 import type { Session } from "../../src/lib/auth/types";
+import { E2E_SERVERS } from "./helpers";
 
 /* E12 · hallazgo B: Better Auth con el adaptador Drizzle sobre PGlite (migraciones desde cero).
    Cubre el alta de usuario, el inicio de sesión por contraseña, la lectura de la sesión y el mapeo
    de roles desde `memberships`. Live sin driver de base: la lectura falla cerrada. */
 
 const SECRET = "prueba-secreto-de-prueba-no-real-0000000000";
-const BASE_URL = "http://localhost:3009";
+const BASE_URL = E2E_SERVERS.live;
 const PASSWORD = "contraseña-de-prueba-1";
 
 interface Fixture {

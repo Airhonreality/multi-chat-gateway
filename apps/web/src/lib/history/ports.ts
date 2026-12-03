@@ -1,0 +1,97 @@
+import type {
+  HistoryControlCommand,
+  HistoryEventV2,
+  HistoryProgress,
+  MediaUploadAbort,
+  MediaUploadComplete,
+  MediaUploadPlan,
+  MediaUploadPlanRequest,
+} from "@agency/contracts";
+
+/**
+ * Puertos de historial que consumen las rutas de apps/web. El contenedor (LiveContainer de
+ * packages/db o el de packages/mock) debe exponer un objeto `history` con esta forma; mientras no
+ * exista, las rutas responden 501 `HISTORY_NOT_WIRED`. El cableado con los casos de uso de
+ * packages/core y con el adaptador de medios (packages/media-storage) lo hace la integración.
+ *
+ * Todas las operaciones reciben `organizationId` (de la sesión o del gateway autenticado) y deben
+ * filtrar por él en el núcleo. Los métodos lanzan excepciones ante fallos de infraestructura; los
+ * rechazos de negocio se devuelven como resultado.
+ */
+
+export type HistoryIngestResult =
+  | { ok: true; duplicate: boolean }
+  /** `code` es un código de UseCaseError de core (INVALID_INPUT, SCOPE_MISMATCH, ...). */
+  | { ok: false; code: string };
+
+export interface HistoryPorts {
+  /** Caso de uso `planMediaUpload`. Sin `alreadyStored`, devuelve URLs firmadas o `mode: "local"`. */
+  planMediaUpload(input: {
+    organizationId: string;
+    channelId: string;
+    request: MediaUploadPlanRequest;
+  }): Promise<MediaUploadPlan>;
+
+  /** Caso de uso `abortMediaUpload`: cancela un multipart abierto al fallar el gateway. */
+  abortMediaUpload(input: {
+    organizationId: string;
+    channelId: string;
+    request: MediaUploadAbort;
+  }): Promise<void>;
+
+  /** Caso de uso `completeMediaUpload`: cierra el multipart con los etag de las partes. */
+  completeMediaUpload(input: {
+    organizationId: string;
+    channelId: string;
+    request: MediaUploadComplete;
+  }): Promise<void>;
+
+  /** Caso de uso `ingestHistoryEvent`. Idempotente por (canal, providerMessageId). */
+  ingestHistoryEvent(input: {
+    organizationId: string;
+    channelId: string;
+    event: HistoryEventV2;
+  }): Promise<HistoryIngestResult>;
+
+  /**
+   * Registra el progreso que envía el gateway. Devuelve la orden de control pendiente (pausa,
+   * reanudación o reintento) para que el gateway la aplique; `null` si no hay ninguna.
+   */
+  reportProgress(input: {
+    organizationId: string;
+    channelId: string;
+    progress: HistoryProgress;
+  }): Promise<{ pendingControl: HistoryControlCommand["action"] | null }>;
+
+  /** Progreso agregado para la UI. `channelId` null = todos los canales de la organización. */
+  progress(input: { organizationId: string; channelId: string | null }): Promise<HistoryProgress>;
+
+  /** Encola una orden de control para el gateway y devuelve el progreso resultante. */
+  control(input: {
+    organizationId: string;
+    channelId: string | null;
+    command: HistoryControlCommand;
+  }): Promise<HistoryProgress>;
+
+  /** Almacenamiento de medios (puerto `MediaStorage`, docs/08 §3.4). */
+  storage: {
+    exists(objectKey: string): Promise<boolean>;
+    /** URL de lectura de vida corta. En `fs` es una ruta de `/api/media-local` firmada. */
+    readUrl(objectKey: string, ttlSeconds: number): Promise<string>;
+  };
+
+  /**
+   * Solo adaptador `fs`: escritura y lectura de bytes para `/api/media-local`. La integración lo
+   * conecta a `writeLocal` / lectura del adaptador de packages/media-storage. Ausente = 501.
+   */
+  localMedia?: {
+    write(objectKey: string, bytes: Uint8Array, mimeType: string): Promise<void>;
+    read(objectKey: string): Promise<{ bytes: Uint8Array; mimeType: string } | null>;
+  };
+}
+
+/** Obtiene los puertos de historial del contenedor, o `null` si aún no están cableados. */
+export function historyPortsOf(container: object): HistoryPorts | null {
+  const candidate = (container as { history?: HistoryPorts }).history;
+  return candidate ?? null;
+}

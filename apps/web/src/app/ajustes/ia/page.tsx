@@ -7,6 +7,7 @@ import { AiSettingsForm } from "./forms";
 import { readAiSettings } from "./service";
 import { AI_PROFILES } from "./profiles";
 import { Alert } from "@/components/ui/alert";
+import { strings } from "@/lib/strings";
 
 /**
  * /ajustes/ia (docs/05, F4): proveedor, perfil de modelo, presupuesto diario y la clave del proveedor
@@ -20,7 +21,7 @@ export default async function AiSettingsPage() {
   if (gate.kind === "forbidden") {
     return (
       <Shell current="ia">
-        <Alert variant="destructive">No tienes permiso para cambiar los ajustes de IA.</Alert>
+        <Alert variant="destructive">{strings.aiSettings.noPermission}</Alert>
       </Shell>
     );
   }
@@ -40,7 +41,7 @@ export default async function AiSettingsPage() {
   return (
     <Shell current="ia">
       <section aria-labelledby="h-clave">
-        <h2 id="h-clave">Clave del proveedor</h2>
+        <h2 id="h-clave">{strings.aiSettings.keyTitle}</h2>
         <SecretForm
           name="ai.anthropic.api_key"
           configured={key !== null}
@@ -51,11 +52,13 @@ export default async function AiSettingsPage() {
       </section>
 
       <section aria-labelledby="h-ajustes">
-        <h2 id="h-ajustes">Proveedor, perfil y presupuesto</h2>
+        <h2 id="h-ajustes">{strings.aiSettings.settingsTitle}</h2>
         <AiSettingsForm settings={settings} />
         <p data-testid="ai-profile-current">
-          Perfil activo: {AI_PROFILES[settings.profile].label}
-          {profiles.length > 0 ? ` (versión de etapa: ${profiles.map((p) => `${p.role} v${p.version}`).join(", ")})` : ""}
+          {strings.aiSettings.activeProfile}: {AI_PROFILES[settings.profile].label}
+          {profiles.length > 0
+            ? ` ${strings.aiSettings.stageVersions.replace("{stages}", profiles.map((p) => strings.aiSettings.stageVersionItem.replace("{role}", p.role).replace("{version}", String(p.version))).join(", "))}`
+            : ""}
         </p>
       </section>
     </Shell>

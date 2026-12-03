@@ -8,8 +8,11 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "lint": "eslint src --ext .ts",
-    "start": "node src/index.ts"
+    "start": "node src/index.ts",
+    "sim:seed": "tsx sim/sim.ts seed",
+    "sim:run": "tsx sim/sim.ts run"
   },
   "dependencies": {
     "@agency/channel-baileys-client": "workspace:*",
@@ -19,8 +22,11 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@agency/contracts": "workspace:*",
+    "@agency/db": "workspace:*",
     "@types/node": "catalog:",
-    "eslint": "10.14.0",
+    "drizzle-orm": "0.45.4",
+    "eslint": "catalog:",
     "tsx": "4.23.15",
     "typescript": "catalog:"
   }

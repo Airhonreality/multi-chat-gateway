@@ -5,11 +5,14 @@ import { strings } from "@/lib/strings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState, ErrorState } from "@/components/ui/index";
 import { ConversationList } from "./conversation-list";
 import { ConversationView } from "./conversation-view";
 import { ContextPanel } from "./context-panel";
 import { CommandPalette } from "./command-palette";
 import type { ContactSearchResult } from "./crm-types";
+import type { HistoryImportState } from "@agency/contracts";
+import type { MessageMediaView, MessageQuoteView } from "@/lib/history/view-types";
 
 export type ConversationStatus = "open" | "snoozed" | "closed";
 export type Automode = "AI_ON" | "HUMAN";
@@ -31,6 +34,8 @@ export interface ConversationItem {
   /** Un agente tomó la conversación mientras la IA tenía un envío en vuelo. */
   automodeConflict?: boolean;
   avatar?: string;
+  /** Estado de la importación del historial del chat. Distinto de "complete" = "Historial parcial". */
+  historyState?: HistoryImportState;
 }
 
 export interface MessageItem {
@@ -42,6 +47,12 @@ export interface MessageItem {
   aiStep?: "context" | "analyzer" | "generator" | "validator" | "dispatch";
   /** Presente solo en borradores de la IA que requieren aprobación. */
   draftStatus?: DraftStatus;
+  /** Instante ISO del mensaje (historial). Sirve para separadores de día. */
+  occurredAt?: string | null;
+  /** Cita del mensaje, con el texto del citado. */
+  quote?: MessageQuoteView | null;
+  /** Medio del mensaje (imagen, audio, video, documento o sticker). */
+  media?: MessageMediaView | null;
 }
 
 export interface ContactContext {
@@ -145,17 +156,17 @@ export function ThreeColumnInbox({
   return (
     <div className="flex h-screen flex-col bg-background">
       <header className="flex items-center justify-between border-b border-border bg-background p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-sm font-medium text-primary-foreground">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-medium text-primary-foreground">
             {strings.app.logoInitials}
           </div>
-          <div>
+          <div className="min-w-0">
             <h1 className="text-lg font-semibold">{strings.app.title}</h1>
-            <p className="text-xs text-muted-foreground">{strings.app.subtitle}</p>
+            <p className="truncate text-xs text-muted-foreground">{strings.app.subtitle}</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-3">
           <Badge variant={status === "disconnected" || status === "error" ? "destructive" : "default"}>
             {headerStatusLabel}
           </Badge>
@@ -166,7 +177,7 @@ export function ThreeColumnInbox({
             aria-label={strings.search.label}
           >
             {strings.search.button}
-            <span className="ml-2 text-xs text-muted-foreground">{strings.search.shortcut}</span>
+            <span className="ml-2 hidden text-xs text-muted-foreground sm:inline">{strings.search.shortcut}</span>
           </Button>
           <Button
             variant="ghost"
@@ -217,19 +228,22 @@ export function ThreeColumnInbox({
               {status === "loading" ? (
                 <LoadingState />
               ) : status === "error" ? (
-                <EmptyState
+                <ErrorState
+                  className="m-4 border-0 bg-transparent"
                   title={strings.inbox.errorTitle}
-                  subtitle={strings.inbox.errorHint}
-                  actionLabel={strings.inbox.reload}
-                  onAction={onReload}
-                  isError
+                  description={strings.inbox.errorHint}
+                  action={
+                    <Button variant="outline" size="sm" onClick={onReload}>
+                      {strings.inbox.reload}
+                    </Button>
+                  }
                 />
               ) : status === "disconnected" ? (
-                <EmptyState title={strings.status.disconnected} subtitle={strings.inbox.disconnectedHint} isError />
+                <ErrorState className="m-4 border-0 bg-transparent" title={strings.status.disconnected} description={strings.inbox.disconnectedHint} />
               ) : conversations.length === 0 ? (
-                <EmptyState title={strings.inbox.empty} subtitle={strings.inbox.emptyHint} />
+                <EmptyState className="h-full justify-center p-6" title={strings.inbox.empty} description={strings.inbox.emptyHint} />
               ) : filteredConversations.length === 0 ? (
-                <EmptyState title={strings.inbox.noResults} subtitle={strings.inbox.noResultsHint} />
+                <EmptyState className="h-full justify-center p-6" title={strings.inbox.noResults} description={strings.inbox.noResultsHint} />
               ) : (
                 <ConversationList
                   conversations={filteredConversations}
@@ -244,7 +258,7 @@ export function ThreeColumnInbox({
         )}
 
         {/* Columna 2: conversación */}
-        <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <div className="flex min-w-0 flex-1 flex-col bg-background">
           {activeConv ? (
             <ConversationView
               conversation={activeConv}
@@ -264,7 +278,7 @@ export function ThreeColumnInbox({
               <p>{strings.inbox.noSelection}</p>
             </div>
           )}
-        </main>
+        </div>
 
         {/* Columna 3: panel de contexto (escritorio amplio) */}
         {contact && activeConv ? (
@@ -310,42 +324,3 @@ function LoadingState() {
   );
 }
 
-function EmptyState({
-  title,
-  subtitle,
-  actionLabel,
-  onAction,
-  isError = false,
-}: {
-  title: string;
-  subtitle: string;
-  actionLabel?: string;
-  onAction?: () => void;
-  isError?: boolean;
-}) {
-  return (
-    <div
-      role={isError ? "alert" : "status"}
-      className="flex h-full flex-col items-center justify-center p-6 text-center text-muted-foreground"
-    >
-      <svg
-        className="mb-4 h-12 w-12 opacity-50"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        aria-hidden="true"
-      >
-        <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
-        <path d="M3 9l18 6" />
-      </svg>
-      <h3 className="text-sm font-medium">{title}</h3>
-      <p className="mt-1 text-xs">{subtitle}</p>
-      {actionLabel && onAction && (
-        <Button variant="outline" size="sm" className="mt-4" onClick={onAction}>
-          {actionLabel}
-        </Button>
-      )}
-    </div>
-  );
-}

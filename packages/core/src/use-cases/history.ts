@@ -1,0 +1,441 @@
+import {
+  HistoryControlCommand,
+  HistoryEventV2,
+  type AuthorType,
+  type HistoryContent,
+  type HistoryProgress,
+} from "@agency/contracts";
+import type {
+  ApplicationPorts,
+  HistoryMessagePatch,
+  HistoryMessageRepository,
+  TxRepos,
+  UowPorts,
+  UseCaseResult,
+} from "../application";
+import type { Clock, HistoryImportPort } from "../ports";
+import { err, ok } from "../ports";
+import type { Conversation, Message } from "../domain";
+import { channelIdentityId } from "../identity";
+import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
+import type { RuntimeDeps } from "./messaging";
+
+/* ------------------------------------------------------------------ */
+/*  Historial de WhatsApp (docs/08-plan-historial-completo.md)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Autor de los mensajes salientes importados del teléfono. El plan pide `device`, pero el enum
+ * `AuthorType` de contracts todavía no lo admite: hasta que contracts y la base lo acepten, se usa
+ * `human` con `authorMembershipId` nulo. Cambiar solo esta constante cuando llegue el cambio.
+ */
+export const HISTORY_OUTBOUND_AUTHOR_TYPE: AuthorType = "device";
+
+/** Reintentos ante una carrera por clave única, igual que la ingesta en tiempo real. */
+const HISTORY_ATTEMPTS = 3;
+const SEQ_RETRIES = 3;
+
+/** Prefijo de las claves de medio: `media/<organizationId>/<sha256>` (ver MediaObjectKey). */
+export function mediaKeyPrefix(organizationId: string): string {
+  return `media/${organizationId}/`;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Ingesta de un mensaje de historial                                */
+/* ------------------------------------------------------------------ */
+
+export interface IngestHistoryEventInput {
+  /** Evento sin validar (llega del gateway); se valida con HistoryEventV2 antes de usarlo. */
+  event: unknown;
+  organizationId: string;
+  channelId: string;
+  /** El llamador (adaptador HTTP del gateway) ya verificó la autenticación del gateway. */
+  signatureVerified: boolean;
+}
+
+export interface IngestHistoryEventOutput {
+  conversationId: string;
+  messageId: string;
+  /** true si el mensaje ya existía (reimportación o copia en vivo). Nunca crea un duplicado. */
+  isDuplicate: boolean;
+  /** true si el mensaje existente cambió (edición o eliminación más recientes). */
+  patched: boolean;
+}
+
+export type HistoryIngestDeps = Pick<ApplicationPorts, "conversations" | "messages" | "contacts"> &
+  RuntimeDeps &
+  UowPorts;
+
+/**
+ * Ingesta idempotente de un mensaje de historial. Clave de deduplicación: (conversación del canal,
+ * providerMessageId). Si el mensaje ya existe (de una carga anterior o llegado en vivo), no se crea
+ * otro: solo se aplican ediciones y eliminaciones más recientes.
+ *
+ * Efectos colaterales que NO tiene (igual que `historical` en ingestInbound): no dispara IA, no
+ * suma no leídos, no mueve `lastInboundAt` ni `lastMessageAt`, no pasa por el outbox ni por la
+ * cola de envío. Los salientes se guardan como `sent` con autor de dispositivo.
+ *
+ * Nota de orden: el mensaje recibe un `seq` al final de la conversación para mantener la
+ * invariante de secuencia. El orden cronológico real lo fija `reorderConversationHistory`, que se
+ * llama al cerrar el lote o el chat.
+ */
+export async function ingestHistoryEvent(
+  input: IngestHistoryEventInput,
+  deps: HistoryIngestDeps,
+): Promise<UseCaseResult<IngestHistoryEventOutput>> {
+  const parsed = HistoryEventV2.safeParse(input.event);
+  if (!parsed.success) {
+    return err({
+      code: "INVALID_INPUT",
+      message: `Evento de historial inválido: ${parsed.error.issues[0]?.message ?? "esquema"}`,
+    });
+  }
+  const event = parsed.data;
+  if (event.organizationId !== input.organizationId || event.channelId !== input.channelId) {
+    return err({
+      code: "SCOPE_MISMATCH",
+      message: "El evento no pertenece a la organización o al canal indicados",
+    });
+  }
+  if (!input.signatureVerified) {
+    return err({ code: "SIGNATURE_INVALID", message: "La autenticación del gateway no está verificada" });
+  }
+  if (event.content.type === "media" && event.content.media.objectKey) {
+    if (!event.content.media.objectKey.startsWith(mediaKeyPrefix(event.organizationId))) {
+      return err({ code: "SCOPE_MISMATCH", message: "La clave del medio no pertenece a la organización" });
+    }
+  }
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await inUnitOfWork(deps, (tx) => planHistoryInTx(tx, event, deps));
+    } catch (error) {
+      if (attempt >= HISTORY_ATTEMPTS || !isUniqueViolation(error)) throw error;
+    }
+  }
+}
+
+async function planHistoryInTx(
+  tx: TxRepos,
+  event: HistoryEventV2,
+  deps: RuntimeDeps,
+): Promise<IngestHistoryEventOutput> {
+  const history = requireHistory(tx);
+  const { organizationId, channelId } = event;
+  const identityId = channelIdentityId(organizationId, event.chatJid);
+
+  let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
+  if (conversation && conversation.organizationId !== organizationId) conversation = null;
+
+  if (conversation) {
+    const existing = await history.findByProviderMessageId(
+      conversation.id,
+      organizationId,
+      event.providerMessageId,
+    );
+    if (existing) {
+      const patch = mergeHistoryPatch(existing, event);
+      const patched = Object.keys(patch).length > 0;
+      if (patched) await history.patch(existing.id, organizationId, patch);
+      return { conversationId: conversation.id, messageId: existing.id, isDuplicate: true, patched };
+    }
+  } else {
+    conversation = await createHistoryConversation(tx, event, deps);
+  }
+
+  const messageId = deps.ids.next();
+  const reserved = await reserveSeqForHistory(tx, conversation.id, organizationId);
+  const occurredAt = new Date(event.occurredAt);
+  const outbound = event.direction === "outbound";
+  const mapped = mapContent(event.content);
+  const message: Message = {
+    id: messageId,
+    organizationId,
+    conversationId: conversation.id,
+    seq: reserved.lastSeq,
+    direction: event.direction,
+    authorType: outbound ? HISTORY_OUTBOUND_AUTHOR_TYPE : "contact",
+    authorMembershipId: null,
+    aiRunId: null,
+    contentType: mapped.contentType,
+    body: mapped.body,
+    content: event.content,
+    status: outbound ? "sent" : "received",
+    providerMessageId: event.providerMessageId,
+    // Mismo criterio que la ingesta en vivo: el id del proveedor es la clave de idempotencia del mensaje.
+    clientRef: event.providerMessageId,
+    error: null,
+    sentAt: outbound ? occurredAt : null,
+    deliveredAt: null,
+    readAt: null,
+    // Mensajes de historial: la fecha de creación es la del mensaje original (base del orden).
+    createdAt: occurredAt,
+    senderDisplayName: event.senderDisplayName,
+    senderJid: event.senderJid,
+    quotedProviderMessageId: event.quotedProviderMessageId,
+    occurredAt,
+    origin: event.origin,
+    editedAt: event.editedAt ? new Date(event.editedAt) : null,
+    deletedAt: event.deletedAt ? new Date(event.deletedAt) : null,
+  };
+  await tx.messages.save(message);
+
+  return { conversationId: conversation.id, messageId, isDuplicate: false, patched: false };
+}
+
+/** Crea el contacto y la conversación de un chat que aún no existe. Los grupos usan el chat como contacto. */
+async function createHistoryConversation(
+  tx: TxRepos,
+  event: HistoryEventV2,
+  deps: RuntimeDeps,
+): Promise<Conversation> {
+  const now = deps.clock.now();
+  const contactId = deps.ids.next();
+  const isGroup = event.chatKind === "group";
+  await tx.contacts.upsert({
+    id: contactId,
+    organizationId: event.organizationId,
+    displayName: event.chatDisplayName ?? event.chatJid,
+    phoneE164: null,
+    email: null,
+    tags: [],
+    stageId: null,
+    projectId: null,
+    // Los grupos no son leads: el segmento de contacto (enum contact_segment) no tiene valor de grupo.
+    // El tipo de chat queda en la conversación (chatKind).
+    segment: isGroup ? "other" : "lead",
+    notesPinned: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const conversation: Conversation = {
+    id: deps.ids.next(),
+    organizationId: event.organizationId,
+    channelId: event.channelId,
+    contactId,
+    identityId: channelIdentityId(event.organizationId, event.chatJid),
+    automode: "HUMAN",
+    automodeReason: null,
+    version: 0,
+    lastSeq: 0,
+    lastMessageAt: null,
+    lastInboundAt: null,
+    assigneeMembershipId: null,
+    status: "open",
+    unreadCount: 0,
+    chatKind: event.chatKind,
+    chatJid: event.chatJid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await tx.conversations.save(conversation);
+  return conversation;
+}
+
+/**
+ * Cambios que aplica un historial sobre un mensaje ya existente. Reglas:
+ * - La eliminación es terminal: una copia posterior sin `deletedAt` no la deshace.
+ * - Una edición reemplaza el contenido solo si es más reciente que la última edición guardada.
+ * - Una copia idéntica no produce cambios (reimportar es un no-op).
+ */
+function mergeHistoryPatch(existing: Message, event: HistoryEventV2): HistoryMessagePatch {
+  const patch: HistoryMessagePatch = {};
+  const storedEdit = existing.editedAt ?? null;
+  const incomingEdit = event.editedAt ? new Date(event.editedAt) : null;
+
+  if (incomingEdit && (!storedEdit || incomingEdit.getTime() > storedEdit.getTime())) {
+    const mapped = mapContent(event.content);
+    patch.content = event.content;
+    patch.contentType = mapped.contentType;
+    patch.body = mapped.body;
+    patch.editedAt = incomingEdit;
+  }
+  if (!existing.deletedAt && event.deletedAt) {
+    patch.deletedAt = new Date(event.deletedAt);
+  }
+  return patch;
+}
+
+/** Tipo de contenido guardado y texto de búsqueda/previsualización para cada variante del historial. */
+function mapContent(content: HistoryContent): { contentType: string; body: string | null } {
+  switch (content.type) {
+    case "text":
+      return { contentType: "text", body: content.text };
+    case "media":
+      // Los stickers se guardan como imagen (plan §4); el resto usa el tipo del medio.
+      return {
+        contentType: content.media.kind === "sticker" ? "image" : content.media.kind,
+        body: content.media.caption,
+      };
+    case "location":
+      return { contentType: "location", body: content.label };
+    case "contact":
+      return { contentType: "contact", body: content.displayName };
+    case "poll":
+      return { contentType: "poll", body: content.question };
+    case "system":
+      return { contentType: "system", body: content.text };
+    case "unsupported":
+      return { contentType: "unsupported", body: null };
+  }
+}
+
+/** Reserva el siguiente seq. Avanza la versión (CAS) como la ingesta en vivo; reintenta si otra escritura ganó. */
+async function reserveSeqForHistory(
+  tx: TxRepos,
+  conversationId: string,
+  organizationId: string,
+): Promise<{ lastSeq: number; version: number }> {
+  for (let attempt = 0; attempt < SEQ_RETRIES; attempt++) {
+    const current = await tx.conversations.findById(conversationId, organizationId);
+    if (!current) throw abortUseCase("NOT_FOUND", "Conversación no encontrada durante la importación");
+    const reserved = await tx.conversations.incrementSeqAndVersion(
+      current.id,
+      organizationId,
+      current.version,
+      null,
+    );
+    if (reserved) return reserved;
+  }
+  throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió durante la importación de historial");
+}
+
+/**
+ * Un adaptador sin `historyMessages` es un error de cableado, no de negocio: se lanza como error
+ * técnico (no como BusinessAbort) para no contaminar el catálogo de códigos de negocio.
+ */
+function requireHistory(tx: TxRepos): HistoryMessageRepository {
+  if (!tx.historyMessages) {
+    throw new Error("El adaptador no implementa el repositorio de historial (historyMessages)");
+  }
+  return tx.historyMessages;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Orden de los mensajes de historial                                */
+/* ------------------------------------------------------------------ */
+
+export interface OrderableMessage {
+  id: string;
+  /** Momento original del mensaje en WhatsApp (para mensajes de historial es `createdAt`). */
+  occurredAt: Date;
+  providerMessageId: string | null;
+}
+
+/**
+ * Orden canónico de una conversación: `occurredAt` ascendente y, a igual instante, `providerMessageId`.
+ * El `id` interno es el último desempate para que el resultado sea total y determinista (reejecutar
+ * da la misma numeración). Devuelve `seq` 1..N. Función pura: no toca repositorios.
+ *
+ * Limitación conocida: WhatsApp fecha los mensajes al segundo; dentro del mismo segundo el orden
+ * lo decide el id de proveedor, que es estable pero no necesariamente el de la app del teléfono.
+ */
+export function orderHistoryMessages(messages: readonly OrderableMessage[]): Array<{ id: string; seq: number }> {
+  const sorted = [...messages].sort(
+    (a, b) =>
+      a.occurredAt.getTime() - b.occurredAt.getTime() ||
+      compareText(a.providerMessageId ?? "", b.providerMessageId ?? "") ||
+      compareText(a.id, b.id),
+  );
+  return sorted.map((m, index) => ({ id: m.id, seq: index + 1 }));
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export interface ReorderConversationHistoryInput {
+  organizationId: string;
+  conversationId: string;
+}
+
+export interface ReorderConversationHistoryOutput {
+  messageCount: number;
+  /** Mensajes cuyo seq cambió. Reejecutar sin cambios devuelve 0. */
+  reassigned: number;
+}
+
+/**
+ * Reconstruye el `seq` de todos los mensajes de una conversación en orden cronológico
+ * (plan §3.3, decisión recomendada). Llamarlo al cerrar un lote o un chat. Es idempotente: si el
+ * orden ya es el correcto no escribe nada. La reasignación y la actualización de la conversación van
+ * en la misma unidad de trabajo.
+ */
+export async function reorderConversationHistory(
+  input: ReorderConversationHistoryInput,
+  deps: UowPorts,
+): Promise<UseCaseResult<ReorderConversationHistoryOutput>> {
+  return inUnitOfWork(deps, async (tx) => {
+    const history = requireHistory(tx);
+    const { organizationId, conversationId } = input;
+    const conversation = await tx.conversations.findById(conversationId, organizationId);
+    if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
+
+    const messages = await tx.messages.findByConversation(conversationId, organizationId);
+    const currentSeq = new Map(messages.map((m) => [m.id, m.seq]));
+    const assignments = orderHistoryMessages(
+      messages.map((m) => ({ id: m.id, occurredAt: m.createdAt, providerMessageId: m.providerMessageId })),
+    );
+    const changed = assignments.filter((a) => currentSeq.get(a.id) !== a.seq);
+    if (changed.length > 0) await history.assignSeqs(conversationId, organizationId, changed);
+
+    // La conversación no puede haber cambiado mientras se reordenaba (CAS sobre la versión leída).
+    const latest = await tx.conversations.findById(conversationId, organizationId);
+    if (!latest || latest.version !== conversation.version) {
+      throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió durante la reconstrucción del orden");
+    }
+    if (latest.lastSeq !== messages.length) {
+      await tx.conversations.save({ ...latest, lastSeq: messages.length });
+    }
+    return { messageCount: messages.length, reassigned: changed.length };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Progreso y control de la importación                              */
+/* ------------------------------------------------------------------ */
+
+export interface HistoryChannelInput {
+  organizationId: string;
+  channelId: string;
+}
+
+export interface GetHistoryProgressDeps {
+  historyImport: HistoryImportPort;
+}
+
+/** Progreso reportado por el gateway del canal, o null si aún no hay ninguno. */
+export async function getHistoryProgress(
+  input: HistoryChannelInput,
+  deps: GetHistoryProgressDeps,
+): Promise<UseCaseResult<HistoryProgress | null>> {
+  return ok(await deps.historyImport.readProgress(input.organizationId, input.channelId));
+}
+
+export interface ApplyHistoryControlInput extends HistoryChannelInput {
+  /** Orden sin validar: `pause`, `resume` o `retry_failed`. */
+  command: unknown;
+}
+
+export interface ApplyHistoryControlDeps {
+  historyImport: HistoryImportPort;
+  clock: Clock;
+}
+
+/** Encola una orden del operador para el gateway. El gateway la aplica en su siguiente sondeo. */
+export async function applyHistoryControl(
+  input: ApplyHistoryControlInput,
+  deps: ApplyHistoryControlDeps,
+): Promise<UseCaseResult<{ action: HistoryControlCommand["action"] }>> {
+  const parsed = HistoryControlCommand.safeParse(input.command);
+  if (!parsed.success) {
+    return err({ code: "INVALID_INPUT", message: "Orden de control de historial no válida" });
+  }
+  await deps.historyImport.enqueueControl(
+    input.organizationId,
+    input.channelId,
+    parsed.data,
+    deps.clock.now(),
+  );
+  return ok({ action: parsed.data.action });
+}

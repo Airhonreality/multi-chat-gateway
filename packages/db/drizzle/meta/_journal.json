@@ -50,6 +50,27 @@
       "when": 1794013900361,
       "tag": "0006_gateway_comandos",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796132574452,
+      "tag": "0007_historial_completo",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796132697419,
+      "tag": "0008_author_type_device",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796133842895,
+      "tag": "0009_history_import_progress",
+      "breakpoints": true
     }
   ]
 }

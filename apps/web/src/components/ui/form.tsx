@@ -48,16 +48,10 @@ FormLabel.displayName = "FormLabel";
 interface FormControlProps extends React.HTMLAttributes<HTMLDivElement> {
   className?: string;
 }
+/** Contenedor del control. El borde lo pone el propio control (`Input`, `SelectTrigger`), no este contenedor. */
 const FormControl = React.forwardRef<HTMLDivElement, FormControlProps>(
   ({ className, children, ...props }, ref) => (
-    <div
-      ref={ref}
-      className={cn(
-        "mt-2 rounded-md border border-input bg-input/10",
-        className
-      )}
-      {...props}
-    >
+    <div ref={ref} className={cn("mt-2", className)} {...props}>
       {children ?? <Input />}
     </div>
   )
@@ -65,6 +59,7 @@ const FormControl = React.forwardRef<HTMLDivElement, FormControlProps>(
 FormControl.displayName = "FormControl";
 
 interface FormMessageProps extends React.HTMLAttributes<HTMLDivElement> {
+  /** `default`: texto de ayuda (no se anuncia). `destructive`: error del campo (`role="alert"`). */
   variant?: "default" | "destructive";
   className?: string;
 }
@@ -72,17 +67,35 @@ const variants = {
   default: "text-muted-foreground",
   destructive: "text-destructive",
 };
+/**
+ * Ayuda o error bajo un campo. Asigna `id` y úsalo en `aria-describedby` del control. El error lleva
+ * `role="alert"`; la ayuda no, para no anunciar texto estático.
+ */
 const FormMessage = React.forwardRef<HTMLDivElement, FormMessageProps>(
   ({ className, variant = "default", ...props }, ref) => (
     <div
       ref={ref}
-      role="alert"
-      className={cn("text-sm font-medium leading-none", variants[variant], className)}
+      role={variant === "destructive" ? "alert" : undefined}
+      className={cn("text-sm leading-snug", variants[variant], className)}
       {...props}
     />
   )
 );
 FormMessage.displayName = "FormMessage";
+
+/**
+ * Lleva el foco al primer campo inválido (`aria-invalid="true"`) cuando llega un resultado de error.
+ * Pasa `state.fields` como `trigger`: cambia de identidad en cada respuesta de la acción.
+ */
+function useFocusFirstInvalid(
+  formRef: React.RefObject<HTMLFormElement | null>,
+  trigger: unknown,
+) {
+  React.useEffect(() => {
+    if (!trigger) return;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [formRef, trigger]);
+}
 
 export {
   FormField,
@@ -90,4 +103,5 @@ export {
   FormLabel,
   FormControl,
   FormMessage,
+  useFocusFirstInvalid,
 };

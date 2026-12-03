@@ -1,8 +1,10 @@
 import { loadEnv, usdToMicro } from "@agency/core";
-import { createLiveContainer, parseMasterKey, type LiveContainer } from "@agency/db";
+import { createLiveContainer, parseMasterKey, resolveDbDriver, type LiveContainer } from "@agency/db";
 import { bootMock, MOCK_AI_CONFIG, type MockContainer } from "@agency/mock";
 import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
-import { hashPassword } from "better-auth/crypto";
+import { createMediaStorage } from "@agency/media-storage";
+import { attachHistoryPorts, ensureLocalMediaSecret } from "./history/attach";
+import { createHistoryPorts } from "./history/wiring";
 
 /**
  * Punto de entrada de la aplicación para el contenedor. Es el único lugar que lee DATA_MODE,
@@ -47,56 +49,27 @@ async function buildRuntime(): Promise<AppRuntime> {
   // REALTIME_MODE se valida siempre: un valor mal escrito falla al arrancar en cualquier modo.
   const realtimeMode = parseRealtimeMode(process.env.REALTIME_MODE);
   if (env.mode === "live") {
+    // Driver según DB_DRIVER (packages/db, resolveDbDriver). Con pglite la base vive en PGLITE_DATA_DIR
+    // y DATABASE_URL no se abre. Sin DB_DRIVER se mantiene el comportamiento anterior (Postgres si hay URL).
+    const database =
+      resolveDbDriver(process.env) === "postgres"
+        ? { databaseUrl: env.data.DATABASE_URL }
+        : { pglite: process.env.PGLITE_DATA_DIR?.trim() || "./.pglite" };
     const container = await createLiveContainer({
-      databaseUrl: env.data.DATABASE_URL,
+      ...database,
       // Secretos de nivel 1 cifrados en la tabla `secrets` (DrizzleSecretsPort, AES-256-GCM con la
       // clave maestra de nivel 0). Una clave mal formada impide arrancar en live.
       masterKey: parseMasterKey(env.data.ENCRYPTION_MASTER_KEY),
       // sse: el contenedor usa su bus en proceso. ably: adaptador de Ably (docs/03-mensajeria.md §6).
       realtime: realtimeFromEnv(realtimeMode, { DATA_MODE: env.data.DATA_MODE, ABLY_API_KEY: env.data.ABLY_API_KEY }),
     });
-    // Auto-setup: asegurar la instalación, crear el owner con datos por defecto si está pendiente,
-    // completar los datos de la instancia y cerrar la instalación automáticamente.
-    // Así el usuario nunca tiene que llenar formularios manualmente.
-    try {
-      await container.instance.ensureInstallation(1);
-      const installation = await container.instance.getInstallation();
-      if (installation?.status === "pending") {
-        const password = process.env.SETUP_ADMIN_PASSWORD ?? "admin12345678";
-        const passwordHash = await hashPassword(password);
-        await container.instance.createOwner({
-          organizationName: "Agencia (local)",
-          timezone: "UTC",
-          email: "admin@local",
-          name: "Administrador",
-          passwordHash,
-        });
-      }
-      // Si el owner ya existe (o acabamos de crearlo), completar los datos de la instancia y cerrar.
-      const ctx = await container.instance.ownerContext();
-      if (ctx) {
-        const org = await container.instance.getOrganization(ctx.organizationId);
-        if (org) {
-          await container.instance.updateOrganization(
-            ctx.organizationId,
-            { name: org.name ?? "Agencia (local)", timezone: "UTC" },
-            ctx.membershipId,
-          );
-          await container.instance.setSetting(
-            "instance",
-            { instanceName: "Agencia local", agencyName: org.name ?? "Agencia (local)", timezone: "UTC", language: "es" },
-            ctx.membershipId,
-          );
-        }
-        try {
-          await container.instance.completeInstallation(ctx.organizationId, ctx.membershipId);
-        } catch {
-          // Ya completada: ignorar.
-        }
-      }
-    } catch {
-      // Si algo falla en el auto-setup, no rompemos el arranque: el usuario podrá completar /setup manualmente.
-    }
+    // Historial: puertos conectados a la base y al almacenamiento de medios (MEDIA_STORAGE, por defecto fs).
+    ensureLocalMediaSecret();
+    attachHistoryPorts(container, createHistoryPorts({ container, storage: createMediaStorage(process.env) }));
+    // La instalación pendiente NO crea ningún propietario aquí. El propietario lo crea solo el flujo
+    // de instalación: /setup (apps/web/src/app/setup) o el lanzador (scripts/launcher + launcher-bootstrap.ts),
+    // que pide correo y contraseña al operador. Sin credenciales por defecto en el código.
+    await container.instance.ensureInstallation(1);
     return { mode: "live", container };
   }
   if (realtimeMode === "ably") throw new Error("[realtime] REALTIME_MODE=ably requiere DATA_MODE=live");

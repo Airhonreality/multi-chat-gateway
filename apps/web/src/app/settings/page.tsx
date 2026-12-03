@@ -5,6 +5,7 @@ import { resolveSession } from "@/lib/auth/session";
 import { decideAccess } from "@/lib/auth/guard";
 import { strings } from "@/lib/strings";
 import { Button } from "@/components/ui/button";
+import { PAGE_TITLE_CLASS } from "@/components/ui/control-size";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -44,7 +45,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{strings.settings.title}</h1>
+          <h1 className={PAGE_TITLE_CLASS}>{strings.settings.title}</h1>
         </div>
       </div>
       <Separator />

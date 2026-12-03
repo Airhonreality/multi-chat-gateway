@@ -1,35 +1,47 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useRef, useState } from "react";
 import { completeSetupAction, createOwnerAction, saveInstanceAction, submitSetupToken } from "./actions";
 import { INITIAL_STATE } from "./state";
 import { LANGUAGES } from "./constants";
-import {
-  FormControl,
-  FormField,
-  FormLabel,
-  FormMessage,
-} from "@/components/ui/form";
+import { strings } from "@/lib/strings";
+import { FormControl, FormField, FormLabel, FormMessage, useFocusFirstInvalid } from "@/components/ui/form";
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
-/* Formularios del asistente. Ningún campo de contraseña o secreto se devuelve al cliente tras enviarlo. */
+/*
+ * Formularios del asistente. Ningún campo de contraseña o secreto se devuelve al cliente tras enviarlo.
+ * Cada campo: etiqueta visible, ayuda bajo el campo, error junto al campo (`aria-invalid`,
+ * `aria-describedby`). Tras un error el foco va al primer campo inválido.
+ */
+const COPY = strings.setup;
+
+/** Atributos de accesibilidad de un campo según el error de la acción. */
+function fieldA11y(fields: Record<string, string> | undefined, name: string, hasHelp: boolean) {
+  const error = fields?.[name];
+  const ids = [hasHelp ? `${name}-help` : null, error ? `${name}-error` : null].filter(Boolean).join(" ");
+  return {
+    "aria-invalid": error ? (true as const) : undefined,
+    "aria-describedby": ids || undefined,
+  };
+}
 
 export function TokenForm() {
   const [state, action, pending] = useActionState(submitSetupToken, INITIAL_STATE);
   return (
-    <form action={action} aria-label="Token de instalación" className="space-y-6">
+    <form action={action} aria-label={COPY.tokenFormLabel} className="space-y-6">
       <FormField>
-        <FormLabel htmlFor="setup-token">Token de instalación (SETUP_TOKEN)</FormLabel>
+        <FormLabel htmlFor="setup-token">{COPY.tokenLabel}</FormLabel>
         <FormControl>
-          <Input id="setup-token" name="token" type="password" autoComplete="off" required />
+          <Input id="setup-token" name="token" type="password" autoComplete="off" required aria-describedby="setup-token-help" />
         </FormControl>
+        <FormMessage id="setup-token-help">{COPY.tokenHelp}</FormMessage>
       </FormField>
       <Button type="submit" disabled={pending}>
-        Continuar
+        {COPY.continue}
       </Button>
       {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
     </form>
@@ -38,14 +50,16 @@ export function TokenForm() {
 
 export function OwnerForm() {
   const [state, action, pending] = useActionState(createOwnerAction, INITIAL_STATE);
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusFirstInvalid(formRef, state.fields);
   // Nombre y correo se mantienen tras un error (React limpia los formularios al terminar la acción).
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   return (
-    <form action={action} aria-label="Propietario de la instancia" className="space-y-6">
-      <p>Crea la cuenta del propietario. Con ella se entra en /acceso y tiene todos los permisos.</p>
+    <form ref={formRef} action={action} aria-label={COPY.ownerFormLabel} className="space-y-6">
+      <p>{COPY.ownerIntro}</p>
       <FormField>
-        <FormLabel htmlFor="owner-name">Nombre</FormLabel>
+        <FormLabel htmlFor="owner-name">{COPY.ownerName}</FormLabel>
         <FormControl>
           <Input
             id="owner-name"
@@ -54,12 +68,13 @@ export function OwnerForm() {
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
+            {...fieldA11y(state.fields, "name", false)}
           />
         </FormControl>
-        {state.fields?.name ? <FormMessage variant="destructive">{state.fields.name}</FormMessage> : null}
+        {state.fields?.name ? <FormMessage id="name-error" variant="destructive">{state.fields.name}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="owner-email">Correo electrónico</FormLabel>
+        <FormLabel htmlFor="owner-email">{COPY.ownerEmail}</FormLabel>
         <FormControl>
           <Input
             id="owner-email"
@@ -69,12 +84,14 @@ export function OwnerForm() {
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            {...fieldA11y(state.fields, "email", true)}
           />
         </FormControl>
-        {state.fields?.email ? <FormMessage variant="destructive">{state.fields.email}</FormMessage> : null}
+        <FormMessage id="email-help">{COPY.ownerEmailHelp}</FormMessage>
+        {state.fields?.email ? <FormMessage id="email-error" variant="destructive">{state.fields.email}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="owner-password">Contraseña (mínimo 12 caracteres)</FormLabel>
+        <FormLabel htmlFor="owner-password">{COPY.ownerPassword}</FormLabel>
         <FormControl>
           <Input
             id="owner-password"
@@ -83,14 +100,14 @@ export function OwnerForm() {
             autoComplete="new-password"
             minLength={12}
             required
+            {...fieldA11y(state.fields, "password", true)}
           />
         </FormControl>
-        {state.fields?.password ? (
-          <FormMessage variant="destructive">{state.fields.password}</FormMessage>
-        ) : null}
+        <FormMessage id="password-help">{COPY.ownerPasswordHelp}</FormMessage>
+        {state.fields?.password ? <FormMessage id="password-error" variant="destructive">{state.fields.password}</FormMessage> : null}
       </FormField>
       <Button type="submit" disabled={pending}>
-        Crear propietario
+        {COPY.createOwner}
       </Button>
       {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
     </form>
@@ -99,13 +116,15 @@ export function OwnerForm() {
 
 export function InstanceForm() {
   const [state, action, pending] = useActionState(saveInstanceAction, INITIAL_STATE);
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusFirstInvalid(formRef, state.fields);
   const [timezone, setTimezone] = useState("Europe/Madrid");
   const [instanceName, setInstanceName] = useState("");
   const [agencyName, setAgencyName] = useState("");
   return (
-    <form action={action} aria-label="Datos de la instancia" className="space-y-6">
+    <form ref={formRef} action={action} aria-label={COPY.instanceFormLabel} className="space-y-6">
       <FormField>
-        <FormLabel htmlFor="inst-name">Nombre de la instancia</FormLabel>
+        <FormLabel htmlFor="inst-name">{COPY.instanceName}</FormLabel>
         <FormControl>
           <Input
             id="inst-name"
@@ -113,14 +132,13 @@ export function InstanceForm() {
             required
             value={instanceName}
             onChange={(e) => setInstanceName(e.target.value)}
+            {...fieldA11y(state.fields, "instanceName", false)}
           />
         </FormControl>
-        {state.fields?.instanceName ? (
-          <FormMessage variant="destructive">{state.fields.instanceName}</FormMessage>
-        ) : null}
+        {state.fields?.instanceName ? <FormMessage id="instanceName-error" variant="destructive">{state.fields.instanceName}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="inst-agency">Nombre de la agencia</FormLabel>
+        <FormLabel htmlFor="inst-agency">{COPY.agencyName}</FormLabel>
         <FormControl>
           <Input
             id="inst-agency"
@@ -128,14 +146,13 @@ export function InstanceForm() {
             required
             value={agencyName}
             onChange={(e) => setAgencyName(e.target.value)}
+            {...fieldA11y(state.fields, "agencyName", false)}
           />
         </FormControl>
-        {state.fields?.agencyName ? (
-          <FormMessage variant="destructive">{state.fields.agencyName}</FormMessage>
-        ) : null}
+        {state.fields?.agencyName ? <FormMessage id="agencyName-error" variant="destructive">{state.fields.agencyName}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="inst-tz">Zona horaria (IANA, p. ej. Europe/Madrid)</FormLabel>
+        <FormLabel htmlFor="inst-tz">{COPY.timezone}</FormLabel>
         <FormControl>
           <Input
             id="inst-tz"
@@ -143,17 +160,17 @@ export function InstanceForm() {
             required
             value={timezone}
             onChange={(e) => setTimezone(e.target.value)}
+            {...fieldA11y(state.fields, "timezone", true)}
           />
         </FormControl>
-        {state.fields?.timezone ? (
-          <FormMessage variant="destructive">{state.fields.timezone}</FormMessage>
-        ) : null}
+        <FormMessage id="timezone-help">{COPY.timezoneHelp}</FormMessage>
+        {state.fields?.timezone ? <FormMessage id="timezone-error" variant="destructive">{state.fields.timezone}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="inst-lang">Idioma</FormLabel>
+        <FormLabel htmlFor="inst-lang">{COPY.language}</FormLabel>
         <FormControl>
           <Select name="language" defaultValue="es">
-            <SelectTrigger id="inst-lang">
+            <SelectTrigger id="inst-lang" {...fieldA11y(state.fields, "language", false)}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -165,12 +182,10 @@ export function InstanceForm() {
             </SelectContent>
           </Select>
         </FormControl>
-        {state.fields?.language ? (
-          <FormMessage variant="destructive">{state.fields.language}</FormMessage>
-        ) : null}
+        {state.fields?.language ? <FormMessage id="language-error" variant="destructive">{state.fields.language}</FormMessage> : null}
       </FormField>
       <Button type="submit" disabled={pending}>
-        Guardar datos
+        {COPY.saveInstance}
       </Button>
       {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
     </form>
@@ -181,17 +196,17 @@ export function CloseForm() {
   const [state, action, pending] = useActionState(completeSetupAction, INITIAL_STATE);
   if (state.closed) {
     return (
-      <section aria-label="Instalación completada" className="space-y-6">
+      <section aria-label={COPY.doneTitle} className="space-y-6">
         <Card>
           <CardHeader>
-            <CardTitle>Instalación completada</CardTitle>
+            <CardTitle>{COPY.doneTitle}</CardTitle>
           </CardHeader>
           <CardContent>
             <Alert variant="success">
-              <AlertTitle>Instalación completada</AlertTitle>
+              <AlertTitle>{COPY.doneTitle}</AlertTitle>
               <AlertDescription>
-                Retira <code>SETUP_TOKEN</code> de Vercel: la aplicación ya no lo usa. Después, <code>/setup</code> responde 404.{" "}
-                Inicia sesión en <a href="/acceso">/acceso</a> para administrar canales e IA.
+                {COPY.doneRemove}{" "}
+                <a href="/acceso" className="underline">{COPY.doneLogin}</a>
               </AlertDescription>
             </Alert>
           </CardContent>
@@ -200,9 +215,9 @@ export function CloseForm() {
     );
   }
   return (
-    <form action={action} aria-label="Cerrar instalación" className="space-y-6">
+    <form action={action} aria-label={COPY.closeFormLabel} className="space-y-6">
       <Button type="submit" disabled={pending}>
-        Finalizar instalación
+        {COPY.finish}
       </Button>
       {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
     </form>

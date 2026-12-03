@@ -1,137 +1,125 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { createChannelAction, createBaileysGatewayAction } from "./actions";
 import { INITIAL_CHANNEL_STATE } from "./state";
 import { INITIAL_BAILEYS_STATE } from "./state";
-import { ErrorText } from "@/lib/secrets/error-text";
 import { strings } from "@/lib/strings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { FormControl, FormField, FormLabel, FormMessage } from "@/components/ui/form";
+import { FormControl, FormField, FormLabel, FormMessage, useFocusFirstInvalid } from "@/components/ui/form";
 
-/* Formularios de /canales. Los valores de credenciales nunca vuelven al cliente. */
+/*
+ * Formularios de /canales. Los valores de credenciales nunca vuelven al cliente.
+ * Cada campo: etiqueta visible, ayuda bajo el campo (`-help`), error junto al campo (`-error`) con
+ * `aria-invalid` y `aria-describedby`. Tras un error el foco va al primer campo inválido.
+ */
+
+const CLOUD = strings.canales.cloudApi;
+const BAILEYS = strings.canales.baileys;
+
+/** Estado de error de un campo: marca el control y enlaza el mensaje con `aria-describedby`. */
+function fieldA11y(fields: Record<string, string> | undefined, name: string) {
+  const error = fields?.[name];
+  return {
+    "aria-invalid": error ? (true as const) : undefined,
+    "aria-describedby": error ? `${name}-help ${name}-error` : `${name}-help`,
+  };
+}
 
 export function CloudApiForm() {
   const [state, action, pending] = useActionState(createChannelAction, INITIAL_CHANNEL_STATE);
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusFirstInvalid(formRef, state.fields);
   return (
-    <form action={action} aria-label="Alta de canal WhatsApp Cloud API" className="space-y-4">
-      <p className="text-sm">
-        Las tres credenciales se prueban contra Meta antes de guardarse. Se cifran y no se vuelven a mostrar.
-      </p>
+    <form ref={formRef} action={action} aria-label={CLOUD.formLabel} className="space-y-4">
+      <p className="text-sm">{CLOUD.intro}</p>
       <FormField>
-        <FormLabel htmlFor="ch-name">Nombre del canal</FormLabel>
+        <FormLabel htmlFor="ch-name">{CLOUD.displayName}</FormLabel>
         <FormControl>
-          <Input id="ch-name" name="displayName" required defaultValue={state.values?.displayName ?? ""} />
+          <Input id="ch-name" name="displayName" required defaultValue={state.values?.displayName ?? ""} {...fieldA11y(state.fields, "displayName")} />
         </FormControl>
-        <FormMessage>
-          <ErrorText state={state} field="displayName" />
-        </FormMessage>
+        <FormMessage id="ch-name-help">{CLOUD.displayNameHelp}</FormMessage>
+        {state.fields?.displayName ? <FormMessage id="displayName-error" variant="destructive">{state.fields.displayName}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="ch-phone">Identificador de número (phone_number_id)</FormLabel>
+        <FormLabel htmlFor="ch-phone">{CLOUD.phoneNumberId}</FormLabel>
         <FormControl>
-          <Input id="ch-phone" name="phoneNumberId" inputMode="numeric" required defaultValue={state.values?.phoneNumberId ?? ""} />
+          <Input id="ch-phone" name="phoneNumberId" inputMode="numeric" required defaultValue={state.values?.phoneNumberId ?? ""} {...fieldA11y(state.fields, "phoneNumberId")} />
         </FormControl>
-        <FormMessage>
-          <ErrorText state={state} field="phoneNumberId" />
-        </FormMessage>
+        <FormMessage id="phoneNumberId-help">{CLOUD.phoneNumberIdHelp}</FormMessage>
+        {state.fields?.phoneNumberId ? <FormMessage id="phoneNumberId-error" variant="destructive">{state.fields.phoneNumberId}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="ch-token">Token de acceso</FormLabel>
+        <FormLabel htmlFor="ch-token">{CLOUD.accessToken}</FormLabel>
         <FormControl>
-          <Input id="ch-token" name="accessToken" type="password" autoComplete="off" required />
+          <Input id="ch-token" name="accessToken" type="password" autoComplete="off" required {...fieldA11y(state.fields, "accessToken")} />
         </FormControl>
-        <FormMessage>
-          <ErrorText state={state} field="accessToken" />
-        </FormMessage>
+        <FormMessage id="accessToken-help">{CLOUD.accessTokenHelp}</FormMessage>
+        {state.fields?.accessToken ? <FormMessage id="accessToken-error" variant="destructive">{state.fields.accessToken}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="ch-app-secret">App Secret</FormLabel>
+        <FormLabel htmlFor="ch-app-secret">{CLOUD.appSecret}</FormLabel>
         <FormControl>
-          <Input id="ch-app-secret" name="appSecret" type="password" autoComplete="off" required />
+          <Input id="ch-app-secret" name="appSecret" type="password" autoComplete="off" required {...fieldA11y(state.fields, "appSecret")} />
         </FormControl>
-        <FormMessage>
-          <ErrorText state={state} field="appSecret" />
-        </FormMessage>
+        <FormMessage id="appSecret-help">{CLOUD.appSecretHelp}</FormMessage>
+        {state.fields?.appSecret ? <FormMessage id="appSecret-error" variant="destructive">{state.fields.appSecret}</FormMessage> : null}
       </FormField>
       <FormField>
-        <FormLabel htmlFor="ch-verify">Verify token</FormLabel>
+        <FormLabel htmlFor="ch-verify">{CLOUD.verifyToken}</FormLabel>
         <FormControl>
-          <Input id="ch-verify" name="verifyToken" type="password" autoComplete="off" required />
+          <Input id="ch-verify" name="verifyToken" type="password" autoComplete="off" required {...fieldA11y(state.fields, "verifyToken")} />
         </FormControl>
-        <FormMessage>
-          <ErrorText state={state} field="verifyToken" />
-        </FormMessage>
+        <FormMessage id="verifyToken-help">{CLOUD.verifyTokenHelp}</FormMessage>
+        {state.fields?.verifyToken ? <FormMessage id="verifyToken-error" variant="destructive">{state.fields.verifyToken}</FormMessage> : null}
       </FormField>
       <Button type="submit" disabled={pending} className="w-full">
-        Probar y dar de alta
+        {CLOUD.submit}
       </Button>
-      <FormMessage>
-        <ErrorText state={state} />
-      </FormMessage>
+      {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
       {state.ok && state.detail ? <p role="status" className="text-sm">{state.detail}</p> : null}
     </form>
   );
 }
 
-/** Alta de un gateway Baileys local (máquina propia): solo nombre del gateway. */
-export function BaileysGatewayForm() {
+/**
+ * Paso 1 del asistente: crea el gateway y su canal. Al terminar entrega el comando de emparejamiento
+ * (con el token ya incluido) al asistente, que lo muestra con botón de copiar. Sin secretos en pantalla.
+ * `onIssued` debe ser estable (un setState): se usa en un efecto.
+ */
+export function BaileysGatewayForm({ onIssued }: { onIssued: (issued: { command: string; expiresAt: string }) => void }) {
   const [state, action, pending] = useActionState(createBaileysGatewayAction, INITIAL_BAILEYS_STATE);
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusFirstInvalid(formRef, state.fields);
+  useEffect(() => {
+    if (state.ok && state.command && state.expiresAt) onIssued({ command: state.command, expiresAt: state.expiresAt });
+  }, [state, onIssued]);
   return (
-    <form action={action} aria-label="Alta de gateway Baileys local" className="space-y-4">
-      <p className="text-sm">
-        Se genera un id de gateway y un secreto compartido de alta entropía, guardado cifrado. Solo se muestra la huella para verificar la configuración del gateway local.
-      </p>
+    <form ref={formRef} action={action} aria-label={BAILEYS.gatewayFormLabel} className="space-y-4">
+      <p className="text-sm">{BAILEYS.gatewayFormIntro}</p>
       <FormField>
-        <FormLabel htmlFor="bg-name">{strings.canales.baileys.gatewayName}</FormLabel>
+        <FormLabel htmlFor="bg-name">{BAILEYS.gatewayName}</FormLabel>
         <FormControl>
-          <Input id="bg-name" name="displayName" required defaultValue={state.values?.displayName ?? ""} placeholder={strings.canales.baileys.gatewayNamePlaceholder} />
+          <Input
+            id="bg-name"
+            name="displayName"
+            required
+            defaultValue={state.values?.displayName ?? ""}
+            placeholder={BAILEYS.gatewayNamePlaceholder}
+            {...fieldA11y(state.fields, "displayName")}
+          />
         </FormControl>
-        <FormMessage>
-          <ErrorText state={state} field="displayName" />
-        </FormMessage>
+        <FormMessage id="displayName-help">{BAILEYS.gatewayNameHelp}</FormMessage>
+        {state.fields?.displayName ? <FormMessage id="displayName-error" variant="destructive">{state.fields.displayName}</FormMessage> : null}
       </FormField>
       <Button type="submit" disabled={pending} className="w-full">
-        {pending ? strings.canales.baileys.creating : strings.canales.baileys.createGateway}
+        {pending ? BAILEYS.creating : BAILEYS.createGateway}
       </Button>
-      <FormMessage>
-        <ErrorText state={state} />
-      </FormMessage>
-      {state.ok && (
-        <div className="border-t border-border pt-2 mt-4 space-y-2">
-          <p role="status" className="text-sm">{state.detail}</p>
-          {state.fingerprint && (
-            <p className="text-sm">
-              Huella del secreto compartido: <span className="font-mono">{state.fingerprint}</span>{" "}
-              (clave v{state.keyVersion ?? "?"}).
-            </p>
-          )}
-          {state.sharedSecret && (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
-              <p className="text-xs text-amber-800 font-semibold mb-2">
-                ⚠️ Copia este secreto ahora. No se volverá a mostrar. Necesitas ponerlo en GATEWAY_SHARED_SECRET del gateway Baileys local.
-              </p>
-              <div className="flex gap-2">
-                <pre className="flex-1 text-xs font-mono bg-amber-100 p-2 rounded break-all">{state.sharedSecret}</pre>
-                <Button size="sm" onClick={() => { if (typeof window !== "undefined") void window.navigator.clipboard.writeText(state.sharedSecret ?? "") }}>
-                  Copiar
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {state.error ? <FormMessage variant="destructive">{state.error}</FormMessage> : null}
     </form>
   );
 }
-
-const BAILEYS_STATUS_LABEL: Record<string, string> = {
-  online: strings.canales.baileys.status.online,
-  degraded: strings.canales.baileys.status.degraded,
-  offline: strings.canales.baileys.status.offline,
-  never_connected: strings.canales.baileys.status.never_connected,
-};
 
 export function BaileysHealthButton({ channelId }: { channelId: string }) {
   const [result, setResult] = useState<{ status: string; detail?: string } | null>(null);
@@ -147,11 +135,13 @@ export function BaileysHealthButton({ channelId }: { channelId: string }) {
         return;
       }
       setResult({
-        status: json.status ?? "desconocido",
-        detail: json.lastHeartbeatAt ? `Último latido hace ${json.heartbeatAgeSeconds ?? 0}s` : "Sin latido registrado",
+        status: json.status ?? "unknown",
+        detail: json.lastHeartbeatAt
+          ? BAILEYS.health.heartbeatAge.replace("{seconds}", String(json.heartbeatAgeSeconds ?? 0))
+          : BAILEYS.health.noHeartbeat,
       });
     } catch {
-      setResult({ status: "error", detail: "No se pudo contactar con el endpoint de salud." });
+      setResult({ status: "error", detail: BAILEYS.health.endpointError });
     } finally {
       setChecking(false);
     }
@@ -160,11 +150,12 @@ export function BaileysHealthButton({ channelId }: { channelId: string }) {
   return (
     <div className="flex gap-2 items-center mt-4">
       <Button onClick={check} disabled={checking}>
-        {checking ? strings.canales.baileys.qr.scanning : "Comprobar salud"}
+        {checking ? BAILEYS.qr.scanning : BAILEYS.health.check}
       </Button>
       {result && (
         <span role="status" className="text-sm">
-          Estado: {BAILEYS_STATUS_LABEL[result.status] ?? result.status}{result.detail ? ` · ${result.detail}` : ""}
+          {BAILEYS.health.status}: {result.status === "error" ? strings.status.error : (BAILEYS.status[result.status as keyof typeof BAILEYS.status] ?? BAILEYS.status.unknown)}
+          {result.detail ? ` · ${result.detail}` : ""}
         </span>
       )}
     </div>

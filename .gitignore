@@ -41,3 +41,12 @@ coverage/
 # pnpm
 node_modules/
 .pnpm-store/
+
+# Cola de historial local
+*.sqlite
+
+# Secreto del simulador de historial (apps/gateway-baileys/sim)
+apps/gateway-baileys/sim/.seed.json
+
+# Base PGlite local del lanzador (datos de la app, no versionar)
+.pglite-data/

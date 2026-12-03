@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import type { ConversationItem, MessageItem, Automode } from "./three-column-inbox";
+import { MessageMedia } from "@/components/history/message-media";
+import { useOlderHistory } from "@/lib/history/use-older-history";
+import { DISPLAY_TIME_ZONE, dayHeading, timelineWithDaySeparators } from "@/lib/history/day-groups";
 
 interface ConversationViewProps {
   conversation: ConversationItem;
@@ -20,6 +23,11 @@ interface ConversationViewProps {
   onToggleAutomode: (id: string, automode: Automode) => void;
   onAssign: (id: string) => void;
   onDismissConflict: (id: string) => void;
+  /**
+   * Página anterior de mensajes por cursor. Devuelve `false` si ya no quedan. Sin este prop no hay
+   * paginación (la conversación carga sus mensajes completos); ver lib/history/use-older-history.ts.
+   */
+  onLoadOlder?: () => Promise<boolean>;
 }
 
 export function ConversationView({
@@ -34,16 +42,25 @@ export function ConversationView({
   onToggleAutomode,
   onAssign,
   onDismissConflict,
+  onLoadOlder,
 }: ConversationViewProps) {
   const [inputValue, setInputValue] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
   const windowClosed = conversation.windowStatus === "closed";
   const aiStepMessage = [...messages].reverse().find((m) => m.aiStep);
+  const lastMessageId = messages.at(-1)?.id;
+  const { loading: loadingOlder } = useOlderHistory({ containerRef: messageListRef, loadOlder: onLoadOlder });
+  const now = new Date();
+  const timeline = timelineWithDaySeparators(
+    messages.filter((m) => !(m.aiStep && !m.text)),
+    DISPLAY_TIME_ZONE,
+  );
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
-  }, [messages]);
+  }, [lastMessageId]);
 
   const handleSend = (e: FormEvent) => {
     e.preventDefault();
@@ -104,18 +121,29 @@ export function ConversationView({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4" data-testid="message-list">
+      <div ref={messageListRef} className="min-h-0 flex-1 overflow-y-auto p-4" data-testid="message-list">
         <div className="flex flex-col gap-4">
-          {messages
-            .filter((m) => !(m.aiStep && !m.text))
-            .map((msg) => (
-            <MessageBubble
-              key={msg.id}
-              message={msg}
-              onRetry={() => onRetryMessage(msg.id)}
-              onDraftDecision={(decision) => onDraftDecision(msg.id, decision)}
-            />
-          ))}
+          {loadingOlder && (
+            <p role="status" className="text-center text-xs text-muted-foreground">
+              {strings.conversation.loadingOlder}
+            </p>
+          )}
+          {timeline.map((item) =>
+            item.kind === "separator" ? (
+              <div key={item.key} role="separator" aria-label={dayHeading(item.at, now, strings.conversation.dayLabel)} className="flex items-center gap-3 text-xs text-muted-foreground">
+                <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                <span>{dayHeading(item.at, now, strings.conversation.dayLabel)}</span>
+                <span aria-hidden="true" className="h-px flex-1 bg-border" />
+              </div>
+            ) : (
+              <MessageBubble
+                key={item.key}
+                message={item.message}
+                onRetry={() => onRetryMessage(item.message.id)}
+                onDraftDecision={(decision) => onDraftDecision(item.message.id, decision)}
+              />
+            ),
+          )}
           <div ref={messagesEndRef} />
         </div>
       </div>
@@ -217,7 +245,16 @@ function MessageBubble({
             : "rounded-tl-none bg-secondary text-secondary-foreground",
         )}
       >
-        <p>{message.text}</p>
+        {message.quote && (
+          <div className="mb-2 rounded-md border-l-2 border-current bg-background/20 px-2 py-1 text-xs">
+            <span className="block font-medium">{strings.conversation.quoteOf}</span>
+            <span className="block truncate">{message.quote.text ?? strings.conversation.quoteUnavailable}</span>
+          </div>
+        )}
+
+        {message.media && <div className="mb-1"><MessageMedia media={message.media} /></div>}
+
+        {message.text && <p>{message.text}</p>}
 
         {message.draftStatus === "pending" && (
           <div className="mt-2 space-y-2 rounded-md border border-muted bg-muted/30 p-2 text-destructive">

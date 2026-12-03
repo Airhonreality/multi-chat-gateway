@@ -18,11 +18,16 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
     return method === "GET" ? handlers.GET(request as never) : handlers.POST(request as never);
   } catch (error) {
     // Configuración incompleta o base no disponible: el acceso no está disponible (503), sin detalles al cliente.
+    const notConfigured = error instanceof AuthNotConfiguredError;
     logger.error("auth.route_unavailable", {
-      reason: error instanceof AuthNotConfiguredError ? "not_configured" : "error",
+      reason: notConfigured ? "not_configured" : "error",
       message: error instanceof Error ? error.message : String(error),
     });
-    return NextResponse.json({ error: { code: "AUTH_NOT_CONFIGURED", message: "Acceso no disponible" } }, { status: 503 });
+    // `reason` distingue la causa para el formulario sin exponer detalles internos.
+    return NextResponse.json(
+      { error: { code: "AUTH_NOT_CONFIGURED", reason: notConfigured ? "not_configured" : "database", message: "Acceso no disponible" } },
+      { status: 503 },
+    );
   }
 }
 

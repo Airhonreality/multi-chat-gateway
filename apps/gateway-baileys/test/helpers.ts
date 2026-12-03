@@ -1,0 +1,185 @@
+import pino from "pino";
+import { vi, type Mock } from "vitest";
+
+/** Mock permisivo: los tipos exactos los fija la interfaz que implementa. */
+type M = Mock<(...args: any[]) => any>;
+import type { WAMessage, WAMessageKey } from "@whiskeysockets/baileys";
+import type { HistoryConfig } from "../src/config";
+import type { HistoryCore } from "../src/protocol";
+import type { HistoryNetwork } from "../src/history/service";
+import { HistoryService } from "../src/history/service";
+import type { ObjectUploader } from "../src/history/media";
+import { HistoryStore } from "../src/history/store";
+import type { HistoryEventV2, HistoryProgress } from "@agency/contracts";
+
+export const ORG = "11111111-1111-4111-8111-111111111111";
+export const CHANNEL = "22222222-2222-4222-8222-222222222222";
+export const GROUP = "120363000000000000@g.us";
+export const CONTACT = "5215512345678@s.whatsapp.net";
+
+/** Configuración de pruebas: sin pausas ni backoff real, para que drain() procese todo de inmediato. */
+export const TEST_CONFIG: HistoryConfig = {
+  enabled: true,
+  chatConcurrency: 1,
+  mediaConcurrency: 3,
+  blockSize: 50,
+  pauseMinMs: 0,
+  pauseMaxMs: 0,
+  maxMessagesPerChat: 0,
+  maxAttempts: 3,
+  backoffBaseMs: 1_000,
+  backoffMaxMs: 60_000,
+  responseTimeoutMs: 40,
+  maxMediaBytes: 1024 * 1024,
+  disconnectLimit: 3,
+  disconnectWindowMs: 60_000,
+};
+
+export function silentLogger() {
+  return pino({ level: "silent" });
+}
+
+export interface FakeCore extends HistoryCore {
+  posted: HistoryEventV2[];
+  progress: HistoryProgress[];
+  postHistory: M;
+  planMedia: M;
+  completeMedia: M;
+  abortMedia: M;
+  postProgress: M;
+}
+
+export function fakeCore(): FakeCore {
+  const posted: HistoryEventV2[] = [];
+  const progress: HistoryProgress[] = [];
+  const core = {
+    posted,
+    progress,
+    postHistory: vi.fn(async (event: HistoryEventV2) => {
+      posted.push(event);
+    }),
+    planMedia: vi.fn(async (request: { sha256: string }) => ({
+      objectKey: `media/${ORG}/${request.sha256}`,
+      alreadyStored: false,
+      mode: "direct" as const,
+      uploadId: null,
+      partSize: null,
+      parts: [{ partNumber: 1, url: "https://storage.test/part-1", expiresAt: "2030-01-01T00:00:00.000Z" }],
+    })),
+    completeMedia: vi.fn(async () => undefined),
+    abortMedia: vi.fn(async () => undefined),
+    postProgress: vi.fn(async (p: HistoryProgress) => {
+      progress.push(p);
+    }),
+  };
+  return core as FakeCore;
+}
+
+export interface FakeNet extends HistoryNetwork {
+  isConnected: boolean;
+  fetchOlder: M;
+  downloadMedia: M;
+  requestPlaceholderResend: M;
+}
+
+export function fakeNet(): FakeNet {
+  return {
+    isConnected: true,
+    fetchOlder: vi.fn(async (_key: WAMessageKey, _ts: number, _count: number) => "req-default"),
+    downloadMedia: vi.fn(async () => Buffer.from("contenido de prueba")),
+    requestPlaceholderResend: vi.fn(async () => undefined),
+  } as unknown as FakeNet;
+}
+
+export function fakeUploader(): ObjectUploader & { put: M } {
+  return { put: vi.fn(async () => ({ etag: '"etag-1"' })) };
+}
+
+export interface Harness {
+  service: HistoryService;
+  store: HistoryStore;
+  core: FakeCore;
+  net: FakeNet;
+  uploader: ReturnType<typeof fakeUploader>;
+  setNow: (ms: number) => void;
+  advance: (ms: number) => void;
+}
+
+export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: string; realSleep?: boolean } = {}): Harness {
+  const store = new HistoryStore(options.file ?? ":memory:");
+  const core = fakeCore();
+  const net = fakeNet();
+  const uploader = fakeUploader();
+  let clock = 1_750_000_000_000;
+  const service = new HistoryService({
+    store,
+    core,
+    net,
+    uploader,
+    config: { ...TEST_CONFIG, ...options.config },
+    organizationId: ORG,
+    channelId: CHANNEL,
+    logger: silentLogger(),
+    now: () => clock,
+    // Los lanes usan sleep en bucle: con sleep vacío bloquearían el event loop. Con realSleep, esperas cortas.
+    sleep: options.realSleep ? (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))) : async () => undefined,
+    random: () => 0.5,
+    progressIntervalMs: 1_000_000,
+  });
+  return {
+    service,
+    store,
+    core,
+    net,
+    uploader,
+    setNow: (ms) => {
+      clock = ms;
+    },
+    advance: (ms) => {
+      clock += ms;
+    },
+  };
+}
+
+/** Construye un WAMessage mínimo. `seconds` es el timestamp de WhatsApp (segundos). */
+export function waMessage(params: {
+  id: string;
+  jid?: string;
+  fromMe?: boolean;
+  participant?: string;
+  pushName?: string;
+  seconds?: number;
+  message?: Record<string, unknown> | null;
+  stubType?: number;
+  stubParams?: string[];
+}): WAMessage {
+  const base = {
+    key: {
+      remoteJid: params.jid ?? CONTACT,
+      fromMe: params.fromMe ?? false,
+      id: params.id,
+      ...(params.participant ? { participant: params.participant } : {}),
+    },
+    messageTimestamp: params.seconds ?? 1_700_000_000,
+    ...(params.pushName ? { pushName: params.pushName } : {}),
+    ...(params.stubType !== undefined ? { messageStubType: params.stubType } : {}),
+    ...(params.stubParams ? { messageStubParameters: params.stubParams } : {}),
+  };
+  return { ...base, message: params.message ?? undefined } as unknown as WAMessage;
+}
+
+/** Batch de historial (sincronización inicial o ON_DEMAND). */
+export function syncBatch(params: {
+  messages: WAMessage[];
+  chats?: Array<{ id: string; name?: string | null }>;
+  isLatest?: boolean;
+  onDemandSessionId?: string;
+}) {
+  return {
+    syncType: params.onDemandSessionId ? 6 : 3,
+    isLatest: params.isLatest ?? false,
+    chats: params.chats ?? [],
+    messages: params.messages,
+    peerDataRequestSessionId: params.onDemandSessionId ?? null,
+  };
+}

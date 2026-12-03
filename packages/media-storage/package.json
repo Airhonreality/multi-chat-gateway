@@ -1,0 +1,29 @@
+{
+  "name": "@agency/media-storage",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@agency/contracts": "workspace:*",
+    "@agency/core": "workspace:*",
+    "@aws-sdk/client-s3": "3.1182.0",
+    "@aws-sdk/s3-request-presigner": "3.1182.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "aws-sdk-client-mock": "4.1.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "eslint": "catalog:",
+    "@eslint/js": "10.0.1",
+    "typescript-eslint": "catalog:",
+    "@types/node": "catalog:"
+  }
+}

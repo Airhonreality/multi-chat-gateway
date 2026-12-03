@@ -87,6 +87,11 @@ export function ConversationList({
                     >
                       {conv.preview}
                     </span>
+                    {conv.historyState !== undefined && conv.historyState !== "complete" && (
+                      <Badge variant="outline" className="shrink-0 px-2 text-[10px]">
+                        {strings.history.badgePartial}
+                      </Badge>
+                    )}
                     {conv.unreadCount > 0 && (
                       <span
                         aria-label={strings.inbox.unreadLabel}

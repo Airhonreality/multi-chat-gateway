@@ -17,12 +17,12 @@ No existe servicio central ni base compartida. El upstream publica código, migr
 
 **Consecuencia para el diseño:** `organization_id` se conserva en todas las tablas por si una instancia gestiona varias marcas, pero la separación entre clientes ya no depende de la base de datos. RLS queda como defensa en profundidad dentro de la instancia.
 
-### 1.1 Arranque local (doble clic, puerto 3417)
+### 1.1 Arranque local (doble clic, puerto 50298)
 
-Para usar la app en el propio equipo sin terminal ni Docker. Puerto propio **3417** (no el 3000 de Next).
+Para usar la app en el propio equipo sin terminal ni Docker. Puerto propio **50298** (no el 3000 de Next).
 
 - **Lanzador:** `scripts/launcher/multichatgateway.sh`. Acceso directo: `bash scripts/launcher/install-desktop.sh` (menú de aplicaciones y escritorio).
-- **Primera vez:** genera solo las claves que falten en `apps/web/.env.local` (sin mostrarlas), instala dependencias si faltan, aplica las migraciones a la base PGlite de `.pglite-data/` y pide **solo correo y contraseña** del propietario (mínimo 12 caracteres). Después arranca la app y abre `http://localhost:3417/acceso`. No usa `/setup`.
+- **Primera vez:** genera solo las claves que falten en `apps/web/.env.local` (sin mostrarlas), instala dependencias si faltan, aplica las migraciones a la base PGlite de `.pglite-data/` y pide **solo correo y contraseña** del propietario (mínimo 12 caracteres). Después arranca la app y abre `http://localhost:50298/acceso`. No usa `/setup`.
 - **Siguientes veces:** no pide nada; si la app ya responde en el puerto, solo abre el navegador.
 - **Parada:** Ctrl+C en la ventana del lanzador, o `scripts/launcher/multichatgateway.sh --stop`.
 - **Log:** `~/.local/state/multichatgateway/app.log`.

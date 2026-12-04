@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
    - HOME, MCG_ROOT, MCG_STATE_DIR y MCG_DATA_DIR en carpetas temporales (nunca tu .env.local ni tu base);
    - un `pnpm` simulado en $HOME/.local/bin que hace de la instalación (estado y propietario);
    - procesos de prueba que se paran solo por su PID. Nunca se usa pkill ni se toca el puerto 3000.
-   El puerto 3417 del lanzador debe estar libre; si no lo está, los casos que lo usan se omiten. */
+   El puerto 50298 del lanzador debe estar libre; si no lo está, los casos que lo usan se omiten. */
 
 const SCRIPT = fileURLToPath(new URL("../../../../scripts/launcher/multichatgateway.sh", import.meta.url));
-const APP_PORT = 3417;
+const APP_PORT = 50298;
 const CORREO = "ana@dominio.es";
 const CLAVE = "clave-valida-123";
 

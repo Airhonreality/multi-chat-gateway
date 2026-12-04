@@ -16,7 +16,7 @@ umask 077
 # Un acceso directo de escritorio no siempre hereda el PATH de la terminal: añadimos las rutas habituales de pnpm.
 export PATH="$HOME/.local/bin:$HOME/.local/share/pnpm:/usr/local/bin:$PATH"
 
-APP_PORT=3417
+APP_PORT=50298
 APP_URL="http://localhost:${APP_PORT}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

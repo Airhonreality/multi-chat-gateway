@@ -29,7 +29,7 @@ Plan de examen de calidad para la app de mensajería multicanal: lanzador local,
 | LAU-03 | Instalación pendiente | Contraseña de 11 caracteres | Aviso de mínimo 12 y vuelve a pedir. No crea propietario | P0 | Sí (unit) | |
 | LAU-04 | Instalación pendiente | Contraseña y repetición distintas | "Las contraseñas no coinciden" y vuelve a pedir | P0 | Sí (unit) | |
 | LAU-05 | Propietario ya creado (estado `completed`) | Segunda ejecución | No pide correo ni contraseña | P0 | Sí (unit) | |
-| LAU-06 | Puerto 3417 ocupado por otra aplicación HTTP | Ejecutar el lanzador | Aviso claro de que el puerto lo usa otra cosa. No abre el navegador ni dice "ya está en marcha" | P1 | Sí (unit) | Detectado como fallo, ver bugs |
+| LAU-06 | Puerto 50298 ocupado por otra aplicación HTTP | Ejecutar el lanzador | Aviso claro de que el puerto lo usa otra cosa. No abre el navegador ni dice "ya está en marcha" | P1 | Sí (unit) | Detectado como fallo, ver bugs |
 | LAU-07 | App del lanzador ya en marcha (PID vivo y responde) | Ejecutar de nuevo | Abre el navegador sin arrancar otra instancia | P0 | Sí (unit) | Servidor simulado en grupo propio |
 | LAU-08 | App del lanzador en marcha | `--stop` | Detiene el grupo de procesos y borra el PID file | P1 | Sí (unit) | |
 | LAU-09 | Lanzador ejecutado con datos | Revisar `app.log` | No contiene valores de claves, correo ni contraseña | P0 | Sí (unit) | |

@@ -22,7 +22,9 @@ No existe servicio central ni base compartida. El upstream publica código, migr
 Para usar la app en el propio equipo sin terminal ni Docker. Puerto propio **50298** (no el 3000 de Next).
 
 - **Lanzador:** `scripts/launcher/multichatgateway.sh`. Acceso directo: `bash scripts/launcher/install-desktop.sh` (menú de aplicaciones y escritorio).
-- **Primera vez:** genera solo las claves que falten en `apps/web/.env.local` (sin mostrarlas), instala dependencias si faltan, aplica las migraciones a la base PGlite de `.pglite-data/` y pide **solo correo y contraseña** del propietario (mínimo 12 caracteres). Después arranca la app y abre `http://localhost:50298/acceso`. No usa `/setup`.
+- **Primera vez:** el lanzador solo prepara lo técnico: genera las claves que falten en `apps/web/.env.local` (sin mostrarlas), instala dependencias si faltan y aplica las migraciones a la base PGlite de `.pglite-data/`. No pide ningún dato en la terminal. Después arranca la app y abre `http://localhost:50298/`.
+- **Primer uso en el navegador:** mientras la base no tenga ninguna organización, `/` y `/acceso` llevan a `/registro`. Ahí se rellenan el nombre de la organización, tu nombre, el correo y la contraseña (mínimo 12 caracteres). Al crearla se entra con esa cuenta y se llega a `/canales` para enlazar los canales.
+- **Cierre del primer uso:** cuando ya existe una organización, `/registro` no crea otra: redirige a `/acceso` con el aviso "Ya hay una organización en este equipo. Entra con tu correo.", y la API responde 409 sin escribir nada. No hay invitaciones todavía, así que los demás usuarios no se pueden dar de alta desde la app.
 - **Siguientes veces:** no pide nada; si la app ya responde en el puerto, solo abre el navegador.
 - **Parada:** Ctrl+C en la ventana del lanzador, o `scripts/launcher/multichatgateway.sh --stop`.
 - **Log:** `~/.local/state/multichatgateway/app.log`.
@@ -90,7 +92,9 @@ Un secreto rotado en `/canales` puede tardar hasta 30 s en aplicarse en el webho
 
 ---
 
-## 3. Asistente de instalación (`/setup`)
+## 3. Asistente de instalación (`/setup`) (heredado)
+
+El primer uso ya no pasa por `/setup`: la primera organización y su usuario se crean en `/registro` (ver 1.1). `/setup` se conserva por compatibilidad con instalaciones anteriores y para la comprobación de nivel 0 de solo lectura; el lanzador no lo necesita ni pide `SETUP_TOKEN`.
 
 ### 3.1 Estado de instalación
 
@@ -100,7 +104,7 @@ Tabla singleton `installation` (ver `02-datos.md`):
 installation(id = 1, status ∈ {'pending','owner_created','completed'}, completed_at, version)
 ```
 
-Mientras `status ≠ 'completed'`, las rutas `/setup/*` están activas. Al completar, todas responden 404 y `SETUP_TOKEN` deja de aceptarse aunque siga definido.
+`pending` significa que todavía no hay ninguna organización: es la condición del primer uso (`/registro`). `owner_created` es una instalación a medias de versiones anteriores. Mientras `status ≠ 'completed'`, las rutas `/setup/*` están activas. Al completar, todas responden 404 y `SETUP_TOKEN` deja de aceptarse aunque siga definido.
 
 ### 3.2 Pasos
 
@@ -224,11 +228,11 @@ La sesión de WhatsApp se guarda cifrada en el disco del gateway. Si se pierde e
 
 1. Fork del repositorio y conexión con Vercel.
 2. Crear o vincular la base de datos en Neon.
-3. Generar `ENCRYPTION_MASTER_KEY`, `AUTH_SECRET` y `SETUP_TOKEN` con los comandos del `README`.
+3. Generar `ENCRYPTION_MASTER_KEY` y `AUTH_SECRET` con los comandos del `README`.
 4. Guardar la clave maestra en un gestor de contraseñas.
 5. Cargar las variables de nivel 0 en Vercel como sensibles.
 6. Desplegar. Confirmar que las migraciones terminaron.
-7. Abrir `/setup`, introducir `SETUP_TOKEN` y completar los pasos.
+7. Abrir la app: en el primer uso, `/registro` crea la organización y el primer usuario.
 8. Si usa WhatsApp no oficial: instalar el gateway en su máquina o VPS, pegar `GATEWAY_SHARED_SECRET` y escanear el QR.
-9. Retirar `SETUP_TOKEN` de Vercel.
+9. Retirar `SETUP_TOKEN` de Vercel si se había creado (la app ya no lo necesita).
 10. Comprobar `/admin/health`.

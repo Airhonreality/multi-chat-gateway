@@ -1,74 +1,42 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { getRuntime } from "@/lib/runtime";
-import { liveAuthFor } from "@/lib/auth/better-auth";
-import { organizations, memberships } from "@agency/db";
-import { randomUUID } from "node:crypto";
+import { crearPrimeraOrganizacion, primerUso, RegistroPrimerUsoInput } from "@/lib/first-use";
+import { strings } from "@/lib/strings";
 
-const RegisterSchema = z.object({
-  email: z.string().email("Email inválido."),
-  password: z.string().min(12, "La contraseña debe tener al menos 12 caracteres."),
-  name: z.string().min(2, "El nombre debe tener al menos 2 caracteres."),
-  organizationName: z.string().min(2, "El nombre de la organización debe tener al menos 2 caracteres."),
-});
+const COPY = strings.auth;
 
+/**
+ * Primer uso (POST /api/auth/register). Crea la primera organización y su usuario propietario.
+ * Solo mientras no exista ninguna organización: después responde 409 y no crea nada. No hay
+ * invitaciones todavía, así que no hay otra forma de dar de alta usuarios desde la aplicación.
+ */
 export async function POST(request: Request): Promise<Response> {
-  let runtime;
   try {
-    runtime = await getRuntime();
-    if (runtime.mode !== "live") {
+    const estado = await primerUso();
+    if (estado === "no_live") {
       return NextResponse.json({ error: "Registro no disponible en modo mock." }, { status: 400 });
     }
-    const { auth } = liveAuthFor(runtime.container, {
-      AUTH_SECRET: process.env.AUTH_SECRET,
-      APP_URL: process.env.APP_URL,
-    });
+    if (estado === "con_organizacion") {
+      return NextResponse.json({ error: COPY.organizationExists, code: "ORGANIZATION_EXISTS" }, { status: 409 });
+    }
 
-    const body = await request.json();
-    const parsed = RegisterSchema.safeParse(body);
+    const body: unknown = await request.json().catch(() => null);
+    const parsed = RegistroPrimerUsoInput.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues.map((i) => i.message).join(", ") }, { status: 400 });
     }
-    const { email, password, name, organizationName } = parsed.data;
 
-    // Crear usuario y cuenta de credencial en Better Auth.
-    const result = await auth.api.signUpEmail({ body: { email, password, name }, asResponse: false });
-    const userId = result.user.id;
-
-    // Buscar o crear la organización (carga simple: pocas organizaciones por instancia).
-    const db = runtime.container.client.db;
-    const allOrgs = await db.select().from(organizations);
-    const org = allOrgs.find((o) => o.name === organizationName);
-
-    let organizationId: string;
-    if (org) {
-      organizationId = org.id;
-    } else {
-      const [created] = await db
-        .insert(organizations)
-        .values({ id: randomUUID(), name: organizationName, timezone: "UTC" })
-        .returning({ id: organizations.id });
-      organizationId = created.id;
+    const runtime = await getRuntime();
+    if (runtime.mode !== "live") {
+      return NextResponse.json({ error: "Registro no disponible en modo mock." }, { status: 400 });
     }
-
-    // Verificar si ya hay un owner en esta organización.
-    const allMemberships = await db.select().from(memberships);
-    const existingOwner = allMemberships.find(
-      (m) => m.organizationId === organizationId && m.role === "owner",
-    );
-
-    const role = existingOwner ? "agent" : "owner";
-
-    await db.insert(memberships).values({
-      id: randomUUID(),
-      organizationId,
-      userId,
-      role,
-      status: "active",
-    });
-
-    return NextResponse.json({ ok: true, role });
-  } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Error al crear la cuenta." }, { status: 500 });
+    const resultado = await crearPrimeraOrganizacion(runtime.container.instance, parsed.data);
+    if (!resultado.ok) {
+      return NextResponse.json({ error: COPY.organizationExists, code: "ORGANIZATION_EXISTS" }, { status: 409 });
+    }
+    return NextResponse.json({ ok: true });
+  } catch {
+    // Sin detalles internos: pueden llevar rutas o fragmentos de configuración.
+    return NextResponse.json({ error: COPY.registerFallback }, { status: 500 });
   }
 }

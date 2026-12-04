@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getRuntime } from "@/lib/runtime";
+import { destinoSinOrganizacion, primerUso } from "@/lib/first-use";
 import { resolveSession } from "@/lib/auth/session";
 import { decideAccess } from "@/lib/auth/guard";
 import { strings } from "@/lib/strings";
@@ -16,6 +17,9 @@ export default async function Page() {
   const session = await resolveSession(process.env, await headers());
 
   if (runtime.mode === "live") {
+    // Primer uso: sin ninguna organización, la raíz lleva al formulario de /registro.
+    const destino = destinoSinOrganizacion(await primerUso());
+    if (destino) redirect(destino);
     const installation = await runtime.container.instance.getInstallation();
     if (installation?.status !== "completed") redirect("/setup");
     if (decideAccess(session, "inbox:read").allowed) redirect("/inbox");

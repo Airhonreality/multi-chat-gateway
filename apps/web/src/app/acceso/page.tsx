@@ -2,12 +2,14 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { resolveSession } from "@/lib/auth/session";
 import { getRuntime } from "@/lib/runtime";
+import { destinoSinOrganizacion, MOTIVO_ORGANIZACION_EXISTENTE, primerUso } from "@/lib/first-use";
 import { LoginForm } from "./login-form";
 
 /**
  * Página de acceso (E12, hallazgo B). El formulario entra con Better Auth (live). Si ya hay sesión de
  * aplicación, vuelve a la bandeja. No redirige en mock sin sesión: así no hay bucle con /inbox.
- * En live con la instalación sin completar muestra un aviso neutral con enlace a /setup.
+ * En live sin ninguna organización redirige a /registro (primer uso). Con la instalación a medias
+ * (owner_created, herencia del asistente) muestra un aviso neutral con enlace a /setup.
  */
 export const dynamic = "force-dynamic";
 
@@ -30,6 +32,15 @@ async function isInstallationPending(): Promise<boolean> {
   }
 }
 
+/** Si la base no responde, la página sigue mostrando el formulario (el inicio de sesión dará su propio error). */
+async function primerUsoSeguro() {
+  try {
+    return await primerUso();
+  } catch {
+    return "con_organizacion" as const;
+  }
+}
+
 export default async function AccesoPage({
   searchParams,
 }: {
@@ -38,14 +49,17 @@ export default async function AccesoPage({
   const session = await resolveSession(process.env, await headers());
   if (session) redirect("/inbox");
   const params = await searchParams;
-  const installationPending = await isInstallationPending();
   const motivo = Array.isArray(params.motivo) ? params.motivo[0] : params.motivo;
+  const destino = destinoSinOrganizacion(await primerUsoSeguro());
+  if (destino) redirect(destino);
+  const installationPending = await isInstallationPending();
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <LoginForm
         next={safeNext(params.next)}
         installationPending={installationPending}
         sessionExpired={motivo === "caducada"}
+        organizationExists={motivo === MOTIVO_ORGANIZACION_EXISTENTE}
       />
     </div>
   );

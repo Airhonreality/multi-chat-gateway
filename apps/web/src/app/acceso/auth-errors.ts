@@ -85,6 +85,11 @@ export function sessionExpiredNotice(): LoginNotice {
   return { tone: "notice", title: COPY.sessionExpiredTitle, message: COPY.sessionExpired };
 }
 
+/** Aviso de /registro cerrado: ya existe la organización de este equipo. */
+export function organizationExistsNotice(): LoginNotice {
+  return { tone: "notice", title: COPY.organizationExistsTitle, message: COPY.organizationExists };
+}
+
 export interface LoginFieldErrors {
   email?: string;
   password?: string;

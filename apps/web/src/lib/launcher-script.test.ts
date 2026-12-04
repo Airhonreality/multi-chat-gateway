@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 /* Examen QA, sección 1 (lanzador). Ejecuta el script real scripts/launcher/multichatgateway.sh con:
    - HOME, MCG_ROOT, MCG_STATE_DIR y MCG_DATA_DIR en carpetas temporales (nunca tu .env.local ni tu base);
-   - un `pnpm` simulado en $HOME/.local/bin que hace de la instalación (estado y propietario);
+   - un `pnpm` simulado en $HOME/.local/bin que hace de la base (estado y cierre de una instalación a medias).
+   El lanzador no pide correo ni contraseña: el primer usuario se crea en el navegador (/registro).
    - procesos de prueba que se paran solo por su PID. Nunca se usa pkill ni se toca el puerto 3000.
    El puerto 50298 del lanzador debe estar libre; si no lo está, los casos que lo usan se omiten. */
 
@@ -22,16 +23,8 @@ const STUB_PNPM = `#!/usr/bin/env bash
 case "$*" in
   *db:migrate*) exit 0 ;;
   *"launcher-bootstrap.ts status"*) cat "$MCG_TEST_DIR/estado"; exit 0 ;;
-  *"launcher-bootstrap.ts owner"*)
-    IFS= read -r correo || correo=""
-    IFS= read -r clave || clave=""
-    printf '%s\\n' "$correo" >> "$MCG_TEST_DIR/llamadas-owner"
-    printf '%s\\n' "$clave" >> "$MCG_TEST_DIR/claves-recibidas"
-    [[ "$correo" == *@*.* ]] || exit 3
-    (( \${#clave} >= 12 && \${#clave} <= 256 )) || exit 3
-    echo completed > "$MCG_TEST_DIR/estado"
-    exit 0 ;;
-  *"launcher-bootstrap.ts finish"*) echo completed > "$MCG_TEST_DIR/estado"; exit 0 ;;
+  *"launcher-bootstrap.ts owner"*) printf 'owner\\n' >> "$MCG_TEST_DIR/llamadas-pnpm"; exit 4 ;;
+  *"launcher-bootstrap.ts finish"*) printf 'finish\\n' >> "$MCG_TEST_DIR/llamadas-pnpm"; echo completed > "$MCG_TEST_DIR/estado"; exit 0 ;;
 esac
 exit 0
 `;
@@ -105,10 +98,6 @@ function leerLineas(path: string): string[] {
   return readFileSync(path, "utf8").split("\n").filter((l) => l !== "");
 }
 
-function llamadasOwner(): string[] {
-  return leerLineas(join(sandbox.testDir, "llamadas-owner"));
-}
-
 function leerEnv(): string {
   return readFileSync(join(sandbox.root, "apps", "web", ".env.local"), "utf8");
 }
@@ -180,78 +169,71 @@ afterEach(() => {
   rmSync(sandbox.dir, { recursive: true, force: true });
 });
 
-describe("Lanzador · primera ejecución (LAU-01 a LAU-04)", () => {
-  it("LAU-01 pide solo correo, contraseña y su repetición, y crea el propietario", () => {
-    // Con tubería `read -p` no imprime el texto del aviso: se comprueba por lo que llega al propietario.
-    const res = runLauncher([], { stdin: `${CORREO}\n${CLAVE}\n${CLAVE}\n`, stopAfter: "owner" });
+describe("Lanzador · primer uso sin terminal (LAU-01 a LAU-04)", () => {
+  it("LAU-01 no pide correo ni contraseña en la terminal y prepara la base con la instalación pendiente", () => {
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
-    expect(llamadasOwner()).toEqual([CORREO]);
-    expect(leerLineas(join(sandbox.testDir, "claves-recibidas"))).toEqual([CLAVE]);
+    const salida = res.stdout + res.stderr;
+    expect(salida).not.toMatch(/Correo|Contraseña|Repite/);
+    expect(salida).toContain("la primera organización se crea en el navegador");
+    expect(leerLineas(join(sandbox.testDir, "llamadas-pnpm"))).toEqual([]);
   });
 
-  it("LAU-02 un correo sin formato válido se rechaza y vuelve a pedirlo", () => {
-    const res = runLauncher([], {
-      stdin: `ana-sin-arroba\n${CLAVE}\n${CLAVE}\n${CORREO}\n${CLAVE}\n${CLAVE}\n`,
-      stopAfter: "owner",
-    });
+  it("LAU-02 no genera SETUP_TOKEN ni lo deja en la configuración", () => {
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout + res.stderr).toContain("Revisa los datos");
-    expect(llamadasOwner()).toEqual(["ana-sin-arroba", CORREO]);
+    expect(leerEnv()).not.toContain("SETUP_TOKEN");
+    expect(valorEnv("ENCRYPTION_MASTER_KEY").length).toBeGreaterThan(20);
   });
 
-  it("LAU-03 contraseña de menos de 12 caracteres: se rechaza sin llegar al propietario", () => {
-    const res = runLauncher([], {
-      stdin: `${CORREO}\ncorta-1234\ncorta-1234\n${CORREO}\n${CLAVE}\n${CLAVE}\n`,
-      stopAfter: "owner",
-    });
+  it("LAU-03 una instalación a medias (owner_created) se cierra sin pedir datos", () => {
+    writeFileSync(join(sandbox.testDir, "estado"), "owner_created\n");
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout + res.stderr).toContain("al menos 12 caracteres");
-    expect(llamadasOwner()).toEqual([CORREO]);
-    expect(leerLineas(join(sandbox.testDir, "claves-recibidas"))).toEqual([CLAVE]);
+    expect(res.stdout + res.stderr).not.toMatch(/Correo|Contraseña/);
+    expect(leerLineas(join(sandbox.testDir, "llamadas-pnpm"))).toEqual(["finish"]);
+    expect(readFileSync(join(sandbox.testDir, "estado"), "utf8").trim()).toBe("completed");
   });
 
-  it("LAU-04 contraseña repetida distinta: se avisa y no se crea nada", () => {
-    const res = runLauncher([], {
-      stdin: `${CORREO}\n${CLAVE}\nclave-otra-456\n${CORREO}\n${CLAVE}\n${CLAVE}\n`,
-      stopAfter: "owner",
-    });
+  it("LAU-04 la base sin organización no se considera un fallo del lanzador", () => {
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout + res.stderr).toContain("no coinciden");
-    expect(llamadasOwner()).toEqual([CORREO]);
+    expect(res.stdout + res.stderr).not.toMatch(/no quedó lista/);
   });
 });
 
 describe("Lanzador · segunda ejecución y secretos (LAU-05, LAU-09, LAU-10)", () => {
-  it("LAU-05 con propietario ya creado no pide nada", () => {
+  it("LAU-05 con la instalación completa no pide nada", () => {
     writeFileSync(join(sandbox.testDir, "estado"), "completed\n");
-    const res = runLauncher([], { stdin: "", stopAfter: "owner" });
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout + res.stderr).not.toContain("Correo:");
-    expect(llamadasOwner()).toEqual([]);
+    expect(res.stdout + res.stderr).not.toMatch(/Correo|Contraseña/);
+    expect(leerLineas(join(sandbox.testDir, "llamadas-pnpm"))).toEqual([]);
   });
 
   it("LAU-09 ni la salida ni el log contienen secretos, correo ni contraseña", () => {
-    const res = runLauncher([], { stdin: `${CORREO}\n${CLAVE}\n${CLAVE}\n`, stopAfter: "owner" });
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
     const log = leerLineas(join(sandbox.state, "app.log")).join("\n");
     const todo = `${res.stdout}\n${res.stderr}\n${log}`;
     expect(valorEnv("ENCRYPTION_MASTER_KEY").length).toBeGreaterThan(20);
-    for (const secreto of [valorEnv("ENCRYPTION_MASTER_KEY"), valorEnv("AUTH_SECRET"), valorEnv("SETUP_TOKEN"), CLAVE, CORREO]) {
+    expect(valorEnv("AUTH_SECRET").length).toBeGreaterThan(20);
+    for (const secreto of [valorEnv("ENCRYPTION_MASTER_KEY"), valorEnv("AUTH_SECRET"), CLAVE, CORREO]) {
       expect(todo.includes(secreto), "un secreto aparece en la salida o en el log").toBe(false);
     }
   });
 
   it("LAU-10 .env.local en 600 y el directorio de estado en 700", () => {
-    const res = runLauncher([], { stdin: `${CORREO}\n${CLAVE}\n${CLAVE}\n`, stopAfter: "owner" });
+    const res = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(res.status, res.stderr).toBe(0);
     expect(statSync(join(sandbox.root, "apps", "web", ".env.local")).mode & 0o777).toBe(0o600);
     expect(statSync(sandbox.state).mode & 0o777).toBe(0o700);
   });
 
   it("las claves generadas no cambian en una segunda ejecución", () => {
-    runLauncher([], { stdin: `${CORREO}\n${CLAVE}\n${CLAVE}\n`, stopAfter: "owner" });
+    runLauncher([], { stdin: "", stopAfter: "base" });
     const primera = valorEnv("ENCRYPTION_MASTER_KEY");
-    const segunda = runLauncher([], { stdin: "", stopAfter: "owner" });
+    const segunda = runLauncher([], { stdin: "", stopAfter: "base" });
     expect(segunda.status, segunda.stderr).toBe(0);
     expect(valorEnv("ENCRYPTION_MASTER_KEY")).toBe(primera);
   });
@@ -281,7 +263,7 @@ describe("Lanzador · puerto y procesos (LAU-06 a LAU-08, LAU-11)", () => {
       const res = await runLauncherAsync([]);
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout).toContain("ya está en marcha");
-      expect(llamadasOwner()).toEqual([]);
+      expect(leerLineas(join(sandbox.testDir, "llamadas-pnpm"))).toEqual([]);
     } finally {
       await cerrar(servidor);
       process.kill(-pid, "SIGTERM");

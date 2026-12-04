@@ -11,6 +11,7 @@ import { strings } from "@/lib/strings";
 import {
   describeSignInFailure,
   installationPendingNotice,
+  organizationExistsNotice,
   sessionExpiredNotice,
   validateLoginFields,
   type LoginFieldErrors,
@@ -49,10 +50,12 @@ export function LoginForm({
   next,
   installationPending = false,
   sessionExpired = false,
+  organizationExists = false,
 }: {
   next: string;
   installationPending?: boolean;
   sessionExpired?: boolean;
+  organizationExists?: boolean;
 }) {
   const [notice, setNotice] = useState<LoginNotice | null>(null);
   const [fieldErrors, setFieldErrors] = useState<LoginFieldErrors>({});
@@ -102,6 +105,7 @@ export function LoginForm({
       <div className="p-6 sm:p-8">
         <CardTitle className="mb-6 text-center">{COPY.loginTitle}</CardTitle>
         <form method="post" onSubmit={onSubmit} noValidate aria-label={COPY.loginFormLabel} className="space-y-4">
+          {organizationExists ? <NoticeBox notice={organizationExistsNotice()} /> : null}
           {installationPending ? <NoticeBox notice={installationPendingNotice()} /> : null}
           {sessionExpired && !notice ? (
             <NoticeBox notice={sessionExpiredNotice()} />

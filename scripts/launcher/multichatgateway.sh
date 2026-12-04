@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # MultiChat Gateway: lanzador local (pensado para doble clic en el escritorio).
 #
-#   multichatgateway.sh             Arranca la app y abre el navegador en /acceso.
-#                                   La primera vez pide solo correo y contraseña del propietario.
+#   multichatgateway.sh             Prepara lo técnico, arranca la app y abre el navegador en /.
+#                                   La primera vez, la app muestra en el navegador el formulario de
+#                                   primer uso (organización, tu nombre, correo y contraseña).
 #   multichatgateway.sh --stop      Detiene la app que arrancó este lanzador.
 #   multichatgateway.sh --status    Indica si la app está en marcha.
 #   multichatgateway.sh --dry-run   Muestra qué haría con el estado actual. No cambia nada.
 #
 # Variables de prueba (no hacen falta en uso normal): MCG_ROOT, MCG_DATA_DIR, MCG_STATE_DIR,
-# MCG_NO_BROWSER=1, MCG_NO_WAIT=1 (no espera a Ctrl+C), MCG_STOP_AFTER=env|deps|owner.
+# MCG_NO_BROWSER=1, MCG_NO_WAIT=1 (no espera a Ctrl+C), MCG_STOP_AFTER=env|deps|base.
+# El lanzador no pide ningún dato personal: el correo y la contraseña se piden en el navegador.
 
 set -uo pipefail
 umask 077
@@ -18,6 +20,7 @@ export PATH="$HOME/.local/bin:$HOME/.local/share/pnpm:/usr/local/bin:$PATH"
 
 APP_PORT=50298
 APP_URL="http://localhost:${APP_PORT}"
+APP_HOME="$APP_URL/"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${MCG_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}"
@@ -47,9 +50,9 @@ app_responde() { curl -s -o /dev/null --max-time 4 "$APP_URL/acceso"; }
 abrir_navegador() {
   if [[ -n "${MCG_NO_BROWSER:-}" ]]; then return 0; fi
   if command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$APP_URL/acceso" >/dev/null 2>&1 &
+    xdg-open "$APP_HOME" >/dev/null 2>&1 &
   else
-    info "Abre tu navegador en: $APP_URL/acceso"
+    info "Abre tu navegador en: $APP_HOME"
   fi
 }
 
@@ -64,7 +67,6 @@ valor_de() {
 valor_nuevo() {
   case "$1" in
     ENCRYPTION_MASTER_KEY | AUTH_SECRET) openssl rand -base64 32 ;;
-    SETUP_TOKEN) openssl rand -hex 32 ;;
     INNGEST_SIGNING_KEY) printf 'local-%s' "$(openssl rand -hex 32)" ;;
     INNGEST_EVENT_KEY | ABLY_API_KEY | ABLY_PUBLIC_KEY | ABLY_SECRET) printf 'local-%s' "$(openssl rand -hex 16)" ;;
     DATABASE_URL) printf 'pglite://sin-uso-local' ;;
@@ -111,7 +113,7 @@ bootstrap() {
 lista_faltantes() {
   local k
   for k in DATA_MODE CHANNEL_MODE NODE_ENV APP_URL DATABASE_URL DB_DRIVER PGLITE_DATA_DIR REALTIME_MODE \
-    ENCRYPTION_MASTER_KEY AUTH_SECRET SETUP_TOKEN INNGEST_SIGNING_KEY INNGEST_EVENT_KEY \
+    ENCRYPTION_MASTER_KEY AUTH_SECRET INNGEST_SIGNING_KEY INNGEST_EVENT_KEY \
     ABLY_API_KEY ABLY_PUBLIC_KEY ABLY_SECRET; do
     [[ -n "$(valor_de "$k")" ]] || printf '%s\n' "$k"
   done
@@ -167,7 +169,7 @@ modo_parar() {
 
 modo_estado() {
   if servidor_vivo && app_responde; then
-    info "App en marcha: $APP_URL/acceso"
+    info "App en marcha: $APP_HOME"
   elif app_responde; then
     info "Hay algo respondiendo en $APP_URL (no lo arrancó este lanzador)."
   else
@@ -248,57 +250,28 @@ aplicar_migraciones() {
     || { error "No se pudo preparar la base local. Revisa $LOG_FILE"; exit 1; }
 }
 
-crear_propietario() {
-  info ""
-  info "Primera vez: crea el propietario de la aplicación."
-  info "Solo necesitas un correo y una contraseña (mínimo 12 caracteres)."
-  local correo clave repite
-  while true; do
-    read -r -p "Correo: " correo || { error "No se recibió el correo."; exit 1; }
-    read -r -s -p "Contraseña: " clave || { echo; error "No se recibió la contraseña."; exit 1; }
-    echo
-    read -r -s -p "Repite la contraseña: " repite || { echo; error "No se recibió la contraseña."; exit 1; }
-    echo
-    if [[ "$clave" != "$repite" ]]; then
-      aviso "Las contraseñas no coinciden. Vuelve a escribirlas."
-      continue
-    fi
-    if (( ${#clave} < 12 )); then
-      aviso "La contraseña tiene al menos 12 caracteres. Vuelve a intentarlo."
-      continue
-    fi
-    local codigo=0
-    printf '%s\n%s\n' "$correo" "$clave" | bootstrap owner >/dev/null || codigo=$?
-    unset clave repite
-    case "$codigo" in
-      0) info "Propietario creado. La instalación está completa."; return 0 ;;
-      3) aviso "Revisa los datos (el correo debe ser válido y la contraseña tener 12 a 256 caracteres)." ;;
-      4) info "La instalación ya tenía propietario."; return 0 ;;
-      *) error "No se pudo crear el propietario. Revisa $LOG_FILE"; exit 1 ;;
-    esac
-  done
-}
-
+# Solo lo técnico: base local migrada. El primer uso (organización y primer usuario) lo hace la app en el
+# navegador (/registro). Estado "pending" = todavía sin organización: es un estado correcto aquí.
 preparar_instalacion() {
   aplicar_migraciones
   local estado
   estado="$(estado_instalacion)"
   case "$estado" in
     pending)
-      crear_propietario
-      estado="$(estado_instalacion)"
+      info "Primer uso: la primera organización se crea en el navegador."
       ;;
     owner_created)
+      # Instalación a medias de versiones anteriores del asistente: se cierra sin pedir datos.
       info "Terminando la instalación pendiente..."
       bootstrap finish >/dev/null || { error "No se pudo terminar la instalación. Revisa $LOG_FILE"; exit 1; }
       estado="completed"
       ;;
   esac
-  if [[ "$estado" != "completed" ]]; then
-    error "La instalación no quedó completa (estado: ${estado:-desconocido}). Revisa $LOG_FILE"
+  if [[ "$estado" != "completed" && "$estado" != "pending" ]]; then
+    error "La base local no quedó lista (estado: ${estado:-desconocido}). Revisa $LOG_FILE"
     exit 1
   fi
-  pare_si owner
+  pare_si base
 }
 
 arrancar_servidor() {
@@ -325,7 +298,7 @@ arrancar_servidor() {
       exit 1
     fi
     if app_responde; then
-      info "App lista: $APP_URL/acceso"
+      info "App lista: $APP_HOME"
       return 0
     fi
     sleep 1

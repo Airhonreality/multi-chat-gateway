@@ -24,18 +24,18 @@ Plan de examen de calidad para la app de mensajería multicanal: lanzador local,
 
 | ID | Precondición | Pasos | Resultado esperado | Prio | Automatizado | Notas |
 |---|---|---|---|---|---|---|
-| LAU-01 | Sin `apps/web/.env.local` ni base local | Ejecutar el lanzador con correo y contraseña por stdin | Pide solo correo, contraseña y repetición. No pide nada más | P0 | Sí (unit) | Stdin, `MCG_NO_BROWSER`, `MCG_NO_WAIT`. Lento por migraciones |
-| LAU-02 | Instalación pendiente | Introducir un correo inválido | Aviso y vuelve a pedir el correo. No crea propietario | P0 | Sí (unit) | Código de salida 3 de `launcher-bootstrap` |
-| LAU-03 | Instalación pendiente | Contraseña de 11 caracteres | Aviso de mínimo 12 y vuelve a pedir. No crea propietario | P0 | Sí (unit) | |
-| LAU-04 | Instalación pendiente | Contraseña y repetición distintas | "Las contraseñas no coinciden" y vuelve a pedir | P0 | Sí (unit) | |
-| LAU-05 | Propietario ya creado (estado `completed`) | Segunda ejecución | No pide correo ni contraseña | P0 | Sí (unit) | |
+| LAU-01 | Sin `apps/web/.env.local` ni base local | Ejecutar el lanzador sin entrada | No pide correo, contraseña ni nada más en la terminal. Prepara la base con la instalación `pending` | P0 | Sí (unit) | `MCG_NO_BROWSER`, `MCG_NO_WAIT`, `MCG_STOP_AFTER=base` |
+| LAU-02 | Sin `apps/web/.env.local` | Ejecutar el lanzador | No genera `SETUP_TOKEN` | P0 | Sí (unit) | |
+| LAU-03 | Instalación a medias (`owner_created`) | Ejecutar el lanzador | Cierra la instalación sin pedir datos | P1 | Sí (unit) | Herencia de versiones anteriores |
+| LAU-04 | Base con `pending` | Ejecutar el lanzador | No falla: el primer uso es en el navegador | P0 | Sí (unit) | |
+| LAU-05 | Instalación completa (`completed`) | Segunda ejecución | No pide nada | P0 | Sí (unit) | |
 | LAU-06 | Puerto 50298 ocupado por otra aplicación HTTP | Ejecutar el lanzador | Aviso claro de que el puerto lo usa otra cosa. No abre el navegador ni dice "ya está en marcha" | P1 | Sí (unit) | Detectado como fallo, ver bugs |
 | LAU-07 | App del lanzador ya en marcha (PID vivo y responde) | Ejecutar de nuevo | Abre el navegador sin arrancar otra instancia | P0 | Sí (unit) | Servidor simulado en grupo propio |
 | LAU-08 | App del lanzador en marcha | `--stop` | Detiene el grupo de procesos y borra el PID file | P1 | Sí (unit) | |
 | LAU-09 | Lanzador ejecutado con datos | Revisar `app.log` | No contiene valores de claves, correo ni contraseña | P0 | Sí (unit) | |
 | LAU-10 | Lanzador ejecutado | Revisar permisos | `.env.local` en 600 y directorio de estado en 700 | P0 | Sí (unit) | |
 | LAU-11 | `--status` y `--stop` sin app | Ejecutar ambos | Mensajes correctos, sin error ni efectos | P2 | Sí (unit) | |
-| LAU-12 | Escritorio gráfico | Doble clic en el acceso directo | Abre el navegador en `/acceso` | P2 | No | Requiere escritorio con `xdg-open` y entorno gráfico |
+| LAU-12 | Escritorio gráfico | Doble clic en el acceso directo | Abre el navegador en `/`, que lleva a `/registro` en el primer uso | P2 | No | Requiere escritorio con `xdg-open` y entorno gráfico |
 | LAU-13 | App en marcha desde el lanzador | Ctrl+C en la ventana | Para la app sin procesos huérfanos | P2 | No | Requiere terminal interactiva; la señal INT se prueba solo a medias |
 
 ## 2. Credenciales
@@ -44,7 +44,8 @@ Plan de examen de calidad para la app de mensajería multicanal: lanzador local,
 |---|---|---|---|---|---|---|
 | CRE-01 | Servidor `livePg` con base migrada y limpia | Entrar con `admin@local` / `admin12345678` | 401 con el mensaje de credenciales. No hay usuario `admin@local` en la base | P0 | Sí (Playwright) | Requiere `DATABASE_URL` |
 | CRE-02 | Repositorio | Buscar la cadena `admin12345678` en código fuente | No aparece en `apps/web/src`, `packages` ni `scripts` | P0 | Sí (unit) | Escaneo estático |
-| CRE-03 | Lanzador sin propietario | Revisar la base tras el arranque sin datos | No hay propietario hasta que el operador lo crea | P0 | Sí (Playwright) | Cubierto junto con CRE-01 |
+| CRE-03 | Primer uso sin organización | Entrar en `/` y en `/acceso` con la base vacía | Redirige a `/registro`. Ningún usuario hasta que se crea la organización en el navegador | P0 | Sí (Playwright) | `setup-wizard.spec.ts` |
+| CRE-04 | Organización ya creada | Abrir `/registro` y enviar `POST /api/auth/register` | `/registro` redirige a `/acceso` con "Ya hay una organización en este equipo. Entra con tu correo."; la API responde 409 y no crea filas | P0 | Sí (Playwright y unit) | `setup-wizard.spec.ts`, `first-use.test.ts` |
 
 ## 3. Login (`/acceso`)
 

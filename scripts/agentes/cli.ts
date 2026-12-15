@@ -239,7 +239,7 @@ export function traducirError(error: unknown, ocultar: readonly string[] = []): 
     const detalles = Array.isArray(error.detalles) ? (error.detalles as ProblemaResumen[]) : [];
     const problemas = detalles.map((p) => ({ codigo: p.codigo, mensaje: p.mensaje }));
     let salida: ExitCode = EXIT.VALIDACION;
-    if (error.codigo === "FUENTE_DESCUBRIMIENTO_FALLIDO") salida = EXIT.INFRAESTRUCTURA;
+    if (error.codigo === "FUENTE_DESCUBRIMIENTO_FALLIDO" || error.codigo === "FUENTE_BD_NO_VERIFICADA") salida = EXIT.INFRAESTRUCTURA;
     else if (CODIGOS_NO_ENCONTRADO.has(error.codigo) && detalles.length === 0) salida = EXIT.NO_ENCONTRADO;
     return { salida, codigo: error.codigo, mensaje: error.message, problemas };
   }

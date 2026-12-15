@@ -25,13 +25,15 @@ export type ToolOrigin = z.infer<typeof ToolOrigin>;
 
 /**
  * Id de herramienta con forma `origen.nombre`; las de origen `mcp` usan `mcp.<servidor>.<nombre>`
- * (el servidor delimita el espacio de nombres). El origen debe coincidir con `ToolDefinition.origen`.
+ * (el servidor delimita el espacio de nombres). Las de origen `base_datos` son `base_datos.<tabla>.buscar`
+ * (una herramienta de búsqueda por tabla de la lista blanca; no hay SQL libre). El origen debe coincidir
+ * con `ToolDefinition.origen`.
  */
 export const ToolId = z
   .string()
   .regex(
-    /^((interna|base_datos|http)\.[a-z][a-z0-9_]{0,63}|mcp\.[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,63})$/,
-    "Formato origen.nombre (mcp: servidor.nombre)",
+    /^((interna|http)\.[a-z][a-z0-9_]{0,63}|base_datos\.[a-z][a-z0-9_]{0,39}\.buscar|mcp\.[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,63})$/,
+    "Formato origen.nombre (mcp: servidor.nombre; base_datos: tabla.buscar)",
   );
 export type ToolId = z.infer<typeof ToolId>;
 

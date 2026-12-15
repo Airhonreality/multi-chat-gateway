@@ -1,7 +1,8 @@
 /*
- * Grupo `herramientas`: fuentes MCP (registrar, listar, descubrir) y habilitación de sus herramientas.
- * Las reglas (solo lectura, fuente existente, descubrimiento atómico) las aplica core; aquí se valida
- * la forma del archivo, se comprueban las variables de entorno y se presenta el resultado.
+ * Grupo `herramientas`: fuentes MCP y de base de datos (registrar, listar, descubrir) y habilitación de
+ * sus herramientas. Las reglas (solo lectura, fuente existente, descubrimiento atómico, verificación de la
+ * base) las aplica core; aquí se valida la forma del archivo, se comprueban las variables de entorno y se
+ * presenta el resultado.
  */
 import { CliError, EXIT, type ProblemaResumen, type Resultado } from "../cli";
 import type { Dependencias } from "../contexto";
@@ -10,6 +11,7 @@ import {
   descubrirHerramientas,
   registrarFuente,
 } from "../../../packages/core/src/agents-admin/fuentes";
+import { registrarFuenteBaseDatos } from "../../../packages/core/src/agents-admin/fuentes-bd";
 import { problemasConfigMcp, variablesFaltantes } from "../mcp-config";
 import { ok, rutaDe, leerJson, type EntradaAccion } from "./comun";
 
@@ -19,6 +21,8 @@ export async function ejecutarHerramientas(accion: string, entrada: EntradaAccio
       return fuentesListar(deps);
     case "fuente-mcp-registrar":
       return fuenteMcpRegistrar(entrada, deps);
+    case "fuente-bd-registrar":
+      return fuenteBdRegistrar(entrada, deps);
     case "descubrir":
       return descubrir(entrada, deps);
     case "habilitar":
@@ -86,6 +90,27 @@ async function fuenteMcpRegistrar(entrada: EntradaAccion, deps: Dependencias): P
   ]);
 }
 
+/**
+ * Registra una fuente de base de datos. El archivo solo lleva el nombre del secreto con la conexión,
+ * la lista blanca y los parámetros: la cadena de conexión nunca va en el archivo (el registro rechaza
+ * claves desconocidas). Core consulta la base con el secreto y no guarda nada si el usuario puede escribir.
+ */
+async function fuenteBdRegistrar(entrada: EntradaAccion, deps: Dependencias): Promise<Resultado> {
+  const documento = await leerJson(deps, rutaDe(entrada));
+  if (!documento || typeof documento !== "object" || Array.isArray(documento)) {
+    throw new CliError("FUENTE_INVALIDA", "La fuente debe ser un objeto JSON", EXIT.VALIDACION);
+  }
+  if ((documento as { kind?: unknown }).kind !== "base_datos") {
+    throw new CliError("FUENTE_INVALIDA", "fuente-bd-registrar solo admite fuentes de tipo base_datos (kind: \"base_datos\")", EXIT.VALIDACION);
+  }
+  const guardada = await registrarFuenteBaseDatos(deps.organizationId, documento, { tools: deps.admin.tools, bd: deps.baseDatos });
+  const lineas = [
+    `Fuente ${guardada.fuente} ${guardada.creada ? "registrada" : "actualizada"}: conexión de solo lectura verificada.`,
+    "Genera sus herramientas con: pnpm agentes herramientas descubrir " + guardada.fuente,
+  ];
+  return ok(lineas, [{ tipo: "fuente", nombre: guardada.fuente, origen: "base_datos", creada: guardada.creada, herramientas: guardada.herramientas }]);
+}
+
 async function descubrir(entrada: EntradaAccion, deps: Dependencias): Promise<Resultado> {
   const fuente = entrada.posicionales[0] as string;
   const existente = await deps.admin.tools.getSource(deps.organizationId, fuente);
@@ -101,7 +126,11 @@ async function descubrir(entrada: EntradaAccion, deps: Dependencias): Promise<Re
     }
   }
 
-  const resultado = await descubrirHerramientas(deps.organizationId, fuente, { tools: deps.admin.tools, discovery: deps.discovery });
+  const resultado = await descubrirHerramientas(deps.organizationId, fuente, {
+    tools: deps.admin.tools,
+    discovery: deps.discovery,
+    bd: deps.baseDatos,
+  });
   const objetos: Array<Record<string, unknown>> = resultado.herramientas.map((h) => ({
     tipo: "herramienta",
     fuente,
@@ -119,13 +148,22 @@ async function descubrir(entrada: EntradaAccion, deps: Dependencias): Promise<Re
   return ok(lineas, objetos);
 }
 
-/** Id de herramienta de una fuente MCP: `mcp.<fuente>.<nombre>`. Devuelve la fuente o lanza de uso. */
-function fuenteDeHerramienta(toolId: string): string {
+/**
+ * Fuente de una herramienta. MCP: `mcp.<fuente>.<nombre>`. Base de datos: `base_datos.<tabla>.buscar`,
+ * y solo puede haber una fuente base_datos por organización, así que se busca esa.
+ */
+async function fuenteDeHerramienta(toolId: string, deps: Dependencias): Promise<string> {
+  if (toolId.startsWith("base_datos.")) {
+    const fuentes = await deps.admin.tools.list(deps.organizationId);
+    const bd = fuentes.find((f) => f.source.kind === "base_datos" && f.tools.some((t) => t.toolId === toolId));
+    if (!bd) throw new CliError("HERRAMIENTA_INEXISTENTE", `No hay una fuente base_datos con la herramienta ${toolId}`, EXIT.NO_ENCONTRADO);
+    return bd.source.name;
+  }
   const partes = toolId.split(".");
   if (partes.length !== 3 || partes[0] !== "mcp" || !partes[1] || !partes[2]) {
     throw new CliError(
       "USO",
-      "Solo se habilitan o deshabilitan herramientas de fuentes MCP, con forma mcp.<fuente>.<nombre>",
+      "Solo se habilitan o deshabilitan herramientas de fuentes MCP (mcp.<fuente>.<nombre>) o de base de datos (base_datos.<tabla>.buscar)",
       EXIT.USO,
     );
   }
@@ -134,7 +172,7 @@ function fuenteDeHerramienta(toolId: string): string {
 
 async function habilitacion(entrada: EntradaAccion, deps: Dependencias, habilitar: boolean): Promise<Resultado> {
   const toolId = entrada.posicionales[0] as string;
-  const fuente = fuenteDeHerramienta(toolId);
+  const fuente = await fuenteDeHerramienta(toolId, deps);
   const resultado = await cambiarHabilitacionHerramienta(deps.organizationId, fuente, toolId, habilitar, deps.admin);
   const verbo = habilitar ? "habilitada" : "deshabilitada";
   return ok([`Herramienta ${resultado.herramienta} ${verbo}.`], [

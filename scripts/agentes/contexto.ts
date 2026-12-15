@@ -6,11 +6,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { ProviderFetchLike, ProviderModel } from "../../packages/llm-provider/src/index";
 import type { McpDiscoveryPort } from "../../packages/core/src/agents-admin/ports";
+import type { BaseDatosPort } from "../../packages/core/src/agents-admin/base-datos";
 import type { AgentesAdminDeps } from "../../packages/core/src/agents-admin/ports";
 import { AgentRepository, FlowRepository, ToolSourceRepository } from "../../packages/db/src/agents-repo";
 import { createLiveContainer } from "../../packages/db/src/live-container";
 import { parseMasterKey } from "../../packages/db/src/secrets-crypto";
 import { createMcpDiscovery } from "../../packages/mcp-client/src/descubrimiento";
+import { crearPuertoBaseDatos } from "../../packages/db/src/base-datos-fuente";
 import {
   editarConexion,
   listSavedConnectionModels,
@@ -65,6 +67,8 @@ export interface Dependencias {
   membershipId: string | null;
   admin: AgentesAdminDeps;
   discovery: McpDiscoveryPort;
+  /** Introspección de las bases de las fuentes base_datos (solo metadatos; la cadena sale del secreto por nombre). */
+  baseDatos: BaseDatosPort;
   proveedores: ProveedoresPort;
   motorFlujos: FlujosCliPort;
   /** Variables de entorno (ya con .env.local cargado). Las referencias MCP se resuelven aquí. */
@@ -194,6 +198,7 @@ export async function abrirContexto(entorno: Readonly<Record<string, string | un
         createMcpDiscovery({ comandosPermitidos: comandosPermitidosDesde(entorno) }),
         entorno,
       ),
+      baseDatos: crearPuertoBaseDatos(container.secretsPort),
       proveedores: proveedoresDesde(ai, { organizationId: owner.organizationId, membershipId: owner.membershipId }),
       entorno,
       leerArchivo: async (ruta) => readFileSync(ruta, "utf8"),

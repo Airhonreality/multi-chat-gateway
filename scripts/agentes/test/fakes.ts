@@ -20,6 +20,7 @@ import type {
 } from "../../../packages/core/src/agents-admin/ports";
 import { contentHash } from "../../../packages/core/src/agents-admin/hash";
 import type { Dependencias, FlujosCliPort, ProveedoresPort } from "../contexto";
+import type { BaseDatosPort, InspeccionBd, PeticionInspeccion } from "../../../packages/core/src/agents-admin/base-datos";
 import {
   editarConexion,
   quitarConexion,
@@ -167,6 +168,43 @@ export function descubrimientoFalso(
   };
 }
 
+/**
+ * Introspección falsa de una base de solo lectura. Por cada tabla pedida devuelve columnas de
+ * prueba (id, estado, total, organization_id). `escritura` y `superusuario` se pueden fijar.
+ */
+export function baseDatosFalso(
+  opciones: { escritura?: string[]; superusuario?: boolean; falla?: boolean; tablas?: Record<string, string[]> } = {},
+): BaseDatosPort & { peticiones: PeticionInspeccion[] } {
+  const peticiones: PeticionInspeccion[] = [];
+  return {
+    peticiones,
+    async inspeccionar(peticion) {
+      peticiones.push(peticion);
+      if (opciones.falla) throw new Error("password authentication failed for user x (postgres://u:clave@h)");
+      const insp: InspeccionBd = {
+        tablas: peticion.tablas.map((nombre) => {
+          const columnas = opciones.tablas?.[nombre] ?? ["id", "estado", "total", "organization_id"];
+          const tipos: Record<string, InspeccionBd["tablas"][number]["columnas"][number]["tipo"]> = {
+            id: "entero",
+            estado: "texto",
+            total: "numero",
+            organization_id: "texto",
+          };
+          return {
+            nombre,
+            existe: true,
+            columnas: columnas.map((c) => ({ nombre: c, tipo: tipos[c] ?? "texto", legible: true })),
+          };
+        }),
+        escritura: opciones.escritura ?? [],
+        superusuario: opciones.superusuario ?? false,
+        bypassRls: false,
+      };
+      return insp;
+    },
+  };
+}
+
 /** Instancia de ajustes en memoria: mismo contrato que InstanceRepository para los ajustes de IA. */
 export function instanciaEnMemoria(inicial: Record<string, unknown> = {}) {
   const mapa = new Map<string, unknown>(Object.entries(inicial));
@@ -290,6 +328,7 @@ export function dependenciasFalsas(
     membershipId: partes.membershipId ?? "membresia-prueba",
     admin: { agents: agentes, flows: flujos, tools: fuentes, ...partes.admin },
     discovery: partes.discovery ?? descubrimientoFalso([]),
+    baseDatos: partes.baseDatos ?? baseDatosFalso(),
     proveedores: partes.proveedores ?? proveedoresFalsos(),
     motorFlujos: partes.motorFlujos ?? motorFlujosFalso(),
     entorno: partes.entorno ?? {},

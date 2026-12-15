@@ -10,3 +10,9 @@ export {
   type ProveedorHerramientasMcp,
   type RechazoHerramientaMcp,
 } from "./tool-provider";
+export {
+  createMcpDiscovery,
+  TIEMPO_DESCUBRIMIENTO_POR_DEFECTO_MS,
+  type HerramientaDescubiertaMcp,
+  type OpcionesDescubrimiento,
+} from "./descubrimiento";

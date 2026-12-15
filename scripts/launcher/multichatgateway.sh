@@ -18,7 +18,7 @@ umask 077
 # Un acceso directo de escritorio no siempre hereda el PATH de la terminal: añadimos las rutas habituales de pnpm.
 export PATH="$HOME/.local/bin:$HOME/.local/share/pnpm:/usr/local/bin:$PATH"
 
-APP_PORT=50298
+APP_PORT="${MCG_APP_PORT:-50298}"
 APP_URL="http://localhost:${APP_PORT}"
 APP_HOME="$APP_URL/"
 
@@ -43,6 +43,7 @@ registro() {
 info() { printf '%s\n' "$*"; registro "$*"; }
 aviso() { printf '%s\n' "$*" >&2; registro "AVISO: $*"; }
 error() { printf 'ERROR: %s\n' "$*" >&2; registro "ERROR: $*"; }
+# Los mensajes de error dicen qué pasó y qué hacer, sin jerga. El detalle técnico queda en el log.
 
 # ---------------------------------------------------------------- utilidades
 app_responde() { curl -s -o /dev/null --max-time 4 "$APP_URL/acceso"; }
@@ -132,8 +133,21 @@ servidor_arrancado_vivo() {
   kill -0 "$SERVER_PID" 2>/dev/null || kill -0 -- "-$SERVER_PID" 2>/dev/null
 }
 
+# El gateway de WhatsApp lo arranca la app (botón "Conectar WhatsApp") en su propio grupo de procesos y deja
+# su PID en gateway.pid. Se para aparte, antes que la app. Solo guarda el PID: nunca el código de emparejamiento.
+detener_gateway() {
+  local gpid
+  gpid="$(cat "$STATE_DIR/gateway.pid" 2>/dev/null)"
+  [[ -n "$gpid" ]] || return 0
+  kill -TERM -- "-$gpid" 2>/dev/null || kill -TERM "$gpid" 2>/dev/null || true
+  rm -f "$STATE_DIR/gateway.pid"
+}
+
+# $2 = "con_gateway" (por defecto) para la parada explícita; "sin_gateway" al cerrar la app con Ctrl+C o al
+# cerrar la ventana: así WhatsApp sigue conectado. Solo --stop para el gateway de verdad.
 detener_servidor() {
   local pid="$1"
+  if [[ "${2:-con_gateway}" == "con_gateway" ]]; then detener_gateway; fi
   [[ -n "$pid" ]] || return 0
   kill -TERM -- "-$pid" 2>/dev/null || true
   local i
@@ -147,14 +161,27 @@ detener_servidor() {
 
 al_interrumpir() {
   info ""
-  info "Parando la app..."
-  detener_servidor "$SERVER_PID"
-  info "App parada."
+  info "Cerrando la app. WhatsApp sigue conectado: el gateway sigue en marcha."
+  detener_servidor "$SERVER_PID" "sin_gateway"
+  info "App cerrada. Para parar también WhatsApp usa: $SCRIPT_DIR/multichatgateway.sh --stop"
   exit 0
 }
 
 # ---------------------------------------------------------------- modos sin arranque
+# Parada pedida a mano (--stop): queda en app.log quién la pidió y se deja la marca que impide que /canales
+# vuelva a arrancar WhatsApp sola. Solo la borra el botón "Conectar WhatsApp" (ver parada-manual.ts).
+registrar_y_marcar_parada() {
+  local terminal usuario
+  usuario="${USER:-$(id -un 2>/dev/null)}"
+  if [[ -t 0 ]]; then terminal="$(tty)"; else terminal="sin terminal (lanzado desde el escritorio)"; fi
+  registro "Parada pedida con --stop por el usuario $usuario desde $terminal."
+  mkdir -p "$STATE_DIR" 2>/dev/null && chmod 700 "$STATE_DIR" 2>/dev/null
+  printf '{"fecha":"%s","origen":"launcher --stop","motivo":"parada manual pedida con multichatgateway.sh --stop"}\n' \
+    "$(date '+%Y-%m-%dT%H:%M:%S%z')" >"$STATE_DIR/gateway-parada-manual.json" 2>/dev/null || true
+}
+
 modo_parar() {
+  registrar_y_marcar_parada
   if servidor_vivo; then
     detener_servidor "$(cat "$PID_FILE")"
     info "App parada."
@@ -209,12 +236,20 @@ modo_simulacro() {
 comprobar_herramientas() {
   local h
   for h in pnpm node curl openssl flock setsid; do
-    command -v "$h" >/dev/null 2>&1 || { error "No encuentro '$h'. Instálalo y vuelve a intentarlo."; exit 1; }
+    if ! command -v "$h" >/dev/null 2>&1; then
+      registro "Falta la herramienta: $h"
+      if [[ "$h" == pnpm ]]; then
+        error "Falta pnpm, el gestor de paquetes que usa la app. Instálalo y vuelve a abrir MultiChat Gateway."
+      else
+        error "Falta una utilidad básica de este equipo que MultiChat Gateway necesita. Pide ayuda a quien te instaló la app y vuelve a abrirlo."
+      fi
+      exit 1
+    fi
   done
   local mayor
   mayor="$(node -p 'process.versions.node.split(".")[0]')"
   if (( mayor < 22 )); then
-    error "Necesitas Node.js 22 o superior (tienes $(node -v))."
+    error "Necesitas una versión más nueva de Node.js (la 22 o superior). Tienes la $(node -v). Actualízala y vuelve a abrir MultiChat Gateway."
     exit 1
   fi
 }
@@ -240,14 +275,15 @@ asegurar_entorno() {
 asegurar_dependencias() {
   if [[ -d "$ROOT/node_modules" && -d "$WEB/node_modules" ]]; then return 0; fi
   info "Instalando dependencias (pnpm install). Tarda un poco la primera vez..."
-  (cd "$ROOT" && pnpm install) 2>&1 | tee -a "$LOG_FILE" >/dev/null || { error "Falló pnpm install. Revisa $LOG_FILE"; exit 1; }
+  (cd "$ROOT" && pnpm install) 2>&1 | tee -a "$LOG_FILE" >/dev/null \
+    || { error "No se pudieron descargar las piezas de la app. Comprueba tu conexión a internet y vuelve a abrir MultiChat Gateway. Si sigue fallando, avisa a quien te instaló la app."; exit 1; }
   pare_si deps
 }
 
 aplicar_migraciones() {
   mkdir -p "$DATA_DIR" && chmod 700 "$DATA_DIR"
   (cd "$ROOT" && DB_DRIVER=pglite PGLITE_DATA_DIR="$DATA_DIR" pnpm --filter @agency/db db:migrate) >>"$LOG_FILE" 2>&1 \
-    || { error "No se pudo preparar la base local. Revisa $LOG_FILE"; exit 1; }
+    || { error "No se pudo preparar la base de datos local. Cierra otras ventanas de MultiChat Gateway y vuelve a abrirlo. Si sigue fallando, avisa a quien te instaló la app."; exit 1; }
 }
 
 # Solo lo técnico: base local migrada. El primer uso (organización y primer usuario) lo hace la app en el
@@ -263,23 +299,26 @@ preparar_instalacion() {
     owner_created)
       # Instalación a medias de versiones anteriores del asistente: se cierra sin pedir datos.
       info "Terminando la instalación pendiente..."
-      bootstrap finish >/dev/null || { error "No se pudo terminar la instalación. Revisa $LOG_FILE"; exit 1; }
+      bootstrap finish >/dev/null || { error "No se pudo terminar la preparación inicial de la app. Vuelve a abrir MultiChat Gateway. Si sigue igual, avisa a quien te instaló la app."; exit 1; }
       estado="completed"
       ;;
   esac
   if [[ "$estado" != "completed" && "$estado" != "pending" ]]; then
-    error "La base local no quedó lista (estado: ${estado:-desconocido}). Revisa $LOG_FILE"
+    registro "Estado de la base local tras preparar: ${estado:-desconocido}"
+    error "La base de datos local no está lista. Vuelve a abrir MultiChat Gateway. Si sigue igual, avisa a quien te instaló la app."
     exit 1
   fi
   pare_si base
 }
 
 arrancar_servidor() {
-  cd "$WEB" || { error "No encuentro $WEB"; exit 1; }
+  cd "$WEB" || { error "No se encuentra la carpeta de la app. Si la moviste de sitio, crea otra vez el acceso directo desde su nueva ubicación."; exit 1; }
   # setsid: el servidor tiene su propio grupo de procesos, así --stop y Ctrl+C paran todo lo que cuelga de él.
   # 9>&- : el servidor no hereda el lock del lanzador.
+  # MCG_REPO_DIR: la app la usa para arrancar el gateway de WhatsApp (y para los comandos avanzados, D-17).
+  # MCG_STATE_DIR: la app deja ahí el PID del gateway (gateway.pid) para que --stop lo pare.
   setsid env DB_DRIVER=pglite PGLITE_DATA_DIR="$DATA_DIR" APP_URL="$APP_URL" DATA_MODE=live \
-    CHANNEL_MODE=real NODE_ENV=development REALTIME_MODE=sse \
+    CHANNEL_MODE=real NODE_ENV=development REALTIME_MODE=sse MCG_REPO_DIR="$ROOT" MCG_STATE_DIR="$STATE_DIR" \
     pnpm exec next dev --port "$APP_PORT" --hostname localhost >>"$LOG_FILE" 2>&1 </dev/null 9>&- &
   SERVER_PID=$!
   printf '%s\n' "$SERVER_PID" >"$PID_FILE"
@@ -290,9 +329,9 @@ arrancar_servidor() {
   for ((i = 0; i < 300; i++)); do
     if ! servidor_arrancado_vivo; then
       if tail -n 60 "$LOG_FILE" 2>/dev/null | grep -q "Another next dev server"; then
-        error "Ya hay otro 'next dev' abierto para esta carpeta (por ejemplo, un pnpm dev). Páralo y vuelve a intentarlo."
+        error "Ya hay otra copia de la app abierta (quizá una terminal con la app arrancada a mano). Ciérrala y vuelve a abrir MultiChat Gateway."
       else
-        error "La app se paró al arrancar. Revisa el log: $LOG_FILE"
+        error "La app se detuvo al arrancar. Cierra otras ventanas de MultiChat Gateway y vuelve a abrirlo. Si sigue fallando, avisa a quien te instaló la app."
       fi
       rm -f "$PID_FILE"
       exit 1
@@ -303,16 +342,18 @@ arrancar_servidor() {
     fi
     sleep 1
   done
-  error "La app no respondió a tiempo. Revisa el log: $LOG_FILE"
+  error "La app no arrancó a tiempo. La primera vez puede tardar varios minutos. Vuelve a abrir MultiChat Gateway dentro de un rato. Si sigue igual, avisa a quien te instaló la app."
   detener_servidor "$SERVER_PID"
   exit 1
 }
 
 esperar_hasta_parar() {
   info ""
-  info "Para parar la app: pulsa Ctrl+C en esta ventana,"
-  info "o ejecuta desde cualquier sitio: $SCRIPT_DIR/multichatgateway.sh --stop"
-  info "La app sigue en marcha aunque cierres el navegador."
+  info "MultiChat Gateway está en marcha en: $APP_HOME"
+  info "Deja esta ventana abierta mientras uses la app."
+  info "Si cierras la app (Ctrl+C o cerrando esta ventana), WhatsApp sigue conectado en segundo plano."
+  info "Puedes cerrar el navegador sin problema."
+  info "Para parar también WhatsApp, ejecuta desde cualquier sitio: $SCRIPT_DIR/multichatgateway.sh --stop"
   if [[ -n "${MCG_NO_WAIT:-}" ]]; then return 0; fi
   while servidor_arrancado_vivo; do
     sleep 2 & wait $!
@@ -323,7 +364,7 @@ esperar_hasta_parar() {
     exit 0
   fi
   rm -f "$PID_FILE"
-  aviso "La app se ha parado sola. Revisa el log: $LOG_FILE"
+  aviso "La app se ha parado sola. Vuelve a abrir MultiChat Gateway para arrancarla otra vez."
   exit 1
 }
 
@@ -339,7 +380,7 @@ modo_arrancar() {
       abrir_navegador
       exit 0
     fi
-    error "Hay otra aplicación usando el puerto $APP_PORT que no arrancó este lanzador. Ciérrala y vuelve a intentarlo."
+    error "Hay otra aplicación usando la dirección de MultiChat Gateway (localhost:$APP_PORT). Ciérrala y vuelve a abrir MultiChat Gateway."
     exit 1
   fi
 

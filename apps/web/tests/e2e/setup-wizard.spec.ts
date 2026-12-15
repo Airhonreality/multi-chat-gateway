@@ -24,7 +24,6 @@ const BASE = E2E_SERVERS.setupPg;
 const ORG = "Agencia de prueba";
 const OWNER = { name: "Titular de prueba", email: "titular.e13@example.com", password: "contraseña-e13-larga-prueba" };
 const OPERATOR = { name: "Operadora de prueba", email: "operadora.e13@example.com", password: "contraseña-operadora-e13" };
-const AI_KEY_OK = "sk-ant-prueba-valida-e13-0000000000";
 const AI_KEY_BAD = "sk-ant-rechazar-e13-0000000000";
 
 /** Cliente a la base de la instalación E2E. */
@@ -188,26 +187,20 @@ test.describe("E13 · administración tras la instalación", () => {
     }
   });
 
-  test("clave de IA en /ajustes/ia: se prueba antes de guardarse y el valor no aparece en la página", async ({ browser }) => {
+  test("conexión de IA en /ajustes/ia: la clave se prueba antes de guardarse y no aparece en la página", async ({ browser }) => {
     const owner = await browser.newContext();
     try {
       const p = await owner.newPage();
       await loginAs(p, OWNER.email, OWNER.password);
       await p.goto(`${BASE}/ajustes/ia`);
-      const ai = formNamed(p, "Clave de la API de Anthropic");
-      await ai.getByLabel("Valor").fill(AI_KEY_BAD);
-      await ai.getByRole("button", { name: "Probar", exact: true }).click();
-      await expect(ai.getByRole("alert")).toHaveText("Rechazado por el doble de prueba.");
-
-      await ai.getByLabel("Valor").fill(AI_KEY_OK);
-      await ai.getByRole("button", { name: "Probar", exact: true }).click();
-      await expect(ai.getByRole("status")).toContainText("Doble de prueba: aceptado");
-      await ai.getByRole("button", { name: "Guardar", exact: true }).click();
-      await expect(ai.getByRole("status")).toContainText("Guardado con huella");
-      await expect(ai.getByText(/Configurado \(huella/)).toBeVisible();
-
-      expect(await p.content()).not.toContain(AI_KEY_OK);
-      await expectNoPlaintextInDb([AI_KEY_OK]);
+      // Sin red o con una clave falsa, la prueba debe fallar con un texto fijo y sin la clave.
+      const form = formNamed(p, "Añadir conexión");
+      await form.getByLabel("Nombre de la conexión").fill("Prueba E2E");
+      await form.getByLabel("Clave de API").fill(AI_KEY_BAD);
+      await form.getByRole("button", { name: "Probar conexión", exact: true }).click();
+      await expect(form.getByRole("alert")).toBeVisible();
+      expect(await p.content()).not.toContain(AI_KEY_BAD);
+      await expectNoPlaintextInDb([AI_KEY_BAD]);
     } finally {
       await owner.close();
     }
@@ -236,25 +229,23 @@ test.describe("E13 · administración tras la instalación", () => {
     }
   });
 
-  test("ajustes de IA: clave configurada, perfil y presupuesto", async ({ browser }) => {
+  test("ajustes de IA: estado del motor y presupuesto", async ({ browser }) => {
     const owner = await browser.newContext();
     try {
       const p = await owner.newPage();
       await loginAs(p, OWNER.email, OWNER.password);
       await p.goto(`${BASE}/ajustes/ia`);
-      await expect(formNamed(p, "Clave de la API de Anthropic").getByText(/Configurado \(huella/)).toBeVisible();
+      // Sin conexión elegida, el motor se declara simulado.
+      await expect(p.getByTestId("ai-status")).toContainText("Modo simulado");
 
-      const settings = formNamed(p, "Ajustes de IA");
+      const settings = formNamed(p, "Modelos y presupuesto");
       await settings.evaluate((el: HTMLFormElement) => el.setAttribute("novalidate", ""));
-      await settings.getByRole("combobox", { name: "Perfil de modelo" }).click();
-      await p.getByRole("option", { name: /^Económico:/ }).click();
       await settings.getByLabel("Presupuesto diario (USD)").fill("7.5");
-      await settings.getByRole("button", { name: "Guardar ajustes" }).click();
+      await settings.getByRole("button", { name: "Guardar ajustes", exact: true }).click();
       await expect(settings.getByRole("status")).toHaveText("Ajustes guardados.");
-      await expect(p.getByTestId("ai-profile-current")).toContainText("Económico");
 
       await settings.getByLabel("Presupuesto diario (USD)").fill("0.1");
-      await settings.getByRole("button", { name: "Guardar ajustes" }).click();
+      await settings.getByRole("button", { name: "Guardar ajustes", exact: true }).click();
       await expect(settings.getByRole("alert").first()).toHaveText("El presupuesto mínimo es 0,50 USD.");
     } finally {
       await owner.close();

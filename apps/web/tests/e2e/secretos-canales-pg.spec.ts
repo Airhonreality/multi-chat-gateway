@@ -9,7 +9,6 @@ import { whatsappAccess, whatsappReceive } from "../../src/lib/webhooks/whatsapp
 import { aiPipelineConfigFor, usdNumberToMicro } from "../../src/lib/ai-config";
 import { aiBudgetFallbackMicroUsd } from "../../src/lib/runtime";
 import { saveAiSettings } from "../../src/app/ajustes/ia/service";
-import type { SecretProbes } from "../../src/lib/secrets/probes";
 
 /* Nivel 1 desde la UI (docs/decisions/e13-cierre-ui.md): webhook, envío y presupuesto leen la base, no el
    entorno. Postgres real, RLS activo. Sin PG_URL la suite se salta. Los secretos son de prueba. */
@@ -193,16 +192,19 @@ test.describe("envío de cloud-api: token de la base", () => {
 });
 
 test.describe("presupuesto diario de IA: /ajustes/ia llega al núcleo", () => {
-  const probesUnused = {} as SecretProbes;
+  // Sin red: guardar solo el presupuesto no llama a ningún proveedor.
+  const noNetwork = async () => {
+    throw new Error("sin red en esta prueba");
+  };
 
   test("el límite guardado en la UI corta la IA al superarlo, aunque el valor por defecto sea mayor", async () => {
     const h = await openContainer(false);
     try {
       // Mismo camino que el formulario: validación y guardado de los ajustes de IA.
       const saved = await saveAiSettings(
-        { instance: h.c.instance, secrets: h.c.secretsAdmin!, probes: probesUnused },
+        { instance: h.c.instance, secrets: h.c.secretsAdmin!, reader: h.c.secretsPort, fetch: noNetwork },
         { membershipId: null, organizationId: ORG_CARPINTERIA.id },
-        { provider: "anthropic", profile: "economico", dailyBudgetUsd: "0.5" },
+        { dailyBudgetUsd: "0.5" },
       );
       expect(saved.ok).toBe(true);
 
@@ -234,9 +236,9 @@ test.describe("presupuesto diario de IA: /ajustes/ia llega al núcleo", () => {
     const h = await openContainer(false);
     try {
       await saveAiSettings(
-        { instance: h.c.instance, secrets: h.c.secretsAdmin!, probes: probesUnused },
+        { instance: h.c.instance, secrets: h.c.secretsAdmin!, reader: h.c.secretsPort, fetch: noNetwork },
         { membershipId: null, organizationId: ORG_CARPINTERIA.id },
-        { provider: "anthropic", profile: "economico", dailyBudgetUsd: "5" },
+        { dailyBudgetUsd: "5" },
       );
       await h.c.aiBudget.record(ORG_CARPINTERIA.id, utcDay(h.c.clock.now()), usdNumberToMicro(0.5));
 

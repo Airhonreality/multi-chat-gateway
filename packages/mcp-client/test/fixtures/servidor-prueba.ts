@@ -60,6 +60,28 @@ export function crearServidorPrueba(): McpServer {
     async ({ cantidad }) => ({ content: [{ type: "text", text: String(cantidad) }] }),
   );
 
+  // Declara organizationId: el adaptador debe ocultarlo al modelo e inyectarlo desde el contexto.
+  servidor.registerTool(
+    "con_organizacion",
+    {
+      description: "Devuelve la organización recibida y la consulta",
+      inputSchema: { organizationId: z.string().min(1), consulta: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ organizationId, consulta }) => ({ content: [{ type: "text", text: `org:${organizationId};q:${consulta}` }] }),
+  );
+
+  // zod genera "pattern" (palabra clave de validación fuera del subconjunto): debe rechazarse al descubrir.
+  servidor.registerTool(
+    "patron_no_soportado",
+    {
+      description: "Esquema con una restricción de patrón que el registro no implementa",
+      inputSchema: { codigo: z.string().regex(/^[A-Z]+$/) },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ codigo }) => ({ content: [{ type: "text", text: codigo }] }),
+  );
+
   servidor.registerTool(
     "fallar",
     {

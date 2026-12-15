@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { InstanceRepository } from "@agency/db";
 import type { SecretsAdminPort, SecretsPort } from "@agency/core";
 import { listModels, type ProviderFetchLike as FetchLike, type ProviderModel } from "@agency/llm-provider";
-import { failureText, probeAccess } from "@/lib/ai/probe";
+import { failureText, probeAccess } from "../../../lib/ai/probe";
 import {
   AI_CONNECTIONS_KEY,
   AI_CONNECTIONS_MAX,

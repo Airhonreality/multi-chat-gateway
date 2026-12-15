@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentDefinition, FlowDefinition, ToolDefinition } from "@agency/contracts";
+import { z } from "zod";
 import { createToolRegistry, executeFlow, type FlowExecutionDeps, type FlowRunInput } from "../src";
 import {
   CATALOGO,
@@ -249,6 +250,28 @@ describe("ejecutor: fallos y tiempos", () => {
       clock,
     });
     expect(resultado).toMatchObject({ ok: false, error: { codigo: "FLOW_TIMEOUT", nodoId: "redaccion", retryable: true } });
+  });
+});
+
+describe("ejecutor: herramientas y esquema del paso", () => {
+  it("el prompt del nodo con herramientas incluye el esquema de argumentos de cada una", async () => {
+    const { llm } = await ejecutar({
+      script: [{ value: RECEPCION_PEDIDO }, { value: RESOLUCION_FINAL }, { value: REDACCION_FINAL }],
+    });
+    const sistema = llm.calls[1]!.messages[0]!.content;
+    expect(sistema).toContain(`- interna.catalog_search: ${DEF_BUSQUEDA.descripcion ?? ""}`);
+    expect(sistema).toContain(`Argumentos (JSON Schema): ${JSON.stringify(DEF_BUSQUEDA.inputSchema)}`);
+  });
+
+  it("el esquema del paso no lleva propertyNames (lo rechazan algunos proveedores) y acepta cualquier objeto de argumentos", async () => {
+    const { llm } = await ejecutar({
+      script: [{ value: RECEPCION_PEDIDO }, { value: RESOLUCION_FINAL }, { value: REDACCION_FINAL }],
+    });
+    const json = JSON.stringify(z.toJSONSchema(llm.calls[1]!.schema, { io: "output", unrepresentable: "any" }));
+    expect(json).not.toContain("propertyNames");
+    const paso = llm.calls[1]!.schema as z.ZodType;
+    expect(paso.safeParse({ type: "tool_call", herramienta: "interna.catalog_search", argumentos: { query: "mesa", extra: 1 } }).success).toBe(true);
+    expect(paso.safeParse({ type: "tool_call", herramienta: "interna.catalog_search", argumentos: [1] }).success).toBe(false);
   });
 });
 

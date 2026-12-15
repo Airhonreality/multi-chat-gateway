@@ -171,6 +171,12 @@ describe("compilación a SQL parametrizado", () => {
     expect(sql).not.toContain("organization_id");
   });
 
+  it("el filtro contiene compara sin distinguir mayúsculas: lower() en la columna y en el valor", () => {
+    const { sql, valores } = compilarBusqueda(cfg, tabla, { estado__contiene: "PAG" }, ORG);
+    expect(sql).toMatch(/strpos\(lower\(cast\("estado" as text\)\), lower\(\$\d+\)\) > 0/);
+    expect(valores).toContain("PAG");
+  });
+
   it("acota el límite al máximo de la tabla aunque el modelo pida más", () => {
     const { valores } = compilarBusqueda(cfg, cfg.tablas[1]!, { limite: 9999 }, ORG);
     expect(valores.at(-1)).toBe(10);

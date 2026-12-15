@@ -359,8 +359,8 @@ export function compilarBusqueda(
     if (entrada.operador === "igual") {
       condiciones.push(`${columna} = ${parametro(valor)}`);
     } else if (entrada.operador === "contiene") {
-      // strpos sobre el texto: el valor no tiene comodines, así que no hay que escapar % ni _.
-      condiciones.push(`strpos(cast(${columna} as text), ${parametro(valor)}) > 0`);
+      // Sin distinguir mayúsculas: lower() en ambos lados. strpos no usa comodines, así que no hay que escapar % ni _.
+      condiciones.push(`strpos(lower(cast(${columna} as text)), lower(${parametro(valor)})) > 0`);
     } else {
       condiciones.push(entrada.extremo === "desde" ? `${columna} >= ${parametro(valor)}` : `${columna} <= ${parametro(valor)}`);
     }

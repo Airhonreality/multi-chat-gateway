@@ -144,7 +144,9 @@ function buildStepSchema(output: z.ZodType<Record<string, unknown>>, toolIds: st
   const toolStep = z.object({
     type: z.literal("tool_call"),
     herramienta: z.enum(toolIds as [string, ...string[]]),
-    argumentos: z.record(z.string(), z.unknown()),
+    // Objeto abierto en vez de z.record: z.record genera `propertyNames` en el JSON Schema, y algunos
+    // proveedores (p. ej. el upstream de OpenRouter para mistral-nemo) rechazan esa palabra clave.
+    argumentos: z.object({}).catchall(z.unknown()),
   });
   return z.discriminatedUnion("type", [toolStep, finalStep]) as unknown as z.ZodType<ModelStep>;
 }
@@ -212,7 +214,12 @@ type NodeOutcome = { ok: true; salida: Record<string, unknown> } | { ok: false; 
 async function runNode<C>(nodoId: string, agent: AgentDefinition, run: NodeRunDeps<C>): Promise<NodeOutcome> {
   const { deps, state, contexto, deadline, retroalimentacion } = run;
   const toolIds = agent.herramientas;
-  const toolLines = toolIds.map((id) => `- ${id}: ${deps.catalog.tools.get(id)?.descripcion ?? ""}`);
+  // Descripción y esquema de argumentos: sin el esquema el modelo inventa la forma de los argumentos.
+  const toolLines = toolIds.map((id) => {
+    const def = deps.catalog.tools.get(id);
+    if (!def) return `- ${id}: `;
+    return `- ${id}: ${def.descripcion ?? ""}\n  Argumentos (JSON Schema): ${JSON.stringify(def.inputSchema)}`;
+  });
   const instructions = renderTemplate(agent.instrucciones, (ref) => resolveRef(ref, state, contexto));
   const system = [
     instructions,

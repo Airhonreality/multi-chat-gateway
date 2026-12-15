@@ -1,9 +1,12 @@
 import { z } from "zod";
+import type { JsonSchemaNode } from "@agency/contracts";
 import type { CatalogItem, Project } from "../domain";
 import type { CatalogRepository, ProjectRepository } from "../application";
 import type { Clock } from "../ports";
-import type { DocumentSearchPort } from "./ports";
+import type { DocumentSearchPort, TimerPort } from "./ports";
 import { extractFigures, normalizeUnit, type Figure } from "./grounding";
+import { createToolRegistry, type ToolProvider } from "./tool-registry";
+import { systemTimers } from "./timeout";
 
 /**
  * Herramientas de solo lectura del generador. `organizationId` y `projectId` vienen del
@@ -235,10 +238,10 @@ async function projectStatus(ctx: ToolContext): Promise<ToolResult> {
 }
 
 /**
- * Ejecuta una herramienta. Valida los argumentos del modelo con Zod; un argumento inválido
- * devuelve error y no toca los repositorios.
+ * Implementación de una herramienta interna. Valida los argumentos del modelo con Zod; un argumento
+ * inválido devuelve error y no toca los repositorios.
  */
-export async function runTool(name: ToolName, rawArgs: unknown, ctx: ToolContext): Promise<ToolOutcome> {
+async function executeInternal(name: ToolName, rawArgs: unknown, ctx: ToolContext): Promise<ToolOutcome> {
   const schema = TOOL_ARGUMENT_SCHEMAS[name];
   const parsed = schema.safeParse(rawArgs);
   if (!parsed.success) {
@@ -256,6 +259,104 @@ export async function runTool(name: ToolName, rawArgs: unknown, ctx: ToolContext
     case "project_status":
       return { ok: true, value: await projectStatus(ctx) };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Registro: las herramientas internas son el origen "interna".       */
+/* ------------------------------------------------------------------ */
+
+const INTERNAL_PREFIX = "interna.";
+/** Tiempo máximo por herramienta interna. Las consultas locales no deberían acercarse. */
+const INTERNAL_TIMEOUT_MS = 3000;
+const INTERNAL_MAX_RESULT_BYTES = 256_000;
+
+/**
+ * JSON Schema de entrada de cada herramienta. Es un filtro previo y deliberadamente igual o más
+ * amplio que los esquemas Zod (que siguen siendo la autoridad): por eso no cambia ningún resultado.
+ */
+const INTERNAL_INPUT_SCHEMAS: Record<ToolName, JsonSchemaNode> = {
+  catalog_search: {
+    type: "object",
+    properties: {
+      query: { type: "string", minLength: 1, maxLength: 400 },
+      limit: { type: "integer", minimum: 1, maximum: 10 },
+    },
+    required: ["query"],
+    additionalProperties: true,
+  },
+  catalog_get: {
+    type: "object",
+    properties: { id: { type: "string", minLength: 1 } },
+    required: ["id"],
+    additionalProperties: true,
+  },
+  quote_preview: {
+    type: "object",
+    properties: {
+      lines: {
+        type: "array",
+        minItems: 1,
+        maxItems: 20,
+        items: {
+          type: "object",
+          properties: {
+            catalogItemId: { type: "string", minLength: 1 },
+            quantity: { type: "number", exclusiveMinimum: 0, maximum: 10_000 },
+          },
+          required: ["catalogItemId", "quantity"],
+          additionalProperties: true,
+        },
+      },
+    },
+    required: ["lines"],
+    additionalProperties: true,
+  },
+  docs_search: {
+    type: "object",
+    properties: {
+      query: { type: "string", minLength: 1, maxLength: 400 },
+      limit: { type: "integer", minimum: 1, maximum: 5 },
+    },
+    required: ["query"],
+    additionalProperties: true,
+  },
+  project_status: { type: "object", properties: {}, additionalProperties: false },
+};
+
+/** Proveedor del origen "interna". Sin estado: el contexto de cada llamada llega por parámetro. */
+export const internalToolProvider: ToolProvider<ToolContext, ToolResult> = {
+  origen: "interna",
+  list: () =>
+    TOOL_NAMES.map((name) => ({
+      id: `${INTERNAL_PREFIX}${name}`,
+      origen: "interna" as const,
+      descripcion: TOOL_DESCRIPTIONS[name],
+      inputSchema: INTERNAL_INPUT_SCHEMAS[name],
+      readOnly: true,
+      timeoutMs: INTERNAL_TIMEOUT_MS,
+      maxResultBytes: INTERNAL_MAX_RESULT_BYTES,
+    })),
+  call: (id, args, ctx) => executeInternal(id.slice(INTERNAL_PREFIX.length) as ToolName, args, ctx),
+};
+
+/**
+ * Ejecuta una herramienta interna a través del registro: id `interna.<nombre>`, validación previa
+ * contra el JSON Schema, tiempo máximo y tope de bytes. Un error de argumentos devuelve el mismo
+ * código y mensaje que antes.
+ */
+export async function runTool(
+  name: ToolName,
+  rawArgs: unknown,
+  ctx: ToolContext,
+  timers: TimerPort = systemTimers,
+): Promise<ToolOutcome> {
+  const registry = createToolRegistry<ToolContext, ToolResult>([internalToolProvider], { timers });
+  const out = await registry.call(`${INTERNAL_PREFIX}${name}`, rawArgs, ctx);
+  if (out.ok) return { ok: true, value: out.value };
+  if (out.code === "INVALID_ARGUMENTS") {
+    return { ok: false, code: out.code, message: `Argumentos no válidos para ${name}` };
+  }
+  return { ok: false, code: out.code, message: out.message };
 }
 
 /** Llamada ejecutada en un turno, con su resultado (la trazabilidad se guarda en ai_runs). */

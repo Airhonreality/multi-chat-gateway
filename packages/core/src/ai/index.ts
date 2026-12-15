@@ -13,3 +13,5 @@ export * from "./validator";
 export * from "./policy";
 export * from "./dispatch";
 export * from "./pipeline";
+export * from "./tool-registry";
+export * from "./json-schema-subset";

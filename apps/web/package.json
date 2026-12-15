@@ -18,6 +18,7 @@
     "@agency/contracts": "workspace:*",
     "@agency/core": "workspace:*",
     "@agency/db": "workspace:*",
+    "@agency/llm-provider": "workspace:*",
     "@agency/media-storage": "workspace:*",
     "@agency/mock": "workspace:*",
     "@agency/realtime-ably": "workspace:*",

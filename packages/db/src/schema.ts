@@ -1198,6 +1198,147 @@ export const aiRunClaims = pgTable("ai_run_claims", {
   claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/* ------------------------------------------------------------------ */
+/*  E14 agentes y flujos en grafo, herramientas (migración 0011)       */
+/*  Ver docs/decisions/e14-agentes-mcp.md, sección 7.                 */
+/*  Las versiones son inmutables: un trigger (en la migración) impide  */
+/*  UPDATE y DELETE sobre agent_versions y flow_versions.             */
+/* ------------------------------------------------------------------ */
+
+/** Agente: identidad estable. Su configuración vive en agent_versions. */
+export const agents = pgTable(
+  "agents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("activo"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("agents_org_name_unique").on(t.organizationId, t.name),
+    check("agents_status_check", sql`${t.status} in ('activo', 'archivado')`),
+  ],
+);
+
+/** Versión inmutable de un agente. `config` es un AgentDefinition validado por la aplicación. */
+export const agentVersions = pgTable(
+  "agent_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    config: jsonb("config").notNull(),
+    contentHash: text("content_hash").notNull(),
+    createdByMembershipId: uuid("created_by_membership_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("agent_versions_agent_version_unique").on(t.agentId, t.version),
+    check("agent_versions_version_check", sql`${t.version} >= 1`),
+  ],
+);
+
+/** Flujo: identidad estable. Su grafo vive en flow_versions. */
+export const flows = pgTable(
+  "flows",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("activo"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("flows_org_name_unique").on(t.organizationId, t.name),
+    check("flows_status_check", sql`${t.status} in ('activo', 'archivado')`),
+  ],
+);
+
+/** Versión inmutable de un flujo. `graph` es un FlowDefinition validado por la aplicación. */
+export const flowVersions = pgTable(
+  "flow_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    flowId: uuid("flow_id")
+      .notNull()
+      .references(() => flows.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    graph: jsonb("graph").notNull(),
+    contentHash: text("content_hash").notNull(),
+    createdByMembershipId: uuid("created_by_membership_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("flow_versions_flow_version_unique").on(t.flowId, t.version),
+    check("flow_versions_version_check", sql`${t.version} >= 1`),
+  ],
+);
+
+/**
+ * Fuente de herramientas (MCP, base de datos o HTTP). `config` NUNCA contiene valores de secretos:
+ * los secretos se referencian por nombre en `secret_refs` y viven en la tabla `secrets` cifrada.
+ */
+export const toolSources = pgTable(
+  "tool_sources",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    name: text("name").notNull(),
+    config: jsonb("config").notNull().default({}),
+    /** Lista de `{ campo, secreto }`: `secreto` es el nombre de un registro de `secrets`. */
+    secretRefs: jsonb("secret_refs").notNull().default([]),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("tool_sources_org_name_unique").on(t.organizationId, t.name),
+    check("tool_sources_kind_check", sql`${t.kind} in ('mcp', 'base_datos', 'http')`),
+  ],
+);
+
+/**
+ * Definición de herramienta de una fuente. `tool_id` tiene forma `origen.nombre` (ToolId de contracts).
+ * Único por organización: el registro de herramientas de core se indexa por id, así que dos fuentes
+ * no pueden publicar el mismo id.
+ */
+export const toolDefs = pgTable(
+  "tool_defs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => toolSources.id, { onDelete: "cascade" }),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    toolId: text("tool_id").notNull(),
+    inputSchema: jsonb("input_schema").notNull(),
+    readOnly: boolean("read_only").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("tool_defs_org_tool_unique").on(t.organizationId, t.toolId)],
+);
+
 export const schema = {
   installation,
   appSettings,
@@ -1238,6 +1379,12 @@ export const schema = {
   aiBudgetUsage,
   aiRunClaims,
   pendingReceipts,
+  agents,
+  agentVersions,
+  flows,
+  flowVersions,
+  toolSources,
+  toolDefs,
 } as const;
 
 /* Better Auth (E12): tablas de identidad, sin organization_id. Ver auth-schema.ts. */

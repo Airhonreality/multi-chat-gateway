@@ -41,8 +41,8 @@ describe("E5: migraciones sobre PGlite desde cero", () => {
     const res = await client.db.execute<{ count: number }>(sql`
       select count(*)::int as count from information_schema.tables
        where table_schema = 'public' and table_type = 'BASE TABLE'`);
-    // 44 tablas: 43 previas + history_import_progress (migración 0009).
-    expect(res.rows[0]?.count).toBe(44);
+    // 50 tablas: 43 previas + history_import_progress (0009) + 6 del motor de agentes (0011).
+    expect(res.rows[0]?.count).toBe(50);
   });
 
   it("el rol de aplicación no es superusuario ni tiene BYPASSRLS", async () => {

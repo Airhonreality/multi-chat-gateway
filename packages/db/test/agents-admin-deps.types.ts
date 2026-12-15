@@ -14,9 +14,7 @@ import { AgentRepository, FlowRepository, ToolSourceRepository } from "../src/ag
  */
 export function construirDepsAgentes(db: Db): AgentesAdminDeps {
   return {
-    // @ts-expect-error slug: core exige string; db devuelve string | null (ver comentario de arriba)
     agents: new AgentRepository(db),
-    // @ts-expect-error slug: core exige string; db devuelve string | null (ver comentario de arriba)
     flows: new FlowRepository(db),
     tools: new ToolSourceRepository(db),
   };

@@ -19,7 +19,7 @@ export interface AgenteRegistro {
   /** Id interno del repositorio. */
   id: string;
   /** Id de la definición (`AgentDefinition.id`), el que usan los flujos en `agenteId`. Lo expone el repositorio. */
-  slug: string;
+  slug: string | null;
   name: string;
   latestVersion: number | null;
 }
@@ -43,7 +43,7 @@ export interface FlujoRegistro {
   /** Id interno del repositorio. */
   id: string;
   /** Id de la definición (`FlowDefinition.id`). Lo expone el repositorio. */
-  slug: string;
+  slug: string | null;
   name: string;
   latestVersion: number | null;
 }

@@ -30,6 +30,7 @@ export async function indexarAgentes(
 ): Promise<Map<string, AgenteIndexado>> {
   const indice = new Map<string, AgenteIndexado>();
   for (const registro of await repo.list(organizationId)) {
+    if (registro.slug === null) continue; // sin versión publicada no hay id de definición: nada puede referenciarlo
     const publicada = await repo.getPublishedVersion(organizationId, registro.id);
     indice.set(registro.slug, { registro, publicada });
   }
@@ -39,6 +40,7 @@ export async function indexarAgentes(
 export async function indexarFlujos(organizationId: string, repo: FlowRepositoryPort): Promise<Map<string, FlujoIndexado>> {
   const indice = new Map<string, FlujoIndexado>();
   for (const registro of await repo.list(organizationId)) {
+    if (registro.slug === null) continue; // sin versión publicada no hay id de definición: nada puede referenciarlo
     const publicada = await repo.getPublishedVersion(organizationId, registro.id);
     indice.set(registro.slug, { registro, publicada });
   }

@@ -18,3 +18,10 @@ export * from "./history-tx";
 export * from "./history-import-state";
 export * from "./media-objects-port";
 export * from "./voice-note-queue";
+export {
+  abrirProveedorBaseDatos,
+  crearEjecutorBaseDatos,
+  crearPuertoBaseDatos,
+  inspeccionarBaseDatos,
+  mapearTipoSql,
+} from "./base-datos-fuente";

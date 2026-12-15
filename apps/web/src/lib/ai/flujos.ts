@@ -23,11 +23,12 @@ import {
 } from "@agency/core";
 import type { AgentDefinition, FlowDefinition } from "@agency/contracts";
 import { MOCK_AI_CONFIG } from "@agency/mock";
-import { AgentRepository, FlowRepository, ToolSourceRepository, type Db } from "@agency/db";
+import { AgentRepository, FlowRepository, ToolSourceRepository, type Db, type ToolSourceWithTools } from "@agency/db";
 import { OpenAICompatibleLLM, listModels, type ProviderFetchLike as FetchLike, type ProviderModel } from "@agency/llm-provider";
 import { readAiConnections, type AiInstancePort } from "../../app/ajustes/ia/service";
 import type { AiConnection } from "../../app/ajustes/ia/profiles";
 import { abrirFuenteMcpParaTurno, type FuenteMcpTurno } from "./flujos-mcp";
+import { abrirFuenteBdParaTurno, type FuenteBdAbrir } from "./flujos-bd";
 
 /*
  * Motor de flujos publicados (docs/decisions/e14-agentes-mcp.md, secciones 3, 5 y 6).
@@ -125,18 +126,42 @@ interface HerramientasTurno {
 }
 
 /**
- * Herramientas de un turno: las internas (siempre) y las de las fuentes MCP habilitadas. Una fuente
- * que no se puede abrir no tumba el turno: queda en `omitidas` con su motivo.
+ * Herramientas de un turno: las internas (siempre), las de las fuentes MCP habilitadas y las de la
+ * fuente base_datos habilitada. Una fuente que no se puede abrir no tumba el turno: queda en
+ * `omitidas` con su motivo.
  */
 async function herramientasDelTurno(deps: DependenciasFlujos, organizationId: string): Promise<HerramientasTurno> {
+  const fuentes = await new ToolSourceRepository(deps.db).list(organizationId);
+  return herramientasDeFuentes(deps, organizationId, fuentes);
+}
+
+/** Construye las herramientas del turno a partir de las fuentes ya leídas (exportada para las pruebas). */
+export async function herramientasDeFuentes(
+  deps: Pick<DependenciasFlujos, "entorno" | "secretos"> & { abrirBaseDatos?: FuenteBdAbrir },
+  organizationId: string,
+  fuentes: ToolSourceWithTools[],
+): Promise<HerramientasTurno> {
   const proveedores: Array<ToolProvider<ContextoTurnoFlujo, unknown>> = [internalToolProvider];
   const omitidas: HerramientaOmitida[] = [];
   const cierres: Array<() => Promise<void>> = [];
-  const fuentes = await new ToolSourceRepository(deps.db).list(organizationId);
   for (const { source, tools } of fuentes) {
-    if (source.kind !== "mcp" || !source.enabled) continue;
+    if (!source.enabled || (source.kind !== "mcp" && source.kind !== "base_datos")) continue;
     const habilitadas = tools.filter((t) => t.enabled).map((t) => ({ id: t.toolId, readOnly: t.readOnly }));
     if (habilitadas.length === 0) continue;
+    if (source.kind === "base_datos") {
+      const abierta = await abrirFuenteBdParaTurno(
+        { nombre: source.name, config: source.config, secretRefs: source.secretRefs, habilitadas },
+        { organizationId, secretos: deps.secretos, ...(deps.abrirBaseDatos ? { abrir: deps.abrirBaseDatos } : {}) },
+      );
+      if (abierta.kind === "omitida") {
+        omitidas.push({ origen: `base_datos.${source.name}`, motivo: abierta.motivo }, ...abierta.omitidas);
+        continue;
+      }
+      proveedores.push(abierta.proveedor);
+      omitidas.push(...abierta.omitidas);
+      cierres.push(abierta.liberar);
+      continue;
+    }
     const fuente: FuenteMcpTurno = { nombre: source.name, config: source.config, habilitadas };
     const abierta = await abrirFuenteMcpParaTurno(fuente, { entorno: deps.entorno });
     if (abierta.kind === "omitida") {

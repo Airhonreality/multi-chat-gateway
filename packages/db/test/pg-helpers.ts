@@ -56,3 +56,8 @@ export async function createPgTestDatabase(): Promise<PgTestDatabase> {
     },
   };
 }
+
+/** Conexión corta a una URL de Postgres de prueba (administración de roles y esquemas temporales). Cerrar con `end`. */
+export function conexionPrueba(url: string): ReturnType<typeof postgres> {
+  return postgres(url, { max: 1, prepare: false, onnotice: () => undefined });
+}

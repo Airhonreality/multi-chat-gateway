@@ -9,6 +9,9 @@ import type {
   RealtimeEventV1,
 } from "@agency/contracts";
 
+/** Error de envío sin adaptador real en modo real. No se reintenta: el mensaje queda fallido con esta causa. */
+export const CHANNEL_UNAVAILABLE = "CHANNEL_UNAVAILABLE";
+
 export type Result<T, E = Error> =
   | { ok: true; value: T }
   | { ok: false; error: E };

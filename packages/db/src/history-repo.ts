@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 
@@ -102,6 +102,20 @@ export interface MessageLocator {
   origin: "history" | "realtime";
   editedAt: Date | null;
   deletedAt: Date | null;
+}
+
+export interface HistoryVerifyInput {
+  chatJid: string;
+  oldestProviderId: string | null;
+  newestProviderId: string | null;
+}
+
+export interface HistoryVerifyOutput {
+  chatJid: string;
+  conversationFound: boolean;
+  messageCount: number;
+  oldestFound: boolean;
+  newestFound: boolean;
 }
 
 /** Conversión segura de bigint (mode number) a número para seq y contadores. */
@@ -371,6 +385,57 @@ export class DrizzleHistoryRepository {
         .set({ lastSeq })
         .where(eq(schema.conversations.id, conversationId));
       return { messages: lastSeq, lastSeq };
+    });
+  }
+
+  /**
+   * Comprobación de solo lectura para la reconciliación del gateway (cola ↔ base). Por chat: si existe
+   * la conversación, cuántos mensajes tiene (de cualquier origen) y si están presentes sus dos anclas
+   * (el mensaje más antiguo y el más reciente que el gateway dio por importados).
+   */
+  async verifyChatsForGateway(
+    organizationId: string,
+    channelId: string,
+    chats: HistoryVerifyInput[],
+  ): Promise<HistoryVerifyOutput[]> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const out: HistoryVerifyOutput[] = [];
+      for (const chat of chats) {
+        const [conversation] = await tx
+          .select({ id: schema.conversations.id })
+          .from(schema.conversations)
+          .where(and(eq(schema.conversations.channelId, channelId), eq(schema.conversations.chatJid, chat.chatJid)));
+        let messageCount = 0;
+        if (conversation) {
+          const [total] = await tx
+            .select({ n: count() })
+            .from(schema.messages)
+            .where(eq(schema.messages.conversationId, conversation.id));
+          messageCount = num(total?.n);
+        }
+        const anchors = [chat.oldestProviderId, chat.newestProviderId].filter((id): id is string => id !== null);
+        const found = new Set<string>();
+        if (conversation && anchors.length > 0) {
+          const rows = await tx
+            .select({ providerMessageId: schema.messages.providerMessageId })
+            .from(schema.messages)
+            .where(
+              and(
+                eq(schema.messages.conversationId, conversation.id),
+                inArray(schema.messages.providerMessageId, anchors),
+              ),
+            );
+          for (const row of rows) if (row.providerMessageId !== null) found.add(row.providerMessageId);
+        }
+        out.push({
+          chatJid: chat.chatJid,
+          conversationFound: conversation !== undefined,
+          messageCount,
+          oldestFound: chat.oldestProviderId !== null && found.has(chat.oldestProviderId),
+          newestFound: chat.newestProviderId !== null && found.has(chat.newestProviderId),
+        });
+      }
+      return out;
     });
   }
 

@@ -234,6 +234,35 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
       }
     });
 
+    it("verificación de reconciliación: anclas presentes, recuento y chat inexistente (solo lectura)", async () => {
+      const { env, f, repo } = await setup();
+      try {
+        const conv = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "verif@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "Verif",
+        });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "V-1", T1), conversationId: conv.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "V-2", T2), conversationId: conv.id });
+        const results = await repo.verifyChatsForGateway(f.orgId, f.channelId, [
+          { chatJid: "verif@s.whatsapp.net", oldestProviderId: "V-1", newestProviderId: "V-2" },
+          { chatJid: "verif@s.whatsapp.net", oldestProviderId: "V-1", newestProviderId: "V-9" },
+          { chatJid: "ausente@s.whatsapp.net", oldestProviderId: "V-1", newestProviderId: "V-2" },
+        ]);
+        expect(results).toEqual([
+          { chatJid: "verif@s.whatsapp.net", conversationFound: true, messageCount: 2, oldestFound: true, newestFound: true },
+          { chatJid: "verif@s.whatsapp.net", conversationFound: true, messageCount: 2, oldestFound: true, newestFound: false },
+          { chatJid: "ausente@s.whatsapp.net", conversationFound: false, messageCount: 0, oldestFound: false, newestFound: false },
+        ]);
+      } finally {
+        await env.dispose();
+      }
+    });
+
     it("progreso: contadores derivados de la base y estado por conversación", async () => {
       const { env, f, repo } = await setup();
       try {

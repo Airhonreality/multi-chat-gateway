@@ -7,6 +7,7 @@ import type {
   OutboxRepository,
   InboundEventRepository,
   ContactRepository,
+  ContactIdentityRepository,
   AiRunRepository,
   AiDraftRepository,
   AiBudgetPort,
@@ -92,6 +93,18 @@ export class DrizzleConversationRepository implements ConversationRepository {
     });
   }
 
+  async channelProviderOf(id: string, organizationId: string): Promise<string | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ provider: schema.channels.provider })
+        .from(schema.conversations)
+        .innerJoin(schema.channels, eq(schema.channels.id, schema.conversations.channelId))
+        .where(and(eq(schema.conversations.id, id), eq(schema.conversations.organizationId, organizationId)))
+        .limit(1);
+      return row?.provider ?? null;
+    });
+  }
+
   /**
    * Bandeja: orden por último mensaje (o creación si no hay mensajes) desc y luego id desc. Con
    * `page`, keyset sobre esa misma clave; sin `page`, todas las conversaciones de la organización.
@@ -155,7 +168,8 @@ export class DrizzleConversationRepository implements ConversationRepository {
             automodeReason: conversation.automodeReason,
             version: conversation.version,
             lastSeq: conversation.lastSeq,
-            lastMessageAt: conversation.lastMessageAt,
+            // Nunca retrocede: un objeto leído antes de un entrante más nuevo no pisa su hora.
+            lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, excluded.last_message_at)`,
             lastInboundAt: conversation.lastInboundAt,
             assigneeMembershipId: conversation.assigneeMembershipId,
             status: conversation.status,
@@ -198,27 +212,45 @@ export class DrizzleConversationRepository implements ConversationRepository {
     automode: "AI_ON" | "HUMAN",
     reason: string | null,
   ): Promise<{ version: number } | null> {
-    return withTenant(this.db, organizationId, async (tx) => {
-      const now = new Date();
-      const rows = await tx
-        .update(schema.conversations)
-        .set({
-          automode,
-          automodeReason: reason,
-          automodeChangedAt: now,
-          version: sql`${schema.conversations.version} + 1`,
-          updatedAt: now,
-        })
-        .where(and(
-          eq(schema.conversations.id, id),
-          eq(schema.conversations.organizationId, organizationId),
-          eq(schema.conversations.version, expectedVersion),
-        ))
-        .returning({ version: schema.conversations.version });
-      const [row] = rows;
-      return row ? { version: Number(row.version) } : null;
-    });
+    return withTenant(this.db, organizationId, (tx) =>
+      setAutomodeIfVersionInTx(tx, { id, organizationId, expectedVersion, automode, reason }),
+    );
   }
+}
+
+/**
+ * CAS del cambio de modo dentro de una transacción ya abierta con contexto de tenant. Avanza
+ * `version` solo si la fila sigue en `expectedVersion`. Lo usan `setAutomodeIfVersion` y
+ * `dispatchInTx` (envío manual con IA activa, D-15).
+ */
+export async function setAutomodeIfVersionInTx(
+  tx: Tx,
+  args: {
+    id: string;
+    organizationId: string;
+    expectedVersion: number;
+    automode: "AI_ON" | "HUMAN";
+    reason: string | null;
+  },
+): Promise<{ version: number } | null> {
+  const now = new Date();
+  const rows = await tx
+    .update(schema.conversations)
+    .set({
+      automode: args.automode,
+      automodeReason: args.reason,
+      automodeChangedAt: now,
+      version: sql`${schema.conversations.version} + 1`,
+      updatedAt: now,
+    })
+    .where(and(
+      eq(schema.conversations.id, args.id),
+      eq(schema.conversations.organizationId, args.organizationId),
+      eq(schema.conversations.version, args.expectedVersion),
+    ))
+    .returning({ version: schema.conversations.version });
+  const [row] = rows;
+  return row ? { version: Number(row.version) } : null;
 }
 
 /** Paso CAS reutilizable dentro de una transacción ya abierta con contexto de tenant. */
@@ -595,6 +627,36 @@ function mapInboundEvent(row: InboundRow): InboundEvent {
 // ---------------------------------------------------------------------------
 // Contactos
 // ---------------------------------------------------------------------------
+
+/**
+ * Identidades alternativas de contacto (contact_identities): guarda el @lid de un contacto cuyo
+ * número ya es conocido. Idempotente por (canal, id externo): si el id ya existe no lo cambia.
+ */
+export class DrizzleContactIdentityRepository implements ContactIdentityRepository {
+  constructor(private readonly db: Db) {}
+
+  async saveAlias(input: {
+    organizationId: string;
+    contactId: string;
+    channelId: string;
+    externalId: string;
+    seenAt: Date;
+  }): Promise<void> {
+    await withTenant(this.db, input.organizationId, (tx) =>
+      tx
+        .insert(schema.contactIdentities)
+        .values({
+          organizationId: input.organizationId,
+          contactId: input.contactId,
+          channelId: input.channelId,
+          externalId: input.externalId,
+          firstSeenAt: input.seenAt,
+          lastSeenAt: input.seenAt,
+        })
+        .onConflictDoNothing({ target: [schema.contactIdentities.channelId, schema.contactIdentities.externalId] }),
+    );
+  }
+}
 
 export class DrizzleContactRepository implements ContactRepository {
   constructor(private readonly db: Db) {}
@@ -1328,6 +1390,7 @@ export interface DrizzleRepositories extends ReturnType<typeof createCrmReposito
   outbox: DrizzleOutboxRepository;
   inboundEvents: DrizzleInboundEventRepository;
   contacts: DrizzleContactRepository;
+  contactIdentities: DrizzleContactIdentityRepository;
   aiRuns: DrizzleAiRunRepository;
   aiDrafts: DrizzleAiDraftRepository;
   aiBudget: DrizzleAiBudgetRepository;
@@ -1347,6 +1410,7 @@ export function createRepositories(db: Db): DrizzleRepositories {
     outbox: new DrizzleOutboxRepository(db),
     inboundEvents: new DrizzleInboundEventRepository(db),
     contacts: new DrizzleContactRepository(db),
+    contactIdentities: new DrizzleContactIdentityRepository(db),
     aiRuns: new DrizzleAiRunRepository(db),
     aiDrafts: new DrizzleAiDraftRepository(db),
     aiBudget: new DrizzleAiBudgetRepository(db),

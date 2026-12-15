@@ -11,3 +11,4 @@ export * from "./crm";
 export * from "./sources";
 export * from "./pricing";
 export * from "./quotes";
+export * from "./transcription";

@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { HistoryProgress, type HistoryControlCommand } from "@agency/contracts";
 import type { HistoryImportPort } from "@agency/core";
 import { type Db, withTenant } from "./connection";
@@ -65,18 +65,28 @@ export class DrizzleHistoryImportState implements HistoryImportPort {
           target: [schema.historyImportProgress.organizationId, schema.historyImportProgress.channelId],
           set: { progress, updatedAt: now },
         });
-      const [claimed] = await tx
-        .update(schema.historyImportProgress)
-        .set({ pendingControl: null })
+      // Se lee antes de borrarla: un UPDATE ... RETURNING devuelve el valor ya borrado (null) y la orden se perdía.
+      const [current] = await tx
+        .select({ pendingControl: schema.historyImportProgress.pendingControl })
+        .from(schema.historyImportProgress)
         .where(
           and(
             eq(schema.historyImportProgress.organizationId, organizationId),
             eq(schema.historyImportProgress.channelId, channelId),
-            sql`${schema.historyImportProgress.pendingControl} is not null`,
           ),
-        )
-        .returning({ pendingControl: schema.historyImportProgress.pendingControl });
-      const action = claimed?.pendingControl ?? null;
+        );
+      const action = current?.pendingControl ?? null;
+      if (action !== null) {
+        await tx
+          .update(schema.historyImportProgress)
+          .set({ pendingControl: null })
+          .where(
+            and(
+              eq(schema.historyImportProgress.organizationId, organizationId),
+              eq(schema.historyImportProgress.channelId, channelId),
+            ),
+          );
+      }
       return { pendingControl: action as HistoryControlCommand["action"] | null };
     });
   }

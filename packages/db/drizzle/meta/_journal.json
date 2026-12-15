@@ -71,6 +71,13 @@
       "when": 1796133842895,
       "tag": "0009_history_import_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796472000000,
+      "tag": "0010_operadores_contrasena_temporal",
+      "breakpoints": true
     }
   ]
 }

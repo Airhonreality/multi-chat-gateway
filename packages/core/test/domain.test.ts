@@ -66,6 +66,17 @@ describe("core: ventana de 24 h, borradores de IA", () => {
     expect(isCustomerWindowOpen(null, now)).toBe(false);
   });
 
+  it("el canal baileys-gateway no tiene ventana: siempre abierta, con o sin inbound", () => {
+    expect(isCustomerWindowOpen(null, now, "baileys-gateway")).toBe(true);
+    expect(isCustomerWindowOpen(new Date("2024-05-01T10:00:00Z"), now, "baileys-gateway")).toBe(true);
+  });
+
+  it("otros proveedores mantienen la regla de 24 h", () => {
+    expect(isCustomerWindowOpen(null, now, "cloud-api")).toBe(false);
+    expect(isCustomerWindowOpen(new Date("2024-05-01T10:00:00Z"), now, "cloud-api")).toBe(false);
+    expect(isCustomerWindowOpen(new Date("2024-06-01T10:00:00Z"), now, "cloud-api")).toBe(true);
+  });
+
   it("un borrador pendiente se aprueba, rechaza o reemplaza; los decididos no vuelven a pendiente", () => {
     expect(aiDraftCanTransition("pending", "approved")).toBe(true);
     expect(aiDraftCanTransition("pending", "rejected")).toBe(true);

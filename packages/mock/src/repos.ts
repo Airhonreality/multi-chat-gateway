@@ -70,6 +70,11 @@ export class MemoryConversationRepository implements ConversationRepository {
     return { ...c };
   }
 
+  /** El modo mock no tiene canal `baileys-gateway`: la proveniencia del canal no se conoce aquí. */
+  async channelProviderOf(_id: string, _organizationId: string): Promise<string | null> {
+    return null;
+  }
+
   async findByChannelIdentity(
     channelId: string,
     identityId: string,

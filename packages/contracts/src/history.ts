@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ISODateTime, UUID } from "./schemas";
+import { VoiceNoteTranscription } from "./transcription";
 
 /**
  * Contrato de historial (docs/08-plan-historial-completo.md). Versión 2: cubre entrantes y salientes,
@@ -26,6 +27,8 @@ export const HistoryMedia = z.object({
   /** null = disponible. Texto corto cuando no se pudo obtener (expirado, no reenviable, etc.). */
   unavailableReason: z.string().nullable(),
   caption: z.string().nullable(),
+  /** Estado de la transcripción de una nota de voz. Lo escribe el núcleo (trabajador); el gateway no lo envía. */
+  transcription: VoiceNoteTranscription.optional(),
 });
 export type HistoryMedia = z.infer<typeof HistoryMedia>;
 
@@ -130,3 +133,36 @@ export const HistoryProgress = z.object({
   updatedAt: ISODateTime,
 });
 export type HistoryProgress = z.infer<typeof HistoryProgress>;
+
+/**
+ * Reconciliación cola ↔ base (docs/ux-review, pieza C). El gateway pregunta por cada chat completo:
+ * ¿existen en la base sus dos anclas (el mensaje más antiguo y el más reciente que importó) y cuántos
+ * mensajes tiene la conversación? Solo lectura. `expectedMessages` = mensajes de ese chat que el gateway
+ * ya dio por importados.
+ */
+export const HistoryVerifyChat = z.object({
+  chatJid: z.string().min(1),
+  oldestProviderId: z.string().min(1).nullable(),
+  newestProviderId: z.string().min(1).nullable(),
+  expectedMessages: z.number().int().nonnegative(),
+});
+export type HistoryVerifyChat = z.infer<typeof HistoryVerifyChat>;
+
+export const HistoryVerifyRequest = z.object({
+  chats: z.array(HistoryVerifyChat).min(1).max(500),
+});
+export type HistoryVerifyRequest = z.infer<typeof HistoryVerifyRequest>;
+
+export const HistoryVerifyResult = z.object({
+  chatJid: z.string().min(1),
+  conversationFound: z.boolean(),
+  messageCount: z.number().int().nonnegative(),
+  oldestFound: z.boolean(),
+  newestFound: z.boolean(),
+});
+export type HistoryVerifyResult = z.infer<typeof HistoryVerifyResult>;
+
+export const HistoryVerifyResponse = z.object({
+  results: z.array(HistoryVerifyResult),
+});
+export type HistoryVerifyResponse = z.infer<typeof HistoryVerifyResponse>;

@@ -6,3 +6,5 @@ export * from "./ai-run";
 export * from "./receipts";
 export * from "./history";
 export * from "./media";
+export * from "./operators";
+export * from "./export";

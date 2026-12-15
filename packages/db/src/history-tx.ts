@@ -12,6 +12,22 @@ import * as schema from "./schema";
 export class TxHistoryMessages implements HistoryMessageRepository {
   constructor(private readonly db: Db) {}
 
+  async findInOrganizationByProviderMessageId(organizationId: string, providerMessageId: string): Promise<Message | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.messages)
+        .where(
+          and(
+            eq(schema.messages.organizationId, organizationId),
+            eq(schema.messages.providerMessageId, providerMessageId),
+          ),
+        )
+        .limit(1);
+      return row ? mapMessage(row) : null;
+    });
+  }
+
   async findByProviderMessageId(
     conversationId: string,
     organizationId: string,

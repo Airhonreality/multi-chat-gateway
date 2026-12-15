@@ -294,8 +294,11 @@ export const CUSTOMER_WINDOW_HOURS = 24;
 /**
  * true si el envío de texto libre está permitido. Sin inbound registrado la ventana
  * está cerrada: el canal exigiría plantilla.
+ * Las conversaciones del canal `baileys-gateway` no tienen ventana de 24 h: siempre están abiertas.
+ * `provider` es el proveedor del canal de la conversación (null si no se conoce).
  */
-export function isCustomerWindowOpen(lastInboundAt: Date | null, now: Date): boolean {
+export function isCustomerWindowOpen(lastInboundAt: Date | null, now: Date, provider: string | null = null): boolean {
+  if (provider === "baileys-gateway") return true;
   if (!lastInboundAt) return false;
   return now.getTime() - lastInboundAt.getTime() <= CUSTOMER_WINDOW_HOURS * 60 * 60 * 1000;
 }

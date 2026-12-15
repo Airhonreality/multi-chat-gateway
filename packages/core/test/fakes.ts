@@ -75,6 +75,14 @@ export function newConversation(over: Partial<Conversation> = {}): Conversation 
 
 export class FakeConversations {
   items = new Map<string, Conversation>();
+  /** Proveedor por conversación para la ventana de 24 h (por defecto, null: canal sin proveedor conocido). */
+  providers = new Map<string, string>();
+
+  async channelProviderOf(id: string, organizationId: string): Promise<string | null> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return null;
+    return this.providers.get(id) ?? null;
+  }
 
   async findById(id: string, organizationId: string): Promise<Conversation | null> {
     const c = this.items.get(id);
@@ -189,6 +197,12 @@ export class FakeMessages {
 export class FakeHistoryMessages implements HistoryMessageRepository {
   constructor(private readonly messages: FakeMessages) {}
 
+  async findInOrganizationByProviderMessageId(organizationId: string, providerMessageId: string) {
+    for (const m of this.messages.items.values()) {
+      if (m.organizationId === organizationId && m.providerMessageId === providerMessageId) return { ...m };
+    }
+    return null;
+  }
   async findByProviderMessageId(conversationId: string, organizationId: string, providerMessageId: string) {
     for (const m of this.messages.items.values()) {
       if (m.conversationId === conversationId && m.organizationId === organizationId && m.providerMessageId === providerMessageId) {

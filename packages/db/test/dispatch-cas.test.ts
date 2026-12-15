@@ -84,7 +84,7 @@ describe("E5: concurrencia de despacho con CAS", () => {
 
     const [conv] = await client.db.select().from(schema.conversations).where(eq(schema.conversations.id, f.conversationId));
     expect(conv!.automode).toBe("HUMAN");
-    expect(conv!.version).toBe(1);
+    expect(conv!.version).toBe(2);
 
     const messages = await client.db.select().from(schema.messages).where(eq(schema.messages.conversationId, f.conversationId));
     expect(messages).toHaveLength(1);
@@ -105,9 +105,31 @@ describe("E5: concurrencia de despacho con CAS", () => {
   it("la IA con una versión obsoleta no envía tras una intervención humana previa", async () => {
     await dispatchMessage(client.db, { organizationId: f.orgId, conversationId: f.conversationId, actor: "human", expectedVersion: null, text: "Lo atiendo yo" });
     const late = await dispatchMessage(client.db, { organizationId: f.orgId, conversationId: f.conversationId, actor: "ai", expectedVersion: 0, text: "Tarde" });
-    expect(late).toEqual({ canceled: true, messageId: null, seq: null, version: null, reason: "automode_changed" });
+    expect(late).toEqual({ canceled: true, messageId: null, seq: null, version: null, reason: "automode_changed", modeChanged: false });
     expect(await countRows("messages")).toBe(1);
     expect(await countRows("ai_drafts")).toBe(1);
+  });
+
+  it("envío manual con IA activa: modeChanged true, pasa a HUMAN y avanza la versión dos veces", async () => {
+    const res = await dispatchMessage(client.db, { organizationId: f.orgId, conversationId: f.conversationId, actor: "human", expectedVersion: null, text: "Te atiendo yo" });
+    expect(res).toMatchObject({ canceled: false, seq: 1, version: 2, modeChanged: true });
+
+    const [conv] = await client.db.select().from(schema.conversations).where(eq(schema.conversations.id, f.conversationId));
+    expect(conv!.automode).toBe("HUMAN");
+    expect(conv!.automodeReason).toBe("Respuesta manual del operador");
+    expect(conv!.automodeChangedAt).not.toBeNull();
+    expect(conv!.version).toBe(2);
+    expect(conv!.lastSeq).toBe(1);
+  });
+
+  it("envío manual con la conversación ya en HUMAN: modeChanged false y un solo avance de versión", async () => {
+    const h = await createConversation(client, { automode: "HUMAN", version: 0 });
+    const res = await dispatchMessage(client.db, { organizationId: h.orgId, conversationId: h.conversationId, actor: "human", expectedVersion: null, text: "Hola" });
+    expect(res).toMatchObject({ canceled: false, version: 1, modeChanged: false });
+
+    const [conv] = await client.db.select().from(schema.conversations).where(eq(schema.conversations.id, h.conversationId));
+    expect(conv!.automode).toBe("HUMAN");
+    expect(conv!.automodeReason).toBeNull();
   });
 
   it("la IA exige expectedVersion", async () => {

@@ -225,6 +225,12 @@ export const InboundEventV1 = z.object({
   providerEventId: z.string().min(1),
   providerMessageId: z.string().min(1).nullable(),
   externalContactId: z.string().min(1),
+  /**
+   * Si `externalContactId` es un @lid de WhatsApp y el proveedor conoce el número del mismo contacto,
+   * su JID de teléfono (@s.whatsapp.net). El núcleo enruta el mensaje a la conversación del número y
+   * guarda el @lid como identidad alternativa. Ausente o null: comportamiento anterior.
+   */
+  alternateContactId: z.string().min(1).nullable().optional(),
   contactDisplayName: z.string().nullable(),
   occurredAt: ISODateTime,
   direction: z.literal("inbound"),

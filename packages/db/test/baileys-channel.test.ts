@@ -151,3 +151,74 @@ describe("LiveContainer: canal por defecto simulado y getChannelFor", () => {
     expect(container.getChannelFor("cloud-api")).toBeNull();
   });
 });
+
+describe("routing del canal por defecto del contenedor (no marca enviado sin el canal real)", () => {
+  let client: DbClient;
+  let container: LiveContainer;
+
+  beforeAll(async () => {
+    client = await openMigrated();
+    container = await createLiveContainer({ pglite: client, secrets: new DevSecretsPort() });
+  });
+
+  afterAll(async () => {
+    await container.close();
+  });
+
+  it("una conversación de WhatsApp sin gateway online falla con error, nunca 'sent' simulado", async () => {
+    const s = await setupBaileys(client);
+    await withTenant(client.db, s.orgId, async (tx) => {
+      await tx.update(schema.gateways).set({ status: "never_connected" }).where(eq(schema.gateways.id, s.gatewayId));
+    });
+    const result = await container.channel.send(outbound(), sendCtx(s.orgId, s.conversationId));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("INVALID_NUMBER");
+  });
+
+  it("una conversación del proveedor simulado sigue enviándose por el simulador", async () => {
+    const orgId = randomUUID();
+    const channelId = randomUUID();
+    const contactId = randomUUID();
+    const conversationId = randomUUID();
+    await client.db.insert(schema.organizations).values({ id: orgId, name: "Org sim", timezone: "UTC" });
+    await client.db.insert(schema.channels).values({
+      id: channelId,
+      organizationId: orgId,
+      provider: "simulated",
+      displayName: "Sim",
+      externalAccountId: randomUUID(),
+      status: "active",
+      capabilities: {},
+    });
+    await client.db.insert(schema.contacts).values({ id: contactId, organizationId: orgId, displayName: "Sim" });
+    await client.db.insert(schema.conversations).values({
+      id: conversationId,
+      organizationId: orgId,
+      channelId,
+      contactId,
+      identityId: randomUUID(),
+      automode: "HUMAN",
+    });
+    const result = await container.channel.send(outbound(), sendCtx(orgId, conversationId));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.providerMessageId).toMatch(/^sim-msg-/);
+  });
+
+  it("sin identidad guardada, el destino es el chat_jid del hilo", async () => {
+    const s = await setupBaileys(client);
+    await withTenant(client.db, s.orgId, async (tx) => {
+      await tx.delete(schema.contactIdentities).where(eq(schema.contactIdentities.contactId, s.contactId));
+      await tx
+        .update(schema.conversations)
+        .set({ chatJid: "573126314409@s.whatsapp.net" })
+        .where(eq(schema.conversations.id, s.conversationId));
+    });
+    const store = new GatewayRepository(client.db).commandStore();
+    const channel = createBaileysChannel({ client, store, clock: { now: () => new Date() }, ackTimeoutMs: 0 });
+    const clientRef = randomUUID();
+    const result = await channel.send(outbound(clientRef), sendCtx(s.orgId, s.conversationId));
+    expect(result.ok).toBe(true);
+    const row = await store.find(clientRef, s.orgId);
+    expect(row!.jid).toBe("573126314409@s.whatsapp.net");
+  });
+});

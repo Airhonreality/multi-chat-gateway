@@ -24,6 +24,8 @@ import type { CrmPorts } from "./crm/ports";
 
 export interface ConversationRepository {
   findById(id: string, organizationId: string): Promise<Conversation | null>;
+  /** Proveedor del canal de la conversación (p. ej. `baileys-gateway`), o null si no existe. */
+  channelProviderOf(id: string, organizationId: string): Promise<string | null>;
   /**
    * Conversaciones de la organización ordenadas por `conversationSortAt` desc y luego id desc.
    * Sin `page` devuelve todas; con `page`, la página siguiente según `page.after` (keyset).
@@ -117,6 +119,12 @@ export interface HistoryMessageRepository {
     organizationId: string,
     providerMessageId: string,
   ): Promise<Message | null>;
+  /**
+   * Mensaje con ese id de WhatsApp en CUALQUIER conversación de la organización. Un mensaje puede haberse
+   * guardado antes bajo otra conversación (p. ej. el mismo chat con @lid y con número): sin esta búsqueda el
+   * insert choca con el índice único (canal, id de WhatsApp) y la ingesta devuelve 503 en bucle.
+   */
+  findInOrganizationByProviderMessageId(organizationId: string, providerMessageId: string): Promise<Message | null>;
   /** Aplica una edición o eliminación al mensaje existente. Solo los campos presentes en `patch`. */
   patch(id: string, organizationId: string, patch: HistoryMessagePatch): Promise<void>;
   /** Reasigna `seq` a los mensajes de la conversación (reconstrucción de orden, ver orderHistoryMessages). */
@@ -158,6 +166,21 @@ export interface InboundEventRepository {
 export interface ContactRepository {
   findById(id: string, organizationId: string): Promise<Contact | null>;
   upsert(contact: Contact): Promise<void>;
+}
+
+/**
+ * Identidades externas alternativas de un contacto en un canal (tabla contact_identities). Se usa
+ * para guardar el @lid de un contacto cuyo mensaje llegó con el número ya conocido.
+ */
+export interface ContactIdentityRepository {
+  /** Guarda la identidad si no existe ya en el canal (idempotente, sin cambiar el contacto existente). */
+  saveAlias(input: {
+    organizationId: string;
+    contactId: string;
+    channelId: string;
+    externalId: string;
+    seenAt: Date;
+  }): Promise<void>;
 }
 
 export interface AiRunRepository {
@@ -278,6 +301,8 @@ export interface DispatchMessageOutput {
   canceled: boolean;
   /** Motivo de cancelación: AUTOMODE_HUMAN o VERSION_CONFLICT (solo actor ai). */
   reason: string | null;
+  /** true si el envío manual pasó la conversación de IA activa a modo humano (D-15). */
+  modeChanged: boolean;
 }
 
 export interface SetAutomodeInput {
@@ -386,6 +411,10 @@ export interface TxRepos {
    * compilando; los casos de uso de historial fallan con error explícito si falta.
    */
   historyMessages?: HistoryMessageRepository;
+  /**
+   * Identidades alternativas (@lid). Opcional: sin él, la ingesta no guarda el alias y enruta igual.
+   */
+  contactIdentities?: ContactIdentityRepository;
 }
 
 /** Dependencia de unidad de trabajo para los casos de uso que escriben varias tablas. */

@@ -23,6 +23,12 @@ export const user = pgTable("user", {
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").notNull().default(false),
   image: text("image"),
+  /**
+   * Contraseña temporal pendiente (D-02). Se pone al invitar o restablecer y la app obliga a cambiarla
+   * antes de entrar a la bandeja. Se borra al cambiar la contraseña. Es propiedad de la identidad, no
+   * de la membresía: el usuario tiene una sola credencial.
+   */
+  mustChangePassword: boolean("must_change_password").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

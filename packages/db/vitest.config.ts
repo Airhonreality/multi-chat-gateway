@@ -5,7 +5,8 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     environment: "node",
     // PGlite arranca en frío (WASM) y las migraciones completas tardan varios segundos bajo carga.
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    // Con la carga de la máquina (load average > 15) las migraciones de cada prueba superan 30 s.
+    testTimeout: 90_000,
+    hookTimeout: 90_000,
   },
 });

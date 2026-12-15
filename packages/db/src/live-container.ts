@@ -1,10 +1,15 @@
+import { DrizzleVoiceNoteQueue } from "./voice-note-queue";
 // Contenedor live (E5): la misma forma que MockContainer (packages/mock/src/container.ts), con
 // repositorios Drizzle sobre PGlite y RLS activo. Los adaptadores no-DB (canal, LLM, datos,
 // realtime, jobs, secretos y reloj) son los simulados de @agency/mock; el reloj de este contenedor
 // es el real salvo que se pase otro. Ver docs/decisions/e5-base-de-datos.md, sección 8.
 import { randomUUID } from "node:crypto";
+import {
+  CHANNEL_UNAVAILABLE,
+} from "@agency/core";
 import type {
   AiBudgetPort,
+  SendContext,
   TxRepos,
   UnitOfWork,
   AiRunDedupePort,
@@ -30,7 +35,7 @@ import type {
   StageChangeRepository,
   PipelineStage,
 } from "@agency/core";
-import type { ChannelCapabilities, ChannelProvider } from "@agency/contracts";
+import type { ChannelCapabilities, ChannelProvider, OutboundMessageV1 } from "@agency/contracts";
 import { BaileysGatewayChannel, type GatewayCommandStore } from "@agency/channel-baileys-client";
 import {
   CHANNELS,
@@ -46,7 +51,7 @@ import {
   fixtureMessagesFor,
   type ConversationFixture,
 } from "@agency/mock";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   type Db,
   type DbClient,
@@ -55,6 +60,7 @@ import {
   withTenant,
 } from "./connection";
 import { migrateDatabase } from "./migrate";
+import { DisabledSimulatedLLM, UnavailableDataSource, UnavailableDocumentSearch } from "./real-mode-ports";
 import * as schema from "./schema";
 import {
   type DrizzleRepositories,
@@ -78,14 +84,43 @@ import { DrizzleSecretsPort } from "./secrets-port";
 import { TxHistoryMessages } from "./history-tx";
 import { createHistoryImportState, type DrizzleHistoryImportState } from "./history-import-state";
 import { DrizzleMediaObjects } from "./media-objects-port";
-import { createHistoryRepository } from "./history-repo";
+import { createHistoryRepository, type DrizzleHistoryRepository } from "./history-repo";
 import { InstanceRepository } from "./instance-repo";
+import { PeopleRepository } from "./people-repo";
 import { GatewayRepository, type GatewayCommandStoreDb } from "./gateway-repo";
 
 /** Canal simulado que usa el contenedor: el de mock más la ventana de atención de inbound. */
 export type LiveChannel = ChannelPort & {
   recordInbound(conversationId: string, at: Date): void;
 };
+
+/** Resultado de enviar por un canal: el del simulador o el del canal Baileys (mismo contrato Result). */
+type RoutedSendResult = Awaited<ReturnType<SimulatedChannel["send"]>>;
+
+/**
+ * Canal por defecto del contenedor live. `route` decide por conversación: devuelve el resultado del
+ * canal real, o null para dejar el envío al simulador.
+ */
+class RoutedChannel extends SimulatedChannel {
+  constructor(
+    simulatedOptions: ConstructorParameters<typeof SimulatedChannel>[0],
+    private readonly route: (msg: OutboundMessageV1, ctx: SendContext) => Promise<RoutedSendResult | null>,
+    /** Modo real: sin adaptador real el envío falla con "canal no disponible"; nunca pasa al simulador. */
+    private readonly realMode: boolean,
+  ) {
+    super(simulatedOptions);
+  }
+
+  override async send(msg: OutboundMessageV1, ctx: SendContext): Promise<RoutedSendResult> {
+    const routed = await this.route(msg, ctx);
+    if (routed) return routed;
+    if (this.realMode) {
+      return { ok: false, error: { code: CHANNEL_UNAVAILABLE, message: "canal no disponible", retryable: false } };
+    }
+    return super.send(msg, ctx);
+  }
+}
+
 
 export interface LiveContainerOptions {
   /**
@@ -114,6 +149,13 @@ export interface LiveContainerOptions {
   realtime?: RealtimePort;
   documents?: DocumentSearchPort;
   dataSource?: DataSourcePort;
+  /**
+   * Modo real (DATA_MODE=live): ningún simulador responde por el contenedor. Los envíos sin adaptador
+   * fallan con CHANNEL_UNAVAILABLE; la IA, la búsqueda de documentos y la fuente de datos usan los
+   * adaptadores de real-mode-ports si no se pasa un proveedor real. Sin esta opción (pruebas y
+   * fixtures) se mantienen los simuladores.
+   */
+  realMode?: boolean;
 }
 
 /**
@@ -147,8 +189,12 @@ export class LiveContainer implements ApplicationPorts {
   readonly uow: UnitOfWork<TxRepos>;
   /** Progreso e órdenes de la importación de historial por canal (HistoryImportPort). */
   readonly historyImport: DrizzleHistoryImportState;
+  /** Lectura para la reconciliación cola ↔ base del gateway (verifyChatsForGateway). */
+  readonly historyRepo: DrizzleHistoryRepository;
   /** Registro de medios en media_objects (MediaObjectPort del núcleo). */
   readonly mediaObjects: DrizzleMediaObjects;
+  /** Cola de transcripción de notas de voz (estado dentro de messages.content). */
+  readonly voiceNotes: DrizzleVoiceNoteQueue;
 
   readonly channel: LiveChannel;
   readonly realtime: RealtimePort;
@@ -161,6 +207,8 @@ export class LiveContainer implements ApplicationPorts {
   readonly secretsAdmin: SecretsAdminPort | null;
   /** Estado de instalación, datos de instancia, canales y perfiles de IA (packages/db/src/instance-repo.ts). */
   readonly instance: InstanceRepository;
+  /** Personas de la instancia: operadores, contraseña temporal y restablecimiento (packages/db/src/people-repo.ts). */
+  readonly people: PeopleRepository;
   /** Gateways Baileys: alta, latidos, salud y QR (packages/db/src/gateway-repo.ts). */
   readonly gateways: GatewayRepository;
   /** Cola de comandos de envío hacia los gateways (implementa GatewayCommandStore). */
@@ -200,33 +248,50 @@ export class LiveContainer implements ApplicationPorts {
     this.aiBudget = repos.aiBudget;
     this.aiRunDedupe = repos.aiRunDedupe;
     this.historyImport = createHistoryImportState(client.db);
+    this.historyRepo = createHistoryRepository(client.db);
     this.mediaObjects = new DrizzleMediaObjects(createHistoryRepository(client.db));
+    this.voiceNotes = new DrizzleVoiceNoteQueue(client.db);
     this.uow = {
       run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db), tx as Db))),
     };
 
     this.clock = options.clock ?? { now: () => new Date() };
     this.ids = options.ids ?? { next: () => randomUUID() };
+    const simulated = {
+      capabilities: CHANNELS[0]!.capabilities as ChannelCapabilities,
+      sendDelayMs: 300,
+      failRate: 0,
+      permanentFailRate: 0,
+      unknownRate: 0,
+      outcomes: [],
+      clock: this.clock,
+    };
+    // Sin canal explícito, el envío se enruta por el proveedor de la conversación (ver RoutedChannel):
+    // así un hilo de WhatsApp nunca se marca como enviado por el simulador.
+    const realMode = options.realMode === true;
     this.channel =
       options.channel ??
-      new SimulatedChannel({
-        capabilities: CHANNELS[0]!.capabilities as ChannelCapabilities,
-        sendDelayMs: 300,
-        failRate: 0,
-        permanentFailRate: 0,
-        unknownRate: 0,
-        outcomes: [],
-        clock: this.clock,
-      });
+      new RoutedChannel(new SimulatedChannel(simulated), (msg, ctx) => this.routeSend(msg, ctx), realMode);
     this.realtime = options.realtime ?? new InProcessRealtime();
     this.jobs = options.jobs ?? new InProcessJobPort();
-    this.llm = options.llm ?? new SimulatedLLM({ scenario: "default", slowMs: 0, error: false });
-    this.documents = options.documents ?? new SimulatedDocumentSearch();
-    this.dataSource = options.dataSource ?? new SimulatedDataSource({ clock: this.clock, stale: false });
+    // En modo real, un proveedor simulado (o ausente) se reemplaza por el adaptador de real-mode-ports.
+    this.llm =
+      realMode && (!options.llm || options.llm instanceof SimulatedLLM)
+        ? new DisabledSimulatedLLM()
+        : (options.llm ?? new SimulatedLLM({ scenario: "default", slowMs: 0, error: false }));
+    this.documents =
+      realMode && (!options.documents || options.documents instanceof SimulatedDocumentSearch)
+        ? new UnavailableDocumentSearch()
+        : (options.documents ?? new SimulatedDocumentSearch());
+    this.dataSource =
+      realMode && (!options.dataSource || options.dataSource instanceof SimulatedDataSource)
+        ? new UnavailableDataSource()
+        : (options.dataSource ?? new SimulatedDataSource({ clock: this.clock, stale: false }));
     this.secretsPort = options.secrets;
     const real = options.masterKey ? new DrizzleSecretsPort(client.db, options.masterKey) : null;
     this.secretsAdmin = real;
     this.instance = new InstanceRepository(client.db);
+    this.people = new PeopleRepository(client.db);
     this.gateways = new GatewayRepository(client.db);
     this.gatewayCommands = this.gateways.commandStore();
     this.baileysChannel = null;
@@ -235,6 +300,31 @@ export class LiveContainer implements ApplicationPorts {
   /** Cierra la base solo si la abrió este contenedor. */
   async close(): Promise<void> {
     if (this.ownsDb) await this.client.close();
+  }
+
+  /**
+   * Envío del contenedor por defecto: las conversaciones `baileys-gateway` van al canal Baileys, que
+   * solo marca `sent` con el id que acusa el gateway. El resto sigue en el simulador (demo y fixtures).
+   */
+  private async routeSend(msg: OutboundMessageV1, ctx: SendContext): Promise<RoutedSendResult | null> {
+    const provider = await this.conversationProvider(ctx.organizationId, ctx.conversationId);
+    if (provider !== "baileys-gateway") return null;
+    const baileys = this.getChannelFor("baileys-gateway");
+    if (!baileys) return null;
+    return baileys.send(msg, ctx) as Promise<RoutedSendResult>;
+  }
+
+  /** Proveedor del canal de una conversación, o null si no existe en la organización. */
+  private async conversationProvider(organizationId: string, conversationId: string): Promise<string | null> {
+    return withTenant(this.client.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ provider: schema.channels.provider })
+        .from(schema.conversations)
+        .innerJoin(schema.channels, eq(schema.channels.id, schema.conversations.channelId))
+        .where(and(eq(schema.conversations.id, conversationId), eq(schema.conversations.organizationId, organizationId)))
+        .limit(1);
+      return row?.provider ?? null;
+    });
   }
 
   /**
@@ -352,6 +442,7 @@ function toTxRepos(repos: DrizzleRepositories, tx: Db): TxRepos {
     outbox: repos.outbox,
     inboundEvents: repos.inboundEvents,
     contacts: repos.contacts,
+    contactIdentities: repos.contactIdentities,
     catalog: repos.catalog,
     quotes: repos.quotes,
     aiDrafts: repos.aiDrafts,
@@ -384,7 +475,11 @@ export function createBaileysChannel(options: CreateBaileysChannelOptions): Bail
     resolveTarget: async ({ organizationId, conversationId }) => {
       return withTenant(client.db, organizationId, async (tx) => {
         const [conv] = await tx
-          .select({ channelId: schema.conversations.channelId, contactId: schema.conversations.contactId })
+          .select({
+            channelId: schema.conversations.channelId,
+            contactId: schema.conversations.contactId,
+            chatJid: schema.conversations.chatJid,
+          })
           .from(schema.conversations)
           .where(and(eq(schema.conversations.id, conversationId), eq(schema.conversations.organizationId, organizationId)))
           .limit(1);
@@ -405,9 +500,13 @@ export function createBaileysChannel(options: CreateBaileysChannelOptions): Bail
           .select({ externalId: schema.contactIdentities.externalId })
           .from(schema.contactIdentities)
           .where(and(eq(schema.contactIdentities.channelId, conv.channelId), eq(schema.contactIdentities.contactId, conv.contactId)))
+          // El número de teléfono antes que el @lid alternativo: el envío debe ir por el número si existe.
+          .orderBy(sql`${schema.contactIdentities.externalId} like '%@lid'`, schema.contactIdentities.externalId)
           .limit(1);
-        if (!identity) return null;
-        return { organizationId, channelId: conv.channelId, gatewayId: gateway.id, jid: identity.externalId };
+        // Sin identidad guardada, el JID del hilo (chat_jid, el número o el @lid del chat) es el destino.
+        const jid = identity?.externalId ?? conv.chatJid;
+        if (!jid) return null;
+        return { organizationId, channelId: conv.channelId, gatewayId: gateway.id, jid };
       });
     },
   });

@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { channelIdentityId } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
-import { casAdvanceConversation } from "./repositories";
+import { casAdvanceConversation, setAutomodeIfVersionInTx } from "./repositories";
 import * as schema from "./schema";
 
 /*
@@ -24,9 +24,23 @@ export interface DispatchInput {
   aiRunId?: string | null;
 }
 
+/**
+ * Resultado del despacho. `modeChanged` es true cuando un envío humano con la IA activa pasó la
+ * conversación a HUMAN en esta misma transacción (D-15). Igual que `DispatchMessageOutput` de core.
+ */
 export type DispatchResult =
-  | { canceled: false; messageId: string; seq: number; version: number; reason: null }
-  | { canceled: true; messageId: null; seq: null; version: null; reason: "automode_changed" | "not_found" };
+  | { canceled: false; messageId: string; seq: number; version: number; reason: null; modeChanged: boolean }
+  | {
+      canceled: true;
+      messageId: null;
+      seq: null;
+      version: null;
+      reason: "automode_changed" | "not_found";
+      modeChanged: false;
+    };
+
+/** Mismo texto que HUMAN_REPLY_REASON en packages/core/src/use-cases/messaging.ts. */
+const HUMAN_REPLY_REASON = "Respuesta manual del operador";
 
 /**
  * Una transacción: CAS sobre la conversación, inserción del mensaje y del evento en outbox.
@@ -61,21 +75,37 @@ export async function dispatchInTx(tx: Tx, input: DispatchInput): Promise<Dispat
         actions: [],
         status: "pending",
       });
-      return { canceled: true, messageId: null, seq: null, version: null, reason: "automode_changed" };
+      return { canceled: true, messageId: null, seq: null, version: null, reason: "automode_changed", modeChanged: false };
     }
-    return { canceled: true, messageId: null, seq: null, version: null, reason: "not_found" };
+    return { canceled: true, messageId: null, seq: null, version: null, reason: "not_found", modeChanged: false };
   }
 
-  // Un envío humano toma el hilo: AI_ON pasa a HUMAN en la misma transacción.
+  // D-15: un envío humano con la IA activa pasa la conversación a HUMAN en la misma transacción.
+  // La fila ya está bloqueada por el CAS anterior, así que la lectura de automode es estable.
+  // El cambio usa el CAS de modo sobre la versión recién avanzada. Si falla, se lanza error y la
+  // transacción entera se revierte: el mensaje no se envía (igual que core).
+  let version = cas.version;
+  let modeChanged = false;
   if (!isAi) {
-    await tx
-      .update(schema.conversations)
-      .set({ automode: "HUMAN", automodeReason: "manual", automodeChangedAt: new Date() })
+    const [current] = await tx
+      .select({ automode: schema.conversations.automode })
+      .from(schema.conversations)
       .where(and(
         eq(schema.conversations.id, input.conversationId),
         eq(schema.conversations.organizationId, input.organizationId),
-        eq(schema.conversations.automode, "AI_ON"),
       ));
+    modeChanged = current?.automode === "AI_ON";
+    if (modeChanged) {
+      const switched = await setAutomodeIfVersionInTx(tx, {
+        id: input.conversationId,
+        organizationId: input.organizationId,
+        expectedVersion: cas.version,
+        automode: "HUMAN",
+        reason: HUMAN_REPLY_REASON,
+      });
+      if (!switched) throw new Error("La conversación cambió; recarga antes de enviar");
+      version = switched.version;
+    }
   }
 
   const messageId = crypto.randomUUID();
@@ -110,7 +140,7 @@ export async function dispatchInTx(tx: Tx, input: DispatchInput): Promise<Dispat
     })
     .onConflictDoNothing({ target: [schema.outbox.kind, schema.outbox.dedupeKey] });
 
-  return { canceled: false, messageId, seq: cas.lastSeq, version: cas.version, reason: null };
+  return { canceled: false, messageId, seq: cas.lastSeq, version, reason: null, modeChanged };
 }
 
 // ---------------------------------------------------------------------------
@@ -248,7 +278,8 @@ export async function ingestInboundText(db: Db, input: IngestTextInput): Promise
       .update(schema.conversations)
       .set({
         lastSeq: sql`${schema.conversations.lastSeq} + 1`,
-        lastMessageAt: now,
+        // Nunca retrocede: el más reciente por tiempo entre la hora actual y la guardada.
+        lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, ${now.toISOString()}::timestamptz)`,
         lastInboundAt: now,
         unreadCount: sql`${schema.conversations.unreadCount} + 1`,
         updatedAt: now,

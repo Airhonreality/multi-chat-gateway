@@ -19,6 +19,7 @@ import type { Conversation, Message } from "../domain";
 import { channelIdentityId } from "../identity";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import type { RuntimeDeps } from "./messaging";
+import { carryTranscription } from "../transcription/state";
 
 /* ------------------------------------------------------------------ */
 /*  Historial de WhatsApp (docs/08-plan-historial-completo.md)        */
@@ -72,8 +73,9 @@ export type HistoryIngestDeps = Pick<ApplicationPorts, "conversations" | "messag
  * otro: solo se aplican ediciones y eliminaciones más recientes.
  *
  * Efectos colaterales que NO tiene (igual que `historical` en ingestInbound): no dispara IA, no
- * suma no leídos, no mueve `lastInboundAt` ni `lastMessageAt`, no pasa por el outbox ni por la
- * cola de envío. Los salientes se guardan como `sent` con autor de dispositivo.
+ * suma no leídos, no mueve `lastInboundAt`, no pasa por el outbox ni por la
+ * cola de envío. `lastMessageAt` sí puede avanzar (solo hacia delante, en el repositorio de historial):
+ * es la hora del mensaje más reciente por tiempo. Los salientes se guardan como `sent` con autor de dispositivo.
  *
  * Nota de orden: el mensaje recibe un `seq` al final de la conversación para mantener la
  * invariante de secuencia. El orden cronológico real lo fija `reorderConversationHistory`, que se
@@ -123,6 +125,15 @@ async function planHistoryInTx(
   const history = requireHistory(tx);
   const { organizationId, channelId } = event;
   const identityId = channelIdentityId(organizationId, event.chatJid);
+
+  // Duplicado en cualquier conversación de la organización (ver findInOrganizationByProviderMessageId).
+  const anywhere = await history.findInOrganizationByProviderMessageId(organizationId, event.providerMessageId);
+  if (anywhere) {
+    const patch = mergeHistoryPatch(anywhere, event);
+    const patched = Object.keys(patch).length > 0;
+    if (patched) await history.patch(anywhere.id, organizationId, patch);
+    return { conversationId: anywhere.conversationId, messageId: anywhere.id, isDuplicate: true, patched };
+  }
 
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
@@ -245,7 +256,7 @@ function mergeHistoryPatch(existing: Message, event: HistoryEventV2): HistoryMes
 
   if (incomingEdit && (!storedEdit || incomingEdit.getTime() > storedEdit.getTime())) {
     const mapped = mapContent(event.content);
-    patch.content = event.content;
+    patch.content = carryTranscription(event.content, existing.content);
     patch.contentType = mapped.contentType;
     patch.body = mapped.body;
     patch.editedAt = incomingEdit;

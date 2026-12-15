@@ -19,7 +19,7 @@ import type {
   UseCaseResult,
 } from "../application";
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
-import { err, ok } from "../ports";
+import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
 import { channelIdentityId } from "../identity";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
@@ -41,6 +41,8 @@ const OUTBOX_LEASE_SECONDS = 60;
 const SEQ_RETRIES = 3;
 /** Intentos de la ingesta ante una carrera por clave única (ver ingestInboundOnce). */
 const INGEST_ATTEMPTS = 3;
+/** Motivo que queda en la conversación cuando un envío manual la pasa a modo humano (D-15). */
+const HUMAN_REPLY_REASON = "Respuesta manual del operador";
 
 /**
  * Reserva el siguiente seq y avanza la versión de la conversación con CAS sobre la versión
@@ -260,6 +262,34 @@ async function ingestInboundOnce(
   }
 }
 
+/**
+ * Número (@s.whatsapp.net) del contacto cuando el evento llega con un @lid y el proveedor conoce su
+ * mapeo. Con número, el hilo es el del número (el mismo que crea el historial); sin mapeo, null y se
+ * mantiene el comportamiento anterior (hilo del @lid).
+ */
+function phoneJidOfLid(event: { externalContactId: string; alternateContactId?: string | null | undefined }): string | null {
+  if (!event.externalContactId.endsWith("@lid")) return null;
+  const alt = event.alternateContactId;
+  return alt && alt.endsWith("@s.whatsapp.net") ? alt : null;
+}
+
+/** Guarda el @lid del evento como identidad alternativa del contacto (si el repositorio lo soporta). */
+async function saveLidAlias(
+  tx: TxRepos,
+  event: { organizationId: string; channelId: string; externalContactId: string },
+  contactId: string | null,
+  now: Date,
+): Promise<void> {
+  if (!contactId || !tx.contactIdentities) return;
+  await tx.contactIdentities.saveAlias({
+    organizationId: event.organizationId,
+    contactId,
+    channelId: event.channelId,
+    externalId: event.externalContactId,
+    seenAt: now,
+  });
+}
+
 /** Parte transaccional de la ingesta. Todo lo que escribe va por `tx`. */
 async function planIngestInTx(
   tx: TxRepos,
@@ -288,9 +318,13 @@ async function planIngestInTx(
 
   const now = deps.clock.now();
   const occurredAt = new Date(event.occurredAt);
-  const identityId = channelIdentityId(organizationId, event.externalContactId);
+  const routedPhone = phoneJidOfLid(event);
+  const identityId = channelIdentityId(organizationId, routedPhone ?? event.externalContactId);
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
+  if (conversation && routedPhone) {
+    await saveLidAlias(tx, event, conversation.contactId, now);
+  }
 
   if (!inserted.inserted && conversation) {
     const existing = (await tx.messages.findByConversation(conversation.id, organizationId)).find(
@@ -342,6 +376,7 @@ async function planIngestInTx(
       updatedAt: now,
     };
     await tx.conversations.save(conversation);
+    if (routedPhone) await saveLidAlias(tx, event, contactId, now);
   }
 
   let reserved: { lastSeq: number; version: number } | null = null;
@@ -411,6 +446,18 @@ async function planIngestInTx(
 /* ------------------------------------------------------------------ */
 
 /**
+ * Ventana de 24 h de una conversación. El canal `baileys-gateway` no tiene ventana: siempre abierta.
+ */
+async function customerWindowOpenFor(
+  conversations: Pick<TxRepos["conversations"], "channelProviderOf">,
+  conversation: Conversation,
+  now: Date,
+): Promise<boolean> {
+  const provider = await conversations.channelProviderOf(conversation.id, conversation.organizationId);
+  return isCustomerWindowOpen(conversation.lastInboundAt, now, provider);
+}
+
+/**
  * Crea un mensaje saliente de texto y lo encola. La IA solo envía si la conversación está
  * en AI_ON y la versión coincide; si el operador escribió en medio, el envío de la IA se cancela.
  * Unidad de trabajo: CAS de la secuencia, mensaje y elemento de outbox se confirman juntos.
@@ -432,6 +479,7 @@ export async function dispatchMessage(
       version: null,
       canceled: true,
       reason,
+      modeChanged: false,
     });
 
     if (input.actor === "ai") {
@@ -441,7 +489,7 @@ export async function dispatchMessage(
       throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga antes de enviar");
     }
 
-    if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
+    if (!(await customerWindowOpenFor(tx.conversations, conversation, deps.clock.now()))) {
       if (input.actor === "ai") return cancel("WINDOW_CLOSED");
       throw abortUseCase(
         "WINDOW_CLOSED",
@@ -463,6 +511,23 @@ export async function dispatchMessage(
       throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga antes de enviar");
     }
 
+    // D-15: un envío manual con la IA activa pasa la conversación a modo humano en la misma
+    // transacción. Usa el CAS de cambio de modo del repositorio sobre la versión recién reservada;
+    // si falla, la transacción entera se aborta y el mensaje no se envía.
+    let version = reserved.version;
+    const modeChanged = input.actor === "human" && target.automode === "AI_ON";
+    if (modeChanged) {
+      const switched = await tx.conversations.setAutomodeIfVersion(
+        target.id,
+        input.organizationId,
+        reserved.version,
+        "HUMAN",
+        HUMAN_REPLY_REASON,
+      );
+      if (!switched) throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió; recarga antes de enviar");
+      version = switched.version;
+    }
+
     const messageId = await queueText(tx, deps, {
       conversation: target,
       seq: reserved.lastSeq,
@@ -474,9 +539,10 @@ export async function dispatchMessage(
     return {
       messageId,
       seq: reserved.lastSeq,
-      version: reserved.version,
+      version,
       canceled: false,
       reason: null,
+      modeChanged,
     };
   });
 }
@@ -508,7 +574,7 @@ export async function approveAiDraft(
 
     const conversation = await tx.conversations.findById(draft.conversationId, input.organizationId);
     if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
-    if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
+    if (!(await customerWindowOpenFor(tx.conversations, conversation, deps.clock.now()))) {
       throw abortUseCase("WINDOW_CLOSED", "La ventana de 24 h está cerrada");
     }
 
@@ -556,7 +622,7 @@ export async function retryMessage(
 
     const conversation = await tx.conversations.findById(failed.conversationId, input.organizationId);
     if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
-    if (!isCustomerWindowOpen(conversation.lastInboundAt, deps.clock.now())) {
+    if (!(await customerWindowOpenFor(tx.conversations, conversation, deps.clock.now()))) {
       throw abortUseCase("WINDOW_CLOSED", "La ventana de 24 h está cerrada");
     }
 
@@ -639,7 +705,9 @@ export async function relayOutbox(
     });
 
     if (!result.ok) {
-      if (shouldRetry(attempt, policy, result.error.retryable)) {
+      // Sin adaptador real (modo real) no hay nada que reintentar: el fallo queda con su causa.
+      const retry = result.error.code !== CHANNEL_UNAVAILABLE && shouldRetry(attempt, policy, result.error.retryable);
+      if (retry) {
         const delay = backoffDelayMs(attempt, policy, random);
         await deps.outbox.markRetry(item.id, new Date(now.getTime() + delay), result.error);
         continue;

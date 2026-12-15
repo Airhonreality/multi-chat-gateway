@@ -108,7 +108,8 @@ describe("dispatchMessage: responder", () => {
     );
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.value).toMatchObject({ canceled: false, seq: conv.lastSeq + 1, version: conv.version + 1 });
+    // La conversación por defecto está en IA activa: el envío humano la pasa a HUMAN (D-15), y ese cambio avanza la versión una vez más.
+    expect(res.value).toMatchObject({ canceled: false, seq: conv.lastSeq + 1, version: conv.version + 2, modeChanged: true });
 
     const msg = await ports.messages.findById(res.value.messageId!, ORG);
     expect(msg).toMatchObject({ direction: "outbound", authorType: "human", status: "queued", authorMembershipId: MEMBERSHIP });
@@ -128,6 +129,18 @@ describe("dispatchMessage: responder", () => {
     expect(ports.outbox.items.size).toBe(0);
   });
 
+  it("canal baileys-gateway: el operador envía aunque la ventana de 24 h esté cerrada", async () => {
+    const { deps, clock, conv, ports } = setup();
+    clock.advanceHours(25);
+    ports.conversations.providers.set(conv.id, "baileys-gateway");
+    const res = await dispatchMessage(
+      { organizationId: ORG, conversationId: conv.id, intent: text("Hola"), actor: "human", expectedVersion: null, actorMembershipId: MEMBERSHIP },
+      deps,
+    );
+    expect(res).toMatchObject({ ok: true, value: { canceled: false } });
+    expect(ports.outbox.items.size).toBe(1);
+  });
+
   it("rechaza el envío con una versión obsoleta (CONCURRENT_UPDATE)", async () => {
     const { deps, conv } = setup();
     const res = await dispatchMessage(
@@ -143,7 +156,7 @@ describe("dispatchMessage: responder", () => {
       { organizationId: ORG, conversationId: conv.id, intent: text("Respuesta IA"), actor: "ai", expectedVersion: conv.version, actorMembershipId: null },
       deps,
     );
-    expect(res).toEqual({ ok: true, value: { messageId: null, seq: null, version: null, canceled: true, reason: "AUTOMODE_HUMAN" } });
+    expect(res).toEqual({ ok: true, value: { messageId: null, seq: null, version: null, canceled: true, reason: "AUTOMODE_HUMAN", modeChanged: false } });
     expect(ports.messages.items.size).toBe(0);
     expect(ports.outbox.items.size).toBe(0);
   });
@@ -162,7 +175,8 @@ describe("dispatchMessage: responder", () => {
       { organizationId: ORG, conversationId: conv.id, intent: text("Respuesta IA"), actor: "ai", expectedVersion: staleVersion, actorMembershipId: null },
       deps,
     );
-    expect(ai).toEqual({ ok: true, value: { messageId: null, seq: null, version: null, canceled: true, reason: "VERSION_CONFLICT" } });
+    // El envío humano pasó la conversación a HUMAN (D-15): la IA se cancela por modo, no por versión.
+    expect(ai).toEqual({ ok: true, value: { messageId: null, seq: null, version: null, canceled: true, reason: "AUTOMODE_HUMAN", modeChanged: false } });
     expect(ports.outbox.items.size).toBe(1);
   });
 
@@ -206,6 +220,52 @@ describe("dispatchMessage: responder", () => {
     );
     expect(res).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
   });
+
+  it("D-15: un envío humano con la IA activa pasa la conversación a modo HUMAN en la misma operación", async () => {
+    const { ports, deps, conv } = setup(newConversation({ automode: "AI_ON" }));
+    const res = await dispatchMessage(
+      { organizationId: ORG, conversationId: conv.id, intent: text("Lo atiendo yo"), actor: "human", expectedVersion: conv.version, actorMembershipId: MEMBERSHIP },
+      deps,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.value).toMatchObject({ canceled: false, modeChanged: true, seq: conv.lastSeq + 1 });
+
+    const stored = await ports.conversations.findById(conv.id, ORG);
+    expect(stored).toMatchObject({ automode: "HUMAN", automodeReason: "Respuesta manual del operador" });
+    expect(res.value.version).toBe(stored?.version);
+    expect(ports.outbox.items.size).toBe(1);
+  });
+
+  it("D-15: un envío humano sin versión fijada también cambia el modo a HUMAN", async () => {
+    const { ports, deps, conv } = setup(newConversation({ automode: "AI_ON" }));
+    const res = await dispatchMessage(
+      { organizationId: ORG, conversationId: conv.id, intent: text("Hola"), actor: "human", expectedVersion: null, actorMembershipId: MEMBERSHIP },
+      deps,
+    );
+    expect(res).toMatchObject({ ok: true, value: { canceled: false, modeChanged: true } });
+    expect((await ports.conversations.findById(conv.id, ORG))?.automode).toBe("HUMAN");
+  });
+
+  it("D-15: el envío de la IA no cambia el modo de la conversación", async () => {
+    const { ports, deps, conv } = setup(newConversation({ automode: "AI_ON" }));
+    const res = await dispatchMessage(
+      { organizationId: ORG, conversationId: conv.id, intent: text("Respuesta IA"), actor: "ai", expectedVersion: conv.version, actorMembershipId: null },
+      deps,
+    );
+    expect(res).toMatchObject({ ok: true, value: { canceled: false, modeChanged: false } });
+    expect((await ports.conversations.findById(conv.id, ORG))?.automode).toBe("AI_ON");
+  });
+
+  it("D-15: un envío humano en modo HUMAN no cambia el modo ni la razón", async () => {
+    const { ports, deps, conv } = setup(newConversation({ automode: "HUMAN", automodeReason: "Escalado previo" }));
+    const res = await dispatchMessage(
+      { organizationId: ORG, conversationId: conv.id, intent: text("Hola"), actor: "human", expectedVersion: conv.version, actorMembershipId: MEMBERSHIP },
+      deps,
+    );
+    expect(res).toMatchObject({ ok: true, value: { canceled: false, modeChanged: false } });
+    expect(await ports.conversations.findById(conv.id, ORG)).toMatchObject({ automode: "HUMAN", automodeReason: "Escalado previo" });
+  });
 });
 
 async function queuedMessage(deps: ReturnType<typeof setup>["deps"], conversationId: string) {
@@ -247,6 +307,24 @@ describe("relayOutbox: estados de entrega", () => {
     const res = await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, channel: channel as never });
     expect(res.ok && res.value.failed).toBe(1);
     expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "failed" });
+    expect([...ports.outbox.items.values()][0]?.status).toBe("dead");
+  });
+
+  it("canal no disponible (modo real): fallo sin reintento, mensaje failed con esa causa, nunca sent", async () => {
+    const { ports, deps, conv } = setup();
+    const id = await queuedMessage(deps, conv.id);
+    const sent: unknown[] = [];
+    // retryable: true a propósito: el relay no debe reintentar un canal que no existe.
+    const channel = {
+      send: async (msg: unknown) => {
+        sent.push(msg);
+        return { ok: false as const, error: { code: "CHANNEL_UNAVAILABLE", message: "canal no disponible", retryable: true } };
+      },
+    };
+    const res = await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, channel: channel as never });
+    expect(res).toEqual({ ok: true, value: { claimed: 1, sent: 0, unknown: 0, failed: 1 } });
+    expect(sent).toHaveLength(1);
+    expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "failed", providerMessageId: null });
     expect([...ports.outbox.items.values()][0]?.status).toBe("dead");
   });
 

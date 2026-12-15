@@ -1,0 +1,239 @@
+/*
+ * Dependencias falsas para las pruebas de `pnpm agentes`. Los repositorios son memoria implementada
+ * sobre los puertos de core, así que los casos de uso reales (validación, versiones, idempotencia)
+ * se ejecutan de verdad sin base de datos.
+ */
+import type { AgentDefinition, FlowDefinition } from "../../../packages/contracts/src/agents";
+import type {
+  AgentRepositoryPort,
+  AgenteRegistro,
+  AgenteVersionRegistro,
+  FlowRepositoryPort,
+  FlujoRegistro,
+  FlujoVersionRegistro,
+  FuenteConHerramientas,
+  GuardarFuenteEntrada,
+  HerramientaDescubierta,
+  HerramientaFuenteRegistro,
+  McpDiscoveryPort,
+  ToolSourceRepositoryPort,
+} from "../../../packages/core/src/agents-admin/ports";
+import { contentHash } from "../../../packages/core/src/agents-admin/hash";
+import type { Dependencias, ProveedoresPort } from "../contexto";
+
+let secuencia = 0;
+const nuevoId = (prefijo: string) => `${prefijo}-${++secuencia}`;
+
+interface FilaEntidad<V> {
+  id: string;
+  slug: string;
+  name: string;
+  versiones: V[];
+}
+
+function repositorioEntidad<Cfg extends { id: string }, V extends { id: string; version: number; contentHash: string }>(
+  crearVersion: (entidadId: string, version: number, config: Cfg, hash: string) => V,
+  nombreDe: (config: Cfg) => string,
+): {
+  filas: FilaEntidad<V>[];
+  create: (org: string, input: { config: unknown }) => { entidad: FilaEntidad<V>; version: V };
+  publishVersion: (org: string, id: string, input: { config: unknown }) => V;
+  getPublishedVersion: (org: string, id: string) => V | null;
+  list: () => Array<{ id: string; slug: string; name: string; latestVersion: number }>;
+} {
+  const filas: FilaEntidad<V>[] = [];
+  return {
+    filas,
+    create(_org, input) {
+      const config = input.config as Cfg;
+      const id = nuevoId("ent");
+      const version = crearVersion(id, 1, config, contentHash(config));
+      const fila: FilaEntidad<V> = { id, slug: config.id, name: nombreDe(config), versiones: [version] };
+      filas.push(fila);
+      return { entidad: fila, version };
+    },
+    publishVersion(_org, id, input) {
+      const fila = filas.find((f) => f.id === id);
+      if (!fila) throw new Error(`fila inexistente ${id}`);
+      const config = input.config as Cfg;
+      const version = crearVersion(id, fila.versiones.length + 1, config, contentHash(config));
+      fila.versiones.push(version);
+      return version;
+    },
+    getPublishedVersion(_org, id) {
+      const fila = filas.find((f) => f.id === id);
+      return fila?.versiones.at(-1) ?? null;
+    },
+    list() {
+      return filas.map((f) => ({ id: f.id, slug: f.slug, name: f.name, latestVersion: f.versiones.length }));
+    },
+  };
+}
+
+export function repoAgentesFalso(): AgentRepositoryPort & { filas: FilaEntidad<AgenteVersionRegistro>[] } {
+  const repo = repositorioEntidad<AgentDefinition, AgenteVersionRegistro>(
+    (agentId, version, config, hash) => ({ id: nuevoId("av"), agentId, version, config, contentHash: hash }),
+    (c) => c.nombre,
+  );
+  return {
+    filas: repo.filas,
+    create: async (org, input) => {
+      const { entidad, version } = repo.create(org, input);
+      const agente: AgenteRegistro = { id: entidad.id, slug: entidad.slug, name: entidad.name, latestVersion: 1 };
+      return { agent: agente, version };
+    },
+    publishVersion: async (org, id, input) => repo.publishVersion(org, id, input),
+    getPublishedVersion: async (org, id) => repo.getPublishedVersion(org, id),
+    list: async () => repo.list().map((r): AgenteRegistro => ({ ...r, latestVersion: r.latestVersion })),
+  };
+}
+
+export function repoFlujosFalso(): FlowRepositoryPort & { filas: FilaEntidad<FlujoVersionRegistro>[] } {
+  const repo = repositorioEntidad<FlowDefinition, FlujoVersionRegistro>(
+    (flowId, version, config, hash) => ({ id: nuevoId("fv"), flowId, version, graph: config, contentHash: hash }),
+    (c) => c.nombre,
+  );
+  return {
+    filas: repo.filas,
+    create: async (org, input) => {
+      const { entidad, version } = repo.create(org, input);
+      const flujo: FlujoRegistro = { id: entidad.id, slug: entidad.slug, name: entidad.name, latestVersion: 1 };
+      return { flow: flujo, version };
+    },
+    publishVersion: async (org, id, input) => repo.publishVersion(org, id, input),
+    getPublishedVersion: async (org, id) => repo.getPublishedVersion(org, id),
+    list: async () => repo.list(),
+  };
+}
+
+export function repoFuentesFalso(): ToolSourceRepositoryPort & { fuentes: FuenteConHerramientas[] } {
+  const fuentes: FuenteConHerramientas[] = [];
+  const aRegistro = (f: FuenteConHerramientas): FuenteConHerramientas => ({
+    source: { ...f.source, config: structuredClone(f.source.config) },
+    tools: f.tools.map((t) => ({ ...t })),
+  });
+  return {
+    fuentes,
+    async saveSource(_org, input: GuardarFuenteEntrada) {
+      const tools: HerramientaFuenteRegistro[] = input.tools.map((raw) => {
+        const t = raw as { toolId: string; inputSchema: HerramientaFuenteRegistro["inputSchema"]; readOnly: boolean; enabled: boolean };
+        return { id: nuevoId("tool"), toolId: t.toolId, inputSchema: t.inputSchema, readOnly: t.readOnly, enabled: t.enabled };
+      });
+      const existente = fuentes.find((f) => f.source.name === input.name);
+      const source = {
+        id: existente?.source.id ?? nuevoId("src"),
+        name: input.name,
+        kind: input.kind,
+        config: input.config as Record<string, unknown>,
+        secretRefs: (input.secretRefs as unknown[]) ?? [],
+        enabled: input.enabled ?? true,
+      };
+      const nueva: FuenteConHerramientas = { source, tools };
+      if (existente) fuentes[fuentes.indexOf(existente)] = nueva;
+      else fuentes.push(nueva);
+      return aRegistro(nueva);
+    },
+    async getSource(_org, name) {
+      const f = fuentes.find((x) => x.source.name === name);
+      return f ? aRegistro(f) : null;
+    },
+    async list() {
+      return fuentes.map(aRegistro);
+    },
+  };
+}
+
+/** Descubrimiento falso: devuelve la lista dada o falla. Registra la configuración recibida. */
+export function descubrimientoFalso(
+  herramientas: HerramientaDescubierta[] | Error,
+  registro: Array<Record<string, unknown>> = [],
+): McpDiscoveryPort {
+  return {
+    async descubrir(fuente) {
+      registro.push(fuente.config);
+      if (herramientas instanceof Error) throw herramientas;
+      return herramientas;
+    },
+  };
+}
+
+export function proveedoresFalsos(opciones: { fallaProbar?: boolean } = {}): ProveedoresPort & { probadas: string[] } {
+  const probadas: string[] = [];
+  return {
+    probadas,
+    async conexiones() {
+      return [
+        {
+          id: "openrouter",
+          name: "OpenRouter",
+          preset: "openrouter",
+          baseUrl: "https://openrouter.ai/api/v1",
+          secretName: "ai.openrouter.api_key",
+          createdAt: "2026-12-15T00:00:00.000Z",
+        },
+      ];
+    },
+    async ajustes() {
+      return { connectionId: "openrouter", models: { analyzer: null, generator: null, validator: null }, dailyBudgetUsd: 5 };
+    },
+    async probar(conexionId) {
+      probadas.push(conexionId);
+      if (opciones.fallaProbar) return { ok: false, error: "El proveedor no está disponible ahora." };
+      return { ok: true, detail: "La conexión responde. Modelo de prueba: modelo-x." };
+    },
+    async modelos() {
+      return {
+        ok: true,
+        nombre: "OpenRouter",
+        modelos: [
+          { id: "vendor/modelo-claude", name: "Claude de prueba", contextLength: 200000, inputUsdPerMTok: 3, outputUsdPerMTok: 15, supportsTools: true },
+          { id: "vendor/modelo-simple", name: "Simple", contextLength: null, inputUsdPerMTok: null, outputUsdPerMTok: null, supportsTools: false },
+        ],
+      };
+    },
+  };
+}
+
+/** Dependencias completas con archivos virtuales. `archivos` mapea ruta -> contenido JSON o texto. */
+export function dependenciasFalsas(
+  partes: Partial<Omit<Dependencias, "admin">> & {
+    admin?: Partial<Dependencias["admin"]>;
+    archivos?: Record<string, string>;
+  } = {},
+): Dependencias & { agentes: ReturnType<typeof repoAgentesFalso>; flujos: ReturnType<typeof repoFlujosFalso>; fuentes: ReturnType<typeof repoFuentesFalso> } {
+  const agentes = repoAgentesFalso();
+  const flujos = repoFlujosFalso();
+  const fuentes = repoFuentesFalso();
+  const archivos = partes.archivos ?? {};
+  return {
+    organizationId: partes.organizationId ?? "org-prueba",
+    membershipId: partes.membershipId ?? "membresia-prueba",
+    admin: { agents: agentes, flows: flujos, tools: fuentes, ...partes.admin },
+    discovery: partes.discovery ?? descubrimientoFalso([]),
+    proveedores: partes.proveedores ?? proveedoresFalsos(),
+    entorno: partes.entorno ?? {},
+    leerArchivo: partes.leerArchivo ?? (async (ruta: string) => {
+      const contenido = archivos[ruta];
+      if (contenido === undefined) throw new Error("ENOENT");
+      return contenido;
+    }),
+    agentes,
+    flujos,
+    fuentes,
+  };
+}
+
+/** Escritor que acumula líneas, para afirmar sobre la salida. */
+export function escritorDeCaptura() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    out,
+    err,
+    escritor: {
+      out: (linea: string) => out.push(linea),
+      err: (linea: string) => err.push(linea),
+    },
+    todo: () => [...out, ...err].join("\n"),
+  };
+}

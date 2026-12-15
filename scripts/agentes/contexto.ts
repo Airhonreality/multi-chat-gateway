@@ -19,6 +19,9 @@ import {
   type AiDeps,
 } from "../../apps/web/src/app/ajustes/ia/service";
 import type { AiConnection, AiSettings } from "../../apps/web/src/app/ajustes/ia/profiles";
+import { leerFlujoActivo, probarFlujo, type TrazaPrueba } from "../../apps/web/src/lib/ai/flujos";
+import { CLAVE_FLUJO_ACTIVO } from "../../packages/core/src/flows/turno";
+import { systemTimers } from "../../packages/core/src/ai/timeout";
 import { CliError, EXIT, ocultarValores } from "./cli";
 import { comandosPermitidosDesde, resolverConfigMcp } from "./mcp-config";
 
@@ -36,12 +39,21 @@ export interface ProveedoresPort {
   modelos(conexionId: string): Promise<{ ok: true; modelos: ProviderModel[]; nombre: string } | { ok: false; error: string }>;
 }
 
+/** Flujo activo de la organización y prueba de ejecución (`pnpm agentes flujos ...`). */
+export interface FlujosCliPort {
+  activo(): Promise<string | null>;
+  activar(slug: string): Promise<void>;
+  desactivar(): Promise<void>;
+  probar(peticion: { slug: string; mensaje: string; modelo?: string | undefined; conexion?: string | undefined }): Promise<TrazaPrueba>;
+}
+
 export interface Dependencias {
   organizationId: string;
   membershipId: string | null;
   admin: AgentesAdminDeps;
   discovery: McpDiscoveryPort;
   proveedores: ProveedoresPort;
+  motorFlujos: FlujosCliPort;
   /** Variables de entorno (ya con .env.local cargado). Las referencias MCP se resuelven aquí. */
   entorno: Readonly<Record<string, string | undefined>>;
   leerArchivo(ruta: string): Promise<string>;
@@ -128,6 +140,18 @@ export async function abrirContexto(entorno: Readonly<Record<string, string | un
       reader: container.secretsPort,
       fetch: ((url, init) => fetch(url, init)) as ProviderFetchLike,
     };
+    const flujosDeps = {
+      db,
+      instance: container.instance,
+      secretos: container.secretsPort,
+      catalog: container.catalog,
+      projects: container.projects,
+      documents: container.documents,
+      clock: container.clock,
+      timers: systemTimers,
+      fetch: ai.fetch,
+      entorno,
+    };
     const deps: Dependencias = {
       organizationId: owner.organizationId,
       membershipId: owner.membershipId,
@@ -135,6 +159,19 @@ export async function abrirContexto(entorno: Readonly<Record<string, string | un
         agents: new AgentRepository(db),
         flows: new FlowRepository(db),
         tools: new ToolSourceRepository(db),
+      },
+      motorFlujos: {
+        activo: () => leerFlujoActivo(container.instance),
+        activar: (slug) => container.instance.setSetting(CLAVE_FLUJO_ACTIVO, { slug }, owner.membershipId),
+        desactivar: () => container.instance.setSetting(CLAVE_FLUJO_ACTIVO, { slug: null }, owner.membershipId),
+        probar: (peticion) =>
+          probarFlujo(flujosDeps, {
+            organizationId: owner.organizationId,
+            slug: peticion.slug,
+            mensaje: peticion.mensaje,
+            modelo: peticion.modelo,
+            conexionId: peticion.conexion,
+          }),
       },
       discovery: descubrimientoConEntorno(
         createMcpDiscovery({ comandosPermitidos: comandosPermitidosDesde(entorno) }),

@@ -35,3 +35,16 @@ export class RateGuard {
     return null;
   }
 }
+
+/**
+ * Decide si un cierre de socket cuenta para la pausa automática por desconexiones.
+ * - Parado propio del gateway (SIGTERM/SIGINT): no cuenta, lo provoca el propio proceso.
+ * - 408 (caducidad de QR o pérdida de conexión) y 515 (reinicio pedido por WhatsApp tras emparejar): no cuentan.
+ * - Sin código (cierre sin motivo fuera de un parado): cuenta.
+ * Los 401/500/440 los gestiona el propio socket (sesión), no la pausa.
+ */
+export function cuentaComoDesconexion(params: { statusCode: number | undefined; parando: boolean }): boolean {
+  if (params.parando) return false;
+  if (params.statusCode === 408 || params.statusCode === 515) return false;
+  return true;
+}

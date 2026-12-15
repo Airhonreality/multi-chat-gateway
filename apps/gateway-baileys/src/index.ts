@@ -9,6 +9,7 @@ import { createServer } from "./server";
 import { HistoryStore } from "./history/store";
 import { HistoryService } from "./history/service";
 import { createFetchUploader } from "./history/media";
+import { takeProbeCommand } from "./history/probe";
 import { ensurePaired } from "./pairing";
 
 async function main(): Promise<void> {
@@ -18,12 +19,14 @@ async function main(): Promise<void> {
   const vault = new SessionVault(config.sessionDir, config.sessionFile, config.encryptionKey);
   const client = new BaileysClient(config.sessionDir, vault, {}, config.history.enabled);
   const core = new CoreClient(config.appUrl, config.gatewayId, config.sharedSecret);
-  const store = new HistoryStore(path.join(config.dataDir, "history.sqlite"));
+  const historyFile = path.join(config.dataDir, "history.sqlite");
+  const store = new HistoryStore(historyFile);
   const history = new HistoryService({
     store,
+    historyFile,
     core,
     net: client,
-    uploader: createFetchUploader(),
+    uploader: createFetchUploader(config.history.uploadTimeoutMs),
     config: config.history,
     organizationId: config.organizationId,
     channelId: config.channelId,
@@ -32,6 +35,16 @@ async function main(): Promise<void> {
   const gateway = new Gateway(config, logger, client, core, vault, history);
 
   gateway.run();
+
+  // Sonda controlada de historial (diagnóstico): se pide con un fichero de comandos en el estado local
+  // (`<dataDir>/history-probe.json`). Sin puertos nuevos ni rutas públicas. Ver src/history/probe.ts.
+  const probeFile = path.join(config.dataDir, "history-probe.json");
+  const probeTimer = setInterval(() => {
+    takeProbeCommand(probeFile, (request) => history.requestProbe(request), logger).catch((error) =>
+      logger.warn({ error: String(error) }, "history.probe_command_failed"),
+    );
+  }, 2_000);
+  probeTimer.unref();
 
   const server = createServer(gateway, { controlToken: config.controlToken, history });
   // Sin token de control, el servidor solo escucha en loopback (plan §13.2).
@@ -47,14 +60,21 @@ async function main(): Promise<void> {
     server.listen(config.port, onListening);
   }
 
-  const shutdown = async () => {
+  const shutdown = async (signal: NodeJS.Signals) => {
+    // Diagnóstico (D08): quién pide el parado. ppid = proceso que lanzó al gateway o que le envió la señal.
+    logger.info({ signal, ppid: process.ppid }, "gateway.shutdown_requested");
+    clearInterval(probeTimer);
     history.stop();
     await client.stop();
     store.close();
     server.close(() => process.exit(0));
   };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  // Un error de Baileys sin capturar (p. ej. "Timed Out") no debe tumbar el gateway: se registra y sigue.
+  process.on("unhandledRejection", (reason) => {
+    console.error(JSON.stringify({ level: 50, msg: "gateway.unhandled_rejection", error: String(reason) }));
+  });
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("SIGINT", () => void shutdown("SIGINT"));
 }
 
 main().catch((error) => {

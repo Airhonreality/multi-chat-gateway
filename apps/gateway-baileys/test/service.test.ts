@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CoreHttpError } from "../src/protocol";
 import { CONTACT, GROUP, makeHarness, ORG, syncBatch, waMessage } from "./helpers";
@@ -69,6 +70,32 @@ describe("HistoryService: captura y cola", () => {
 });
 
 describe("HistoryService: backfill por chat", () => {
+  it("un @lid se pide con su JID por defecto; con GATEWAY_HISTORY_PREFER_PN (preferPn) y mapeo conocido, por número", async () => {
+    const LID = "280293961420929@lid";
+    const PN = "573126314409@s.whatsapp.net";
+    for (const [preferPn, resolved, expected] of [
+      [false, PN, LID],
+      [true, PN, PN],
+      [true, null, LID],
+    ] as const) {
+      const h = makeHarness({ config: { preferPn } });
+      h.net.resolvePn.mockResolvedValue(resolved);
+      h.net.fetchOlder.mockImplementation(async () => {
+        setImmediate(() => h.service.captureSync(syncBatch({ messages: [], onDemandSessionId: "sid-lid" })));
+        return "sid-lid";
+      });
+      h.service.captureSync(
+        syncBatch({ messages: [waMessage({ id: "L1000", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }], isLatest: true }),
+      );
+      await h.service.drain();
+
+      if (preferPn) expect(h.net.resolvePn).toHaveBeenCalledWith(LID);
+      else expect(h.net.resolvePn).not.toHaveBeenCalled();
+      expect(h.net.fetchOlder).toHaveBeenCalledTimes(1);
+      expect(h.net.fetchOlder.mock.calls[0]?.[0]).toMatchObject({ id: "L1000", remoteJid: expected });
+    }
+  });
+
   it("encadena bloques con el cursor hasta una respuesta vacía, y completa el chat", async () => {
     const h = makeHarness();
     const pages = [
@@ -94,9 +121,10 @@ describe("HistoryService: backfill por chat", () => {
     await h.service.drain();
 
     expect(requests).toEqual([
-      { id: "M1000", tsMs: 1_000_000 },
-      { id: "M800", tsMs: 800_000 },
-      { id: "M700", tsMs: 700_000 },
+      // El cursor se pide en segundos (unidad que espera WhatsApp), no en milisegundos.
+      { id: "M1000", tsMs: 1_000 },
+      { id: "M800", tsMs: 800 },
+      { id: "M700", tsMs: 700 },
     ]);
     expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", messagesImported: 4 });
     expect(h.core.posted.map((e) => e.providerMessageId).sort()).toEqual(["M1000", "M700", "M800", "M900"]);
@@ -140,6 +168,73 @@ describe("HistoryService: backfill por chat", () => {
     await h.service.drain();
     expect(h.net.fetchOlder).not.toHaveBeenCalled();
     expect(h.store.getChat(CONTACT)?.state).toBe("complete");
+  });
+});
+
+describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
+  const JIDS = ["5215500000001@s.whatsapp.net", "5215500000002@s.whatsapp.net", "5215500000003@s.whatsapp.net"];
+
+  /** Sincronización inicial con un mensaje por chat y backfill listo para todos. */
+  function seedChats(h: ReturnType<typeof makeHarness>, jids: string[]): void {
+    h.service.captureSync(
+      syncBatch({
+        messages: jids.map((jid, i) => waMessage({ id: `T${i}`, jid, seconds: 1000, message: { conversation: "hola" } })),
+        chats: jids.map((id) => ({ id, name: null })),
+        isLatest: true,
+      }),
+    );
+  }
+
+  it("cada ciclo avanza un chat pendiente: los chats se turnan y no se agota uno antes de empezar el siguiente", async () => {
+    const h = makeHarness({ config: { pauseMinMs: 1000, pauseMaxMs: 3000 } });
+    seedChats(h, JIDS);
+    const asked: string[] = [];
+    h.net.fetchOlder.mockImplementation(async (key: { remoteJid?: string }, tsMs: number) => {
+      const jid = key.remoteJid!;
+      asked.push(jid);
+      const sid = `sid-${asked.length}`;
+      h.service.captureSync(
+        syncBatch({ messages: [waMessage({ id: `O${asked.length}`, jid, seconds: tsMs / 1000 - 10, message: { conversation: "antes" } })], onDemandSessionId: sid }),
+      );
+      return sid;
+    });
+
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      h.advance(3_000);
+      await h.service.processOne(["backfill_chat"]);
+    }
+    expect(asked).toEqual(JIDS);
+  });
+
+  it("un chat parcial por fallos se reabre al reconectar y su backfill continúa", async () => {
+    const h = makeHarness({ config: { maxAttempts: 1 } });
+    seedChats(h, [CONTACT]);
+    h.net.fetchOlder.mockImplementationOnce(async () => {
+      throw new Error("timeout esperando la respuesta de historial bajo demanda");
+    });
+    await h.service.processOne(["backfill_chat"]);
+    expect(h.store.getChat(CONTACT)?.state).toBe("partial");
+
+    h.service.noteConnected();
+    expect(h.store.getChat(CONTACT)?.state).toBe("pending");
+
+    h.net.fetchOlder.mockImplementation(async () => {
+      h.service.captureSync(syncBatch({ messages: [], onDemandSessionId: "sid-ok" }));
+      return "sid-ok";
+    });
+    await h.service.processOne(["backfill_chat"]);
+    expect(h.store.getChat(CONTACT)?.state).toBe("complete");
+    expect(h.service.progress().queueDead).toBe(0);
+  });
+
+  it("un ciclo de mensajes reclama y envía varios elementos a la vez, no uno por ciclo", async () => {
+    const h = makeHarness();
+    for (let i = 0; i < 5; i += 1) {
+      h.service.captureRealtime(waMessage({ id: `R${i}`, fromMe: true, message: { conversation: `m${i}` } }));
+    }
+    await h.service.processBatch(["message"], 5);
+    expect(h.core.posted).toHaveLength(5);
+    expect(h.store.queueCounts()).toMatchObject({ pending: 0, running: 0, done: 5 });
   });
 });
 
@@ -371,6 +466,31 @@ describe("HistoryService: errores, reintentos y límites", () => {
     return h.service.control({ action: "resume" }).then(() => {
       expect(h.service.status()).toMatchObject({ paused: false, reason: null, auto: false });
     });
+  });
+
+  it("noteConnected reanuda solo la pausa automática; la pausa del operador se mantiene", async () => {
+    const h = makeHarness({ config: { disconnectLimit: 1 } });
+    h.service.noteDisconnect();
+    expect(h.service.status()).toMatchObject({ paused: true, auto: true });
+    h.service.noteConnected();
+    expect(h.service.status()).toMatchObject({ paused: false, auto: false, reason: null });
+
+    await h.service.control({ action: "pause" });
+    h.service.noteConnected();
+    expect(h.service.status()).toMatchObject({ paused: true, auto: false });
+  });
+
+  it("una pausa automática persistida se reanuda al reconectar tras reiniciar el proceso", () => {
+    const file = `${process.env.TMPDIR ?? "/tmp"}/hist-${Date.now()}-${Math.random()}.sqlite`;
+    const first = makeHarness({ config: { disconnectLimit: 1 }, file });
+    first.service.noteDisconnect();
+    first.store.close();
+    const second = makeHarness({ file });
+    expect(second.service.status()).toMatchObject({ paused: true, auto: true });
+    second.service.noteConnected();
+    expect(second.service.status()).toMatchObject({ paused: false });
+    second.store.close();
+    rmSync(file, { force: true });
   });
 
   it("pausa del operador: estado paused, no automática", async () => {

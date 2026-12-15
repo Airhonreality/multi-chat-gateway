@@ -39,6 +39,17 @@ export interface ChatRow {
   messagesImported: number;
 }
 
+/** Resumen de la cola por chat (ver messageIndex). `newestId` es el id de WhatsApp del mensaje hecho más reciente. */
+export interface MessageIndexEntry {
+  unsettled: number;
+  expected: number;
+  newestId: string | null;
+  newestAt: string | null;
+}
+
+/** Forma del payload de backfill (service.ts la define igual; aquí solo para reabrir un chat). */
+type BackfillPayloadShape = { chatJid: string };
+
 export interface ChatCounts {
   total: number;
   complete: number;
@@ -131,7 +142,11 @@ export class HistoryStore {
   }
 
   /**
-   * Reclama atómicamente el siguiente elemento vencido de los tipos indicados (orden de inserción).
+   * Reclama atómicamente el siguiente elemento vencido de los tipos indicados. Orden: primero el
+   * que lleva más tiempo esperando (`next_attempt_at`) y, a igualdad, el de inserción. Así un
+   * elemento que se reprograma (bloque de backfill completado o reintento) pasa al final de la fila
+   * y no vuelve a ganar el turno mientras haya otros vencidos (sin esto, un chat atascado o muy largo
+   * acaparaba el backfill y el resto no avanzaba).
    * Incrementa `attempts`: cada reclamación cuenta como un intento.
    */
   claim(kinds: readonly QueueKind[], now: number): QueueItem | null {
@@ -143,7 +158,7 @@ export class HistoryStore {
          WHERE id = (
            SELECT id FROM history_queue
            WHERE status = 'pending' AND next_attempt_at <= ? AND kind IN (${placeholders})
-           ORDER BY id LIMIT 1
+           ORDER BY next_attempt_at, id LIMIT 1
          )
          RETURNING *`,
       )
@@ -193,6 +208,24 @@ export class HistoryStore {
     return Number(result.changes);
   }
 
+  /**
+   * Reabre los chats parciales por fallo: su elemento de backfill `dead` vuelve a pendiente (sin
+   * intentos) y el chat pasa a pendiente. Los parciales por límite de profundidad (elemento `done`)
+   * no se tocan. Devuelve cuántos elementos revivieron.
+   */
+  reviveFailedBackfill(now: number): number {
+    const result = this.db
+      .prepare(
+        `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL
+         WHERE status = 'dead' AND kind = 'backfill_chat' AND json_extract(payload, '$.chatJid') IN (
+           SELECT jid FROM history_chats WHERE state = 'partial'
+         )`,
+      )
+      .run(now);
+    this.reopenPartialChats();
+    return Number(result.changes);
+  }
+
   /** Reintento manual de los `dead`: vuelven a pendiente con intentos a cero. */
   retryDead(now: number): number {
     const result = this.db
@@ -210,6 +243,80 @@ export class HistoryStore {
       counts[row.status as QueueStatus] = Number(row.n);
     }
     return counts;
+  }
+
+  /**
+   * Resumen por chat de los mensajes de la cola (tipo message/media, variante "msg"): cuántos siguen sin
+   * terminar, cuántos están hechos (lo que el gateway dio por importado) y el más reciente hecho.
+   * Una sola consulta para todos los chats; la reconciliación la usa para no mirar chats en curso.
+   */
+  messageIndex(): Map<string, MessageIndexEntry> {
+    const rows = this.db
+      .prepare(
+        `SELECT status,
+                json_extract(payload, '$.event.chatJid') AS jid,
+                json_extract(payload, '$.event.providerMessageId') AS pid,
+                json_extract(payload, '$.event.occurredAt') AS at
+         FROM history_queue
+         WHERE kind IN ('message', 'media') AND natural_key LIKE '%|msg'`,
+      )
+      .all() as Row[];
+    const index = new Map<string, MessageIndexEntry>();
+    for (const row of rows) {
+      const jid = row.jid === null ? null : String(row.jid);
+      if (jid === null) continue;
+      let entry = index.get(jid);
+      if (!entry) {
+        entry = { unsettled: 0, expected: 0, newestId: null, newestAt: null };
+        index.set(jid, entry);
+      }
+      if (row.status === "pending" || row.status === "running") {
+        entry.unsettled += 1;
+      } else if (row.status === "done") {
+        entry.expected += 1;
+        const at = row.at === null ? null : String(row.at);
+        if (at !== null && (entry.newestAt === null || at > entry.newestAt)) {
+          entry.newestAt = at;
+          entry.newestId = row.pid === null ? null : String(row.pid);
+        }
+      }
+    }
+    return index;
+  }
+
+  /**
+   * Reabre un chat para que se vuelva a importar: sus mensajes y medios ya hechos vuelven a pendiente
+   * (la ingesta es idempotente por id de WhatsApp, así que no duplica), su elemento de backfill vuelve a
+   * pendiente con el cursor original y el chat pasa a pendiente. No borra nada. Devuelve elementos reencolados.
+   */
+  reopenChat(jid: string, now: number): number {
+    const backfillKey = `backfill|${jid}`;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const requeued = this.db
+        .prepare(
+          `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL
+           WHERE status = 'done' AND kind IN ('message', 'media') AND natural_key LIKE '%|msg'
+             AND json_extract(payload, '$.event.chatJid') = ?`,
+        )
+        .run(now, jid);
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO history_queue (kind, natural_key, payload, status, attempts, next_attempt_at, created_at) VALUES ('backfill_chat', ?, ?, 'pending', 0, ?, ?)",
+        )
+        .run(backfillKey, JSON.stringify({ chatJid: jid } satisfies BackfillPayloadShape), now, now);
+      this.db
+        .prepare(
+          "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE natural_key = ? AND status <> 'running'",
+        )
+        .run(now, backfillKey);
+      this.db.prepare("UPDATE history_chats SET state = 'pending' WHERE jid = ?").run(jid);
+      this.db.exec("COMMIT");
+      return Number(requeued.changes);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   /* ---------------------------- chats ---------------------------- */

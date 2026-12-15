@@ -1,5 +1,8 @@
 import {
   downloadMediaMessage,
+  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
+  jidNormalizedUser,
   makeWASocket,
   useMultiFileAuthState,
   type AuthenticationState,
@@ -9,7 +12,9 @@ import {
 } from "@whiskeysockets/baileys";
 import { logger } from "./logger";
 import { InfraError } from "./protocol";
+import { resolveSendJid } from "./history/identity";
 import { SessionVault } from "./vault";
+import { promises as fs } from "node:fs";
 
 export interface IncomingMessage {
   jid: string;
@@ -55,6 +60,14 @@ function messageText(message: WAMessage): string | null {
   return null;
 }
 
+/**
+ * Los estados de WhatsApp (historias) llegan con remoteJid `status@broadcast`: no son chats de un contacto
+ * y no deben crear conversación en la bandeja.
+ */
+export function esEstado(jid: string | null | undefined): boolean {
+  return typeof jid === "string" && (jid === "status@broadcast" || jid.endsWith("@broadcast"));
+}
+
 /** Convierte un WAMessage entrante de texto; null si es saliente o no es texto plano. */
 function toIncomingText(message: WAMessage): IncomingMessage | null {
   if (message.key.fromMe) return null;
@@ -78,6 +91,20 @@ export function whatsappStatusOf(error: unknown): number | undefined {
 }
 
 /**
+ * Decide si un 401 es una desvinculación confirmada (se borra la sesión y WhatsApp pedirá QR) o un
+ * conflicto transitorio (otro socket con el mismo número). Baileys guarda el nodo `stream:error` en
+ * `error.data`; el motivo está en el hijo `conflict` (`attrs.type`). Sin hijo `conflict` (fallo de
+ * autenticación directo) se trata como desvinculación.
+ */
+export function esDesvinculacionConfirmada(error: unknown): boolean {
+  const data = (error as { data?: unknown } | null)?.data as { content?: unknown } | undefined;
+  const children = Array.isArray(data?.content) ? (data.content as Array<{ tag?: string; attrs?: Record<string, string> }>) : [];
+  const conflict = children.find((child) => child?.tag === "conflict");
+  if (!conflict) return true;
+  return conflict.attrs?.type === "device_removed";
+}
+
+/**
  * Cliente Baileys: mantiene el socket de WhatsApp Web, gestiona reconexión con backoff
  * exponencial y expone los eventos y operaciones que necesitan el gateway y el servicio de historial.
  * La sesión de auth se persiste en disco (multi-file) y se cifra mediante SessionVault.
@@ -87,8 +114,13 @@ export class BaileysClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 1_000;
   private authState: AuthenticationState | null = null;
+  private saveCreds: (() => Promise<void>) | null = null;
   private qr = "";
+  private waVersion: [number, number, number] | undefined;
   private open = false;
+  /** Cierres 500 seguidos sin conexión abierta entre ellos. */
+  private status500 = 0;
+  private stopping = false;
 
   constructor(
     private readonly sessionDir: string,
@@ -109,10 +141,39 @@ export class BaileysClient {
   async start(): Promise<void> {
     if (this.authState === null) {
       await this.vault.restore();
-      const { state } = await useMultiFileAuthState(this.sessionDir);
+      const { state, saveCreds } = await useMultiFileAuthState(this.sessionDir);
       this.authState = state;
+      this.saveCreds = saveCreds;
     }
+    await this.resolveWaVersion();
     this.openSocket(this.authState);
+  }
+
+  /**
+   * Versión del protocolo de WhatsApp Web. Si es antigua, WhatsApp rechaza la conexión con 405 ("Connection
+   * Failure") en cada intento. Se pide la última publicada por Baileys; si no hay red hacia GitHub, se usa la
+   * que trae el paquete (y se avisa en el log). Se resuelve una vez por proceso.
+   */
+  private async resolveWaVersion(): Promise<void> {
+    if (this.waVersion !== undefined) return;
+    // 1) WhatsApp Web publica su revisión actual: es la fuente que responde hoy.
+    try {
+      const { version, isLatest } = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
+      this.waVersion = version;
+      if (isLatest) return;
+      logger.warn({ version }, "gateway.wa_version.web_not_latest");
+      return;
+    } catch (error) {
+      logger.warn({ error: String(error) }, "gateway.wa_version.web_unavailable");
+    }
+    // 2) Repositorio de Baileys (en algunas versiones de la librería ya no existe y devuelve 404).
+    try {
+      const { version, isLatest } = await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(10_000) });
+      this.waVersion = version;
+      if (!isLatest) logger.warn({ version }, "gateway.wa_version.fallback");
+    } catch (error) {
+      logger.warn({ error: String(error) }, "gateway.wa_version.unavailable");
+    }
   }
 
   private openSocket(state: AuthenticationState): void {
@@ -123,11 +184,24 @@ export class BaileysClient {
       markOnlineOnConnect: false,
       // Sin esto Baileys solo envía los mensajes recientes en la sincronización inicial.
       syncFullHistory: this.syncFullHistory,
+      ...(this.waVersion !== undefined ? { version: this.waVersion } : {}),
     });
     this.socket = sock;
     this.backoffMs = 1_000;
 
+    // Tras escanear el QR, Baileys actualiza las credenciales (identidad del dispositivo vinculado). Si no se
+    // guardan, la siguiente conexión llega sin vincular y WhatsApp responde 401 en bucle.
+    sock.ev.on("creds.update", () => {
+      void (async () => {
+        await this.saveCreds?.();
+        await this.vault.snapshot();
+      })().catch((error) => logger.warn({ error: String(error) }, "gateway.creds_save_failed"));
+    });
+
     sock.ev.on("connection.update", (update: Partial<ConnectionState>) => {
+      // Un socket que ya fue reemplazado (p. ej. el de antes del reinicio 515) no puede tocar el estado:
+      // su cierre tumbaba el socket nuevo, ya abierto, y dejaba el gateway "desconectado".
+      if (this.socket !== sock) return;
       const { qr, connection, lastDisconnect } = update;
       if (qr) {
         this.qr = qr;
@@ -135,12 +209,27 @@ export class BaileysClient {
       }
       if (connection === "open") {
         this.open = true;
+        this.status500 = 0;
+        this.qr = "";
         this.handlers.onConnected?.();
       }
       if (connection === "close") {
         this.open = false;
         this.handlers.onDisconnected?.(lastDisconnect?.error);
-        this.scheduleReconnect(state);
+        const code = whatsappStatusOf(lastDisconnect?.error);
+        // 401 con desvinculación confirmada o 500 = sesión inválida: hay que borrar las credenciales y dejar
+        // que WhatsApp pida un QR nuevo. Un 401 por conflicto (p. ej. otro socket) no borra nada: se reintenta.
+        // 500 suelto (p. ej. "Stream Errored (ack)") es un fallo transitorio de flujo: no basta para borrar la sesión.
+        // Solo se considera inválida tras 3 cierres 500 seguidos sin abrir conexión.
+        if (code === 500) this.status500 += 1;
+        const sesionInvalida =
+          (code === 500 && this.status500 >= 3) || (code === 401 && esDesvinculacionConfirmada(lastDisconnect?.error));
+        if (code === 401 && !sesionInvalida) logger.warn({ code }, "gateway.session_conflict_retry");
+        if (sesionInvalida) {
+          void this.resetSession();
+        } else {
+          this.scheduleReconnect(state);
+        }
       }
     });
     sock.ev.on("messages.upsert", (event) => {
@@ -157,11 +246,30 @@ export class BaileysClient {
       this.handlers.onHistorySync?.({
         syncType: set.syncType ?? null,
         isLatest: set.isLatest ?? false,
-        chats: (set.chats ?? []).map((chat) => ({ id: chat.id, name: chat.name ?? null })),
+        chats: (set.chats ?? []).flatMap((chat) => (chat.id ? [{ id: chat.id, name: chat.name ?? null }] : [])),
         messages: set.messages ?? [],
         peerDataRequestSessionId: set.peerDataRequestSessionId ?? null,
       });
     });
+  }
+
+  private async resetSession(): Promise<void> {
+    this.clearReconnectTimer();
+    this.stopSocket();
+    this.authState = null;
+    this.saveCreds = null;
+    this.qr = "";
+    try {
+      await fs.rm(this.sessionDir, { recursive: true, force: true });
+      await this.vault.clear();
+      logger.warn("gateway.session_reset");
+    } catch (error) {
+      logger.warn({ error: String(error) }, "gateway.session_reset_failed");
+    }
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.start().catch((error) => logger.warn({ error: String(error) }, "gateway.restart_after_reset_failed"));
+    }, 2_000);
   }
 
   private scheduleReconnect(state: AuthenticationState): void {
@@ -193,7 +301,13 @@ export class BaileysClient {
     }
   }
 
+  /** true una vez pedido el parado del proceso: los cierres que provoca no son desconexiones reales. */
+  get isStopping(): boolean {
+    return this.stopping;
+  }
+
   async stop(): Promise<void> {
+    this.stopping = true;
     this.clearReconnectTimer();
     this.stopSocket();
     await this.vault.snapshot().catch(() => undefined);
@@ -206,8 +320,8 @@ export class BaileysClient {
   async sendMessage(jid: string, text: string): Promise<{ providerMessageId: string }> {
     const sock = this.socket;
     if (!sock) throw new Error("socket_no_conectado");
-    const normalizedJid = jid.includes("@") ? jid : `${jid}@s.us`;
-    const result = await sock.sendMessage(normalizedJid, { text });
+    const destino = await resolveSendJid(jid, (lid) => this.resolvePn(lid));
+    const result = await sock.sendMessage(destino, { text });
     const id = result?.key?.id ?? "";
     return { providerMessageId: id };
   }
@@ -227,6 +341,17 @@ export class BaileysClient {
   async fetchOlder(oldestKey: WAMessageKey, oldestTsMs: number, count: number): Promise<string> {
     const sock = this.openSockOrThrow();
     return sock.fetchMessageHistory(count, oldestKey, oldestTsMs);
+  }
+
+  /**
+   * Número (@s.whatsapp.net) de un @lid según el almacén de mapeos de Baileys (archivos lid-mapping-*).
+   * Solo lectura local: no hace ninguna petición a WhatsApp.
+   */
+  async resolvePn(lid: string): Promise<string | null> {
+    const repo = this.socket?.signalRepository;
+    if (!repo) return null;
+    const pn = await repo.lidMapping.getPNForLID(lid);
+    return pn ? jidNormalizedUser(pn) : null;
   }
 
   /** Descarga el medio descifrado. Si la URL expiró, Baileys pide a WhatsApp que la regenere (reuploadRequest). */

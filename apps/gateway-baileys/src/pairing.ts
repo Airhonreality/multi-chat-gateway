@@ -44,7 +44,8 @@ function readMachineId(): string {
   return os.hostname();
 }
 
-function localStoreKey(): Buffer {
+/** Clave de la configuración local. Exportada solo para tests. */
+export function localStoreKey(): Buffer {
   let username = "";
   try {
     username = os.userInfo().username;
@@ -123,12 +124,14 @@ export function readStoredConfig(dataDir: string): StoredGatewayConfig | null {
   }
   if (raw.length === 0) throw new StoredConfigUnreadableError(file);
 
-  // Migración: versión anterior en claro (JSON).
+  // Migración: versión anterior en claro (JSON). Un cifrado cuyo IV empieza por "{" (1 de cada 256) también
+  // empieza por 0x7b: solo es legado si el contenido entero es JSON válido; si no, se descifra abajo.
   if (raw[0] === 0x7b /* "{" */) {
     const legacy = safeParse(raw.toString("utf8"));
-    if (legacy === null) throw new StoredConfigUnreadableError(file);
-    writeStoredConfig(dataDir, legacy);
-    return legacy;
+    if (legacy !== null) {
+      writeStoredConfig(dataDir, legacy);
+      return legacy;
+    }
   }
 
   try {
@@ -161,11 +164,15 @@ function pairingErrorMessage(status: number, body: string): string {
   return `No se pudo emparejar el gateway (HTTP ${status}). Genera un comando nuevo en Canales.`;
 }
 
-/** Canjea el código y guarda la configuración. `fetchImpl` se inyecta para las pruebas. */
+/**
+ * Canjea el código y guarda la configuración. `fetchImpl` se inyecta para las pruebas. Si se pasa
+ * `conservarClave`, la clave de cifrado de la sesión se mantiene (la sesión guardada sigue legible).
+ */
 export async function pairWithCode(
   code: string,
   dataDir: string,
   fetchImpl: typeof fetch = fetch,
+  conservarClave?: string,
 ): Promise<StoredGatewayConfig> {
   const fields = decodePairingCode(code);
   if (!fields) throw new Error("GATEWAY_PAIRING_CODE no es válido. Genera un comando nuevo en Canales.");
@@ -185,7 +192,7 @@ export async function pairWithCode(
     organizationId: body.organizationId,
     channelId: body.channelId,
     sharedSecret: body.sharedSecret,
-    encryptionKey: randomBytes(32).toString("base64"),
+    encryptionKey: conservarClave ?? randomBytes(32).toString("base64"),
   };
   writeStoredConfig(dataDir, stored);
   return stored;
@@ -201,15 +208,21 @@ export async function ensurePaired(
   fetchImpl: typeof fetch = fetch,
 ): Promise<"paired" | "stored" | "none"> {
   const code = env.GATEWAY_PAIRING_CODE?.trim();
+  let guardada: StoredGatewayConfig | null = null;
   try {
-    if (readStoredConfig(dataDir) !== null) return "stored";
+    guardada = readStoredConfig(dataDir);
   } catch (error) {
     // Ilegible (p. ej. copiada de otro equipo): si hay código nuevo se re-empareja y se sobrescribe.
     // Si no, config.ts reporta el error solo cuando falte algún valor.
     if (!(error instanceof StoredConfigUnreadableError)) throw error;
   }
+  // Con código nuevo para OTRO gateway (p. ej. el canal se creó de nuevo), la configuración guardada no
+  // sirve: el núcleo respondería 401 a cada latido. Se canjea el código nuevo y se conserva la clave de
+  // cifrado para que la sesión de WhatsApp guardada siga legible.
+  const codigoParaOtroGateway = guardada !== null && code ? decodePairingCode(code)?.g !== guardada.gatewayId : false;
+  if (guardada !== null && !codigoParaOtroGateway) return "stored";
   // Con configuración por variables no hace falta emparejar: se respetan las variables.
   if (!code || env.GATEWAY_ID) return "none";
-  await pairWithCode(code, dataDir, fetchImpl);
+  await pairWithCode(code, dataDir, fetchImpl, guardada?.encryptionKey);
   return "paired";
 }

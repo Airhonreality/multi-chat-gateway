@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
-import { ensurePaired, pairWithCode, readStoredConfig, StoredConfigUnreadableError, storedConfigPath } from "../src/pairing";
+import { ensurePaired, localStoreKey, pairWithCode, readStoredConfig, StoredConfigUnreadableError, storedConfigPath } from "../src/pairing";
+import { encrypt } from "../src/crypto";
 
 function codeFor(fields: { u: string; o: string; g: string; t: string }): string {
   return Buffer.from(JSON.stringify({ v: 1, ...fields }), "utf8").toString("base64url");
@@ -70,6 +71,22 @@ describe("emparejamiento del gateway", () => {
     expect(calls).toBe(0);
   });
 
+  it("con un código de otro gateway re-empareja y conserva la clave de cifrado de la sesión", async () => {
+    const dir = tmpDir();
+    const primera = await pairWithCode(CODE, dir, okFetch());
+    const otroCodigo = codeFor({ u: "https://app.test/", o: "org-1", g: "gw-2", t: "token-nuevo" });
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({ gatewayId: "gw-2", organizationId: "org-1", channelId: "ch-2", sharedSecret: "secreto-2" }),
+        { status: 200 },
+      )) as typeof fetch;
+    expect(await ensurePaired({ GATEWAY_PAIRING_CODE: otroCodigo }, dir, fetchImpl)).toBe("paired");
+    const guardada = readStoredConfig(dir);
+    expect(guardada?.gatewayId).toBe("gw-2");
+    expect(guardada?.sharedSecret).toBe("secreto-2");
+    expect(guardada?.encryptionKey).toBe(primera.encryptionKey);
+  });
+
   it("el fichero guardado no contiene el secreto compartido ni la clave en claro", async () => {
     const dir = tmpDir();
     const stored = await pairWithCode(CODE, dir, okFetch());
@@ -103,6 +120,28 @@ describe("emparejamiento del gateway", () => {
     bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
     fs.writeFileSync(storedConfigPath(dir), bytes);
     expect(() => readStoredConfig(dir)).toThrow(StoredConfigUnreadableError);
+  });
+
+  it("un cifrado cuyo IV empieza por 0x7b se lee como cifrado, no como legado en claro", () => {
+    const dir = tmpDir();
+    const key = localStoreKey();
+    const config = {
+      appUrl: "http://x",
+      gatewayId: "gw",
+      organizationId: "org",
+      channelId: "ch",
+      sharedSecret: "secreto",
+      encryptionKey: "k".repeat(64),
+    };
+    let hits = 0;
+    for (let i = 0; i < 100_000 && hits < 20; i += 1) {
+      const ciphertext = encrypt(key, JSON.stringify(config));
+      if (ciphertext[0] !== 0x7b) continue;
+      hits += 1;
+      fs.writeFileSync(storedConfigPath(dir), ciphertext);
+      expect(readStoredConfig(dir)?.sharedSecret).toBe("secreto");
+    }
+    expect(hits).toBe(20);
   });
 
   it("con un fichero ilegible y un código nuevo, re-empareja", async () => {

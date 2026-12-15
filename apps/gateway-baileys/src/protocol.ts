@@ -8,6 +8,8 @@ import type {
 import type {
   HistoryEventV2,
   HistoryProgress,
+  HistoryVerifyChat,
+  HistoryVerifyResponse,
   InboundEventV1,
   MediaUploadComplete,
   MediaUploadPlan,
@@ -28,6 +30,8 @@ export const CORE_PATHS = {
   /** No está en el plan original: el núcleo debe exponerla para abortar multipart (ver reporte). */
   mediaAbort: "/api/gateway/media/abort",
   historyProgress: "/api/gateway/history/progress",
+  /** Comprobación de solo lectura cola ↔ base (reconciliación). */
+  historyVerify: "/api/gateway/history/verify",
   /** Lote de eventos de historial (HistoryEventV2). Ver apps/web/src/app/api/gateway/events. */
   historyEvents: "/api/gateway/events",
 } as const;
@@ -62,7 +66,9 @@ export interface HistoryCore {
   planMedia(request: MediaUploadPlanRequest): Promise<MediaUploadPlan>;
   completeMedia(body: MediaUploadComplete): Promise<void>;
   abortMedia(body: { objectKey: string; uploadId: string }): Promise<void>;
-  postProgress(progress: HistoryProgress): Promise<void>;
+  postProgress(progress: HistoryProgress): Promise<{ control?: "pause" | "resume" | "retry_failed" | null } | undefined>;
+  /** Comprobación de solo lectura de la base de la app para la reconciliación. Lanza si la base no responde. */
+  verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]>;
 }
 
 /**
@@ -88,10 +94,15 @@ export class CoreClient implements HistoryCore {
   private async fetchJson<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
     const method = init.method ?? "GET";
     const bodyStr = init.body === undefined ? "" : JSON.stringify(init.body);
-    const headers: Record<string, string> = { "content-type": "application/json", ...this.signedHeaders(method, path, bodyStr) };
+    // La firma cubre solo la ruta, sin query string (el núcleo verifica la ruta sin ?limit=...).
+    const rutaFirmada = path.split("?")[0] ?? path;
+    const headers: Record<string, string> = { "content-type": "application/json", ...this.signedHeaders(method, rutaFirmada, bodyStr) };
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${path}`, { method, headers, body: bodyStr });
+      // fetch rechaza cualquier body en GET/HEAD (incluso ""): solo se envía cuerpo si el método lo admite.
+      const sinCuerpo = method === "GET" || method === "HEAD";
+      const opciones: RequestInit = sinCuerpo ? { method, headers } : { method, headers, body: bodyStr };
+      response = await fetch(`${this.baseUrl}${path}`, opciones);
     } catch (error) {
       throw new InfraError(`red: ${method} ${path}: ${String(error)}`);
     }
@@ -146,7 +157,16 @@ export class CoreClient implements HistoryCore {
     await this.fetchJson(CORE_PATHS.mediaAbort, { method: "POST", body });
   }
 
-  async postProgress(progress: HistoryProgress): Promise<void> {
-    await this.fetchJson(CORE_PATHS.historyProgress, { method: "POST", body: progress });
+  async verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]> {
+    const response = await this.fetchJson<HistoryVerifyResponse>(CORE_PATHS.historyVerify, { method: "POST", body: { chats } });
+    if (!response || !Array.isArray(response.results)) throw new InfraError("verificación: respuesta sin resultados");
+    return response.results;
+  }
+
+  async postProgress(
+    progress: HistoryProgress,
+  ): Promise<{ control?: "pause" | "resume" | "retry_failed" | null } | undefined> {
+    // La respuesta trae la orden de control pendiente (pausar, reanudar, reintentar) que pulsó el usuario.
+    return this.fetchJson(CORE_PATHS.historyProgress, { method: "POST", body: progress });
   }
 }

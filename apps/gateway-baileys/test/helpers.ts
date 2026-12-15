@@ -23,6 +23,7 @@ export const TEST_CONFIG: HistoryConfig = {
   chatConcurrency: 1,
   mediaConcurrency: 3,
   blockSize: 50,
+  cursorUnit: "ms",
   pauseMinMs: 0,
   pauseMaxMs: 0,
   maxMessagesPerChat: 0,
@@ -31,8 +32,10 @@ export const TEST_CONFIG: HistoryConfig = {
   backoffMaxMs: 60_000,
   responseTimeoutMs: 40,
   maxMediaBytes: 1024 * 1024,
+  uploadTimeoutMs: 60_000,
   disconnectLimit: 3,
   disconnectWindowMs: 60_000,
+  preferPn: false,
 };
 
 export function silentLogger() {
@@ -47,6 +50,7 @@ export interface FakeCore extends HistoryCore {
   completeMedia: M;
   abortMedia: M;
   postProgress: M;
+  verifyChats: M;
 }
 
 export function fakeCore(): FakeCore {
@@ -71,6 +75,16 @@ export function fakeCore(): FakeCore {
     postProgress: vi.fn(async (p: HistoryProgress) => {
       progress.push(p);
     }),
+    // Por defecto la base da por buenos todos los chats (anclas presentes y mensajes suficientes).
+    verifyChats: vi.fn(async (chats: Array<{ chatJid: string; expectedMessages: number }>) =>
+      chats.map((chat) => ({
+        chatJid: chat.chatJid,
+        conversationFound: true,
+        messageCount: chat.expectedMessages,
+        oldestFound: true,
+        newestFound: true,
+      })),
+    ),
   };
   return core as FakeCore;
 }
@@ -78,6 +92,7 @@ export function fakeCore(): FakeCore {
 export interface FakeNet extends HistoryNetwork {
   isConnected: boolean;
   fetchOlder: M;
+  resolvePn: M;
   downloadMedia: M;
   requestPlaceholderResend: M;
 }
@@ -88,6 +103,7 @@ export function fakeNet(): FakeNet {
     fetchOlder: vi.fn(async (_key: WAMessageKey, _ts: number, _count: number) => "req-default"),
     downloadMedia: vi.fn(async () => Buffer.from("contenido de prueba")),
     requestPlaceholderResend: vi.fn(async () => undefined),
+    resolvePn: vi.fn(async () => null),
   } as unknown as FakeNet;
 }
 

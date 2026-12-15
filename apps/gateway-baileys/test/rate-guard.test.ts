@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RateGuard } from "../src/history/rate-guard";
+import { cuentaComoDesconexion, RateGuard } from "../src/history/rate-guard";
 
 describe("RateGuard", () => {
   it("dispara la pausa al llegar al número de desconexiones dentro de la ventana", () => {
@@ -42,5 +42,22 @@ describe("RateGuard", () => {
     expect(guard.recordWhatsAppStatus(403)).toMatch(/403/);
     expect(guard.recordWhatsAppStatus(500)).toBeNull();
     expect(guard.recordWhatsAppStatus(undefined)).toBeNull();
+  });
+});
+
+describe("cuentaComoDesconexion", () => {
+  it("un 408 (QR caducado) o un 515 (reinicio tras emparejar) no cuentan", () => {
+    expect(cuentaComoDesconexion({ statusCode: 408, parando: false })).toBe(false);
+    expect(cuentaComoDesconexion({ statusCode: 515, parando: false })).toBe(false);
+  });
+
+  it("un cierre sin código durante el parado propio no cuenta", () => {
+    expect(cuentaComoDesconexion({ statusCode: undefined, parando: true })).toBe(false);
+    expect(cuentaComoDesconexion({ statusCode: 428, parando: true })).toBe(false);
+  });
+
+  it("una desconexión real fuera del parado sí cuenta", () => {
+    expect(cuentaComoDesconexion({ statusCode: 428, parando: false })).toBe(true);
+    expect(cuentaComoDesconexion({ statusCode: undefined, parando: false })).toBe(true);
   });
 });

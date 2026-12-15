@@ -3,16 +3,19 @@ import type { Logger } from "pino";
 import type { GatewayAckBody, GatewayCommand } from "@agency/channel-baileys-client";
 import type { InboundEventV1 } from "@agency/contracts";
 import { DisconnectReason } from "@whiskeysockets/baileys";
-import { BaileysClient, type HistoryBatch, type IncomingMessage } from "./socket";
+import { BaileysClient, esEstado, type HistoryBatch, type IncomingMessage } from "./socket";
 import { CoreClient } from "./protocol";
 import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
+import { cuentaComoDesconexion } from "./history/rate-guard";
 
 type AckResult = GatewayAckBody["result"];
 
 export class Gateway {
   qr = "";
   private polling = false;
+  /** Mensajes de estados (status@broadcast) descartados desde el arranque del proceso. */
+  estadosOmitidos = 0;
 
   constructor(
     public readonly config: GatewayConfig,
@@ -33,6 +36,9 @@ export class Gateway {
       });
     };
     this.client.handlers.onConnected = () => {
+      // El QR ya fue escaneado: no debe seguir anunciándose como pendiente (qrPending del latido).
+      this.qr = "";
+      this.history.noteConnected();
       void this.core.postHealth("connected", {}).catch((error) => {
         this.logger.warn({ error: String(error) }, "gateway.connected_post_failed");
       });
@@ -43,12 +49,25 @@ export class Gateway {
         statusCode === DisconnectReason.loggedOut || statusCode === DisconnectReason.badSession ? "session_closed"
         : statusCode === DisconnectReason.connectionReplaced ? "connection_replaced"
         : "disconnected";
-      if (healthType === "disconnected") this.history.noteDisconnect();
+      this.logger.warn(
+        { whatsappStatus: statusCode, reason: error instanceof Error ? error.message : String(error), healthType },
+        "gateway.whatsapp_disconnected",
+      );
+      // Solo cuentan para la pausa automática los cierres que no son del propio parado, ni 408 (QR caducado) ni 515.
+      if (healthType === "disconnected" && cuentaComoDesconexion({ statusCode, parando: this.client.isStopping })) {
+        this.history.noteDisconnect();
+      }
       void this.core.postHealth(healthType, {}).catch((err) => {
         this.logger.warn({ error: String(err) }, "gateway.disconnected_post_failed");
       });
     };
     this.client.handlers.onMessage = (message) => {
+      // Los estados no van al webhook: no son un chat y no deben crear conversación. Solo se cuentan (sin datos del remitente).
+      if (esEstado(message.jid)) {
+        this.estadosOmitidos += 1;
+        this.logger.info({ omitidos: this.estadosOmitidos }, "gateway.status_skipped");
+        return;
+      }
       void this.handleInbound(message).catch((error) => {
         this.logger.warn({ error: String(error) }, "gateway.inbound_post_failed");
       });
@@ -91,6 +110,7 @@ export class Gateway {
   }
 
   async heartbeat(): Promise<void> {
+    this.logger.info({ connected: this.client.isConnected, qrPending: this.client.qrCode.length > 0 }, "gateway.heartbeat_state");
     await this.core.postHealth("heartbeat", {
       version: "0.1.0",
       connected: this.client.isConnected,

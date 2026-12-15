@@ -17,8 +17,18 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Uploader real con fetch. Errores 5xx/429 y de red son de infraestructura (se reintentan sin penalizar el elemento). */
-export function createFetchUploader(): ObjectUploader {
+/** Por defecto, 60 s por PUT (GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS). */
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 60_000;
+
+function isTimeoutAbort(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "TimeoutError";
+}
+
+/**
+ * Uploader real con fetch. Cada PUT tiene un tiempo límite: al agotarse es un InfraError ("timeout de subida").
+ * Errores 5xx/429 y de red también son de infraestructura (se reintentan sin penalizar el elemento).
+ */
+export function createFetchUploader(timeoutMs: number = DEFAULT_UPLOAD_TIMEOUT_MS): ObjectUploader {
   return {
     async put(url, body, contentType) {
       let response: Response;
@@ -27,8 +37,10 @@ export function createFetchUploader(): ObjectUploader {
           method: "PUT",
           headers: { "content-type": contentType },
           body: body as unknown as NonNullable<NonNullable<Parameters<typeof fetch>[1]>["body"]>,
+          signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {
+        if (isTimeoutAbort(error)) throw new InfraError(`timeout de subida tras ${timeoutMs} ms`);
         throw new InfraError(`red al subir medio: ${String(error)}`);
       }
       if (!response.ok) {

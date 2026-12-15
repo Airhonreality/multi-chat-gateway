@@ -9,11 +9,15 @@ import type {
   HistoryProgress,
 } from "@agency/contracts";
 import type { HistoryConfig } from "../config";
-import { CoreHttpError, InfraError, type HistoryCore } from "../protocol";
+import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
 import { SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
+import { maskJid, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, type MapContext } from "./mapper";
 import { RateGuard } from "./rate-guard";
-import { sha256Hex, uploadMedia, type ObjectUploader } from "./media";
+import { probeCursorKey, type ProbeRequest } from "./probe";
+import { checkHistoryIntegrity } from "./integrity";
+import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
+import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
 import { HistoryStore, type ChatKind, type QueueItem, type QueueKind } from "./store";
 
 /**
@@ -36,6 +40,8 @@ import { HistoryStore, type ChatKind, type QueueItem, type QueueKind } from "./s
 export interface HistoryNetwork {
   readonly isConnected: boolean;
   fetchOlder(key: WAMessageKey, oldestTsMs: number, count: number): Promise<string>;
+  /** Número (@s.whatsapp.net) de un @lid según el almacén de mapeos de Baileys; null si no se conoce. */
+  resolvePn(lid: string): Promise<string | null>;
   downloadMedia(message: WAMessage): Promise<Buffer>;
   requestPlaceholderResend(key: WAMessageKey): Promise<void>;
 }
@@ -49,12 +55,16 @@ export interface HistoryServiceDeps {
   organizationId: string;
   channelId: string;
   logger: Logger;
+  /** Ruta de history.sqlite. Si se indica, se comprueba su integridad antes de importar nada. */
+  historyFile?: string;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
   progressIntervalMs?: number;
   /** Silencio tras el último lote de sincronización antes de arrancar el backfill si WhatsApp no marcó isLatest. */
   syncIdleMs?: number;
+  /** Periodo de la reconciliación cola ↔ base (por defecto, 1 hora). */
+  reconcileIntervalMs?: number;
 }
 
 export interface PauseState {
@@ -84,6 +94,12 @@ interface BackfillPayload {
   chatJid: string;
 }
 
+/** Sonda controlada (probe.ts). Va en la misma cola (tipo backfill_chat) pero sin chatJid, para que las
+ *  consultas por chat (reabrir parciales, reintentos) no la tomen como backfill de un chat real. */
+interface ProbePayload {
+  probe: ProbeRequest;
+}
+
 /** Códigos de núcleo que son de infraestructura (se reintenta sin penalizar el elemento). */
 function isInfraStatus(status: number): boolean {
   return status >= 500 || status === 429 || status === 401 || status === 403;
@@ -102,8 +118,16 @@ function withMediaPatch(event: HistoryEventV2, patch: Partial<HistoryMedia>): Hi
   return { ...event, content };
 }
 
+/**
+ * Tope del descanso de un lane tras fallos de infraestructura seguidos. Los elementos ya se reprograman
+ * con su propio backoff; si el lane durmiera hasta 15 min, tras reconectar el historial seguiría parado.
+ */
+const LANE_INFRA_BACKOFF_MAX_MS = 30_000;
+
 const DEFAULT_PROGRESS_INTERVAL_MS = 15_000;
 const DEFAULT_SYNC_IDLE_MS = 30_000;
+/** Chats que se piden automáticamente (los más recientes). El resto se pide bajo demanda. */
+export const BACKFILL_AUTO_CHAT_LIMIT = 30;
 const EARLY_ON_DEMAND_TTL_MS = 10 * 60_000;
 
 export class HistoryService {
@@ -121,9 +145,13 @@ export class HistoryService {
   private readonly onDemandWaiters = new Map<string, { resolve: (messages: WAMessage[]) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly earlyOnDemand = new Map<string, { messages: WAMessage[]; at: number }>();
   private readonly resendWaiters = new Map<string, (message: WAMessage) => void>();
+  /** sessionId de las sondas. Nunca se borran: una respuesta tardía tras el timeout tampoco debe encolarse. */
+  private readonly probeSessions = new Set<string>();
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
   private syncIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private reconcileRunning = false;
 
   constructor(private readonly deps: HistoryServiceDeps) {
     this.store = deps.store;
@@ -147,12 +175,24 @@ export class HistoryService {
   start(): void {
     if (this.running) return;
     this.running = true;
+    // Integridad antes de tocar la cola: si el fichero está dañado no se importa nada y no se borra nada.
+    if (this.deps.config.enabled && this.deps.historyFile !== undefined) {
+      const integrity = checkHistoryIntegrity(this.deps.historyFile);
+      if (!integrity.ok) {
+        this.deps.logger.error({ result: integrity.result }, "history.integrity_failed");
+        return;
+      }
+    }
     const recovered = this.store.recoverRunning(this.now());
     if (recovered > 0) this.deps.logger.info({ recovered }, "history.recovered_running");
 
     if (this.deps.config.enabled) {
       if (this.store.getMeta("sync_complete") === "1") this.enqueueBackfillForPending();
       this.startLanes();
+      // Reconciliación al arrancar (después de la integridad) y cada hora. Si la base no responde, no reabre nada.
+      void this.reconcile("apply");
+      this.reconcileTimer = setInterval(() => void this.reconcile("apply"), this.deps.reconcileIntervalMs ?? RECONCILE_INTERVAL_MS);
+      this.reconcileTimer.unref?.();
     } else {
       this.deps.logger.info("history.disabled");
     }
@@ -166,6 +206,8 @@ export class HistoryService {
     if (this.progressTimer) clearInterval(this.progressTimer);
     if (this.pushDebounce) clearTimeout(this.pushDebounce);
     if (this.syncIdleTimer) clearTimeout(this.syncIdleTimer);
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.reconcileTimer = null;
     for (const waiter of this.onDemandWaiters.values()) clearTimeout(waiter.timer);
     this.onDemandWaiters.clear();
     this.progressTimer = null;
@@ -173,21 +215,45 @@ export class HistoryService {
     this.syncIdleTimer = null;
   }
 
+  /**
+   * Pasada de reconciliación cola ↔ base (ver reconcile.ts). `report` solo evalúa; `apply` reabre los chats
+   * que fallan. No se solapan dos pasadas. Nunca lanza: un fallo se registra y no toca la cola.
+   */
+  async reconcile(mode: ReconcileMode): Promise<ReconcileSummary | null> {
+    if (!this.deps.config.enabled || this.reconcileRunning) return null;
+    this.reconcileRunning = true;
+    try {
+      const summary = await reconcileChats(
+        { store: this.store, core: this.deps.core, logger: this.deps.logger, now: this.now },
+        mode,
+      );
+      if (summary.reopened > 0) this.schedulePush();
+      return summary;
+    } catch (error) {
+      this.deps.logger.error({ mode, error: errorMessage(error) }, "history.reconcile_failed");
+      return null;
+    } finally {
+      this.reconcileRunning = false;
+    }
+  }
+
   private startLanes(): void {
     const { chatConcurrency, mediaConcurrency } = this.deps.config;
-    const lanes: Array<{ kinds: Lane; count: number; name: string }> = [
-      { kinds: ["message"], count: 1, name: "mensajes" },
-      { kinds: ["media"], count: mediaConcurrency, name: "medios" },
-      { kinds: ["backfill_chat"], count: chatConcurrency, name: "backfill" },
+    // Los mensajes van en lotes: el CoreClient agrupa los envíos concurrentes; de uno en uno cada
+    // mensaje esperaba el vaciado por tiempo (250 ms) y la cola avanzaba unos 4 mensajes por segundo.
+    const lanes: Array<{ kinds: Lane; count: number; name: string; batch: number }> = [
+      { kinds: ["message"], count: 1, name: "mensajes", batch: HISTORY_BATCH_MAX },
+      { kinds: ["media"], count: mediaConcurrency, name: "medios", batch: 1 },
+      { kinds: ["backfill_chat"], count: chatConcurrency, name: "backfill", batch: 1 },
     ];
     for (const lane of lanes) {
       for (let i = 1; i <= lane.count; i += 1) {
-        this.laneLoops.push(this.laneLoop(lane.kinds, `${lane.name}-${i}`));
+        this.laneLoops.push(this.laneLoop(lane.kinds, `${lane.name}-${i}`, lane.batch));
       }
     }
   }
 
-  private async laneLoop(kinds: Lane, name: string): Promise<void> {
+  private async laneLoop(kinds: Lane, name: string, batch: number): Promise<void> {
     let infraStreak = 0;
     while (this.running) {
       if (this.pause.paused) {
@@ -196,7 +262,7 @@ export class HistoryService {
       }
       let outcome: Outcome;
       try {
-        outcome = await this.processOne(kinds);
+        outcome = await this.processBatch(kinds, batch);
       } catch (error) {
         // Un fallo inesperado (p. ej. base cerrada al apagar) no debe tumbar el proceso.
         this.deps.logger.error({ lane: name, error: errorMessage(error) }, "history.lane_error");
@@ -205,7 +271,7 @@ export class HistoryService {
       if (outcome === "infra") {
         infraStreak += 1;
         this.deps.logger.warn({ lane: name, streak: infraStreak }, "history.lane_backoff");
-        await this.sleep(this.backoffFor(infraStreak));
+        await this.sleep(Math.min(this.backoffFor(infraStreak), LANE_INFRA_BACKOFF_MAX_MS));
       } else {
         infraStreak = 0;
         if (outcome === "idle") await this.sleep(1_000);
@@ -220,6 +286,23 @@ export class HistoryService {
   /** Lote de `messaging-history.set`. */
   captureSync(batch: HistoryBatch): void {
     const isOnDemand = batch.syncType === SYNC_TYPE_ON_DEMAND;
+    // Diagnóstico: qué trae cada lote (tipo, cobertura de chats, mensajes y si es el último).
+    this.deps.logger.info(
+      {
+        syncType: batch.syncType,
+        isLatest: batch.isLatest,
+        chats: batch.chats.length,
+        messages: batch.messages.length,
+        chatsWithMessages: new Set(batch.messages.map((m) => m.key.remoteJid ?? "")).size,
+        peerDataRequestSessionId: batch.peerDataRequestSessionId,
+      },
+      "history.batch_received",
+    );
+    if (isOnDemand && batch.peerDataRequestSessionId !== null && this.probeSessions.has(batch.peerDataRequestSessionId)) {
+      // Respuesta de una sonda: se empareja por sessionId y no se encola (no mueve cursores ni estado de chats).
+      this.answerOnDemand(batch.peerDataRequestSessionId, batch.messages);
+      return;
+    }
     if (!this.deps.config.enabled && !isOnDemand) return;
     if (this.store.getMeta("sync_started") === null) this.store.setMeta("sync_started", String(this.now()));
 
@@ -233,6 +316,15 @@ export class HistoryService {
     }
 
     if (isOnDemand) {
+      this.deps.logger.info(
+        {
+          syncType: batch.syncType,
+          peerDataRequestSessionId: batch.peerDataRequestSessionId,
+          messages: batch.messages.length,
+          remoteJids: [...new Set(batch.messages.map((m) => m.key.remoteJid ?? ""))].slice(0, 5),
+        },
+        "history.on_demand_response",
+      );
       // Los mensajes ya están encolados; ahora se despierta el backfill que esperaba esta respuesta.
       if (batch.peerDataRequestSessionId) this.answerOnDemand(batch.peerDataRequestSessionId, batch.messages);
     } else if (batch.isLatest) {
@@ -250,6 +342,18 @@ export class HistoryService {
   }
 
   /** Desconexión transitoria (no por cierre de sesión). Puede disparar la pausa automática. */
+  /** Conexión abierta: una pausa automática (no la manual) ya no aplica. */
+  noteConnected(): void {
+    if (this.pause.paused && this.pause.auto) {
+      this.deps.logger.info({}, "history.auto_resumed");
+      this.setPause({ paused: false, reason: null, auto: false });
+    }
+    // Los chats que se quedaron parciales por fallos (no por límite) vuelven a intentarse al reconectar.
+    const revived = this.store.reviveFailedBackfill(this.now());
+    if (revived > 0) this.deps.logger.info({ revived }, "history.partial_reopened");
+    this.schedulePush();
+  }
+
   noteDisconnect(): void {
     const reason = this.rateGuard.recordDisconnect();
     if (reason && this.deps.config.enabled && !this.pause.paused) {
@@ -277,8 +381,9 @@ export class HistoryService {
     this.store.ensureChat(jid, event.chatKind as ChatKind, event.chatDisplayName);
 
     const seconds = messageSeconds(message);
-    if (variant === "msg" && seconds > 0) {
-      // Solo mensajes con timestamp válido mueven el cursor de backfill.
+    // El cursor solo avanza con mensajes RECIBIDOS: un ancla de mensaje propio (fromMe) da respuestas vacías.
+    if (variant === "msg" && seconds > 0 && !message.key.fromMe) {
+      // Solo mensajes recibidos con timestamp válido mueven el cursor de backfill.
       const key = message.key;
       const keyJson = JSON.stringify({
         remoteJid: key.remoteJid,
@@ -326,7 +431,12 @@ export class HistoryService {
 
   /** Encola el backfill de todos los chats pendientes (idempotente por clave natural). */
   private enqueueBackfillForPending(): void {
-    for (const chat of this.store.chatsInState("pending")) {
+    // Más reciente primero: el historial de los chats con actividad reciente llega antes que el de los antiguos.
+    // Límite: solo los N más recientes se piden automáticamente. El resto se pide al abrir el chat (enqueueBackfillIfPending).
+    const pending = [...this.store.chatsInState("pending")]
+      .sort((x, y) => (y.oldestTs ?? 0) - (x.oldestTs ?? 0))
+      .slice(0, BACKFILL_AUTO_CHAT_LIMIT);
+    for (const chat of pending) {
       if (chat.oldestKey === null) {
         // Sin mensajes conocidos no hay cursor: no hay nada que pedir.
         this.store.setChatState(chat.jid, "complete");
@@ -349,7 +459,12 @@ export class HistoryService {
    * (ya encolada por captureSync) y decide si queda más historial.
    */
   private async backfillStep(item: QueueItem): Promise<void> {
-    const { chatJid } = JSON.parse(item.payload) as BackfillPayload;
+    const parsed = JSON.parse(item.payload) as BackfillPayload | ProbePayload;
+    if ("probe" in parsed) {
+      await this.probeStep(item, parsed.probe);
+      return;
+    }
+    const { chatJid } = parsed;
     const store = this.store;
     const chat = store.getChat(chatJid);
     if (!chat || chat.state === "complete") {
@@ -370,10 +485,26 @@ export class HistoryService {
     }
 
     const before = chat.oldestKey;
-    const key = JSON.parse(chat.oldestKey) as WAMessageKey;
+    // Con GATEWAY_HISTORY_PREFER_PN=true, un @lid con número conocido se pide por número. Por defecto se pide
+    // con el JID tal como llegó (comportamiento anterior; la ventaja de pedir por número no está medida).
+    const { requestJid, pnJid } = this.deps.config.preferPn
+      ? await resolveRequestJid(chatJid, (lid) => this.deps.net.resolvePn(lid))
+      : { requestJid: chatJid, pnJid: null };
+    if (pnJid !== null) {
+      this.deps.logger.info({ lid: maskJid(chatJid), pn: maskJid(pnJid) }, "history.identity_resolved");
+    }
+    const key = { ...(JSON.parse(chat.oldestKey) as WAMessageKey), remoteJid: requestJid };
     let sessionId: string;
     try {
-      sessionId = await this.deps.net.fetchOlder(key, chat.oldestTs * 1000, this.deps.config.blockSize);
+      // WhatsApp espera el cursor en SEGUNDOS: con milisegundos devuelve la ventana reciente (ya guardada) y
+      // el chat se marca completo sin historial. Medido: 1–2 mensajes en ms frente a 47–50 en segundos.
+      const unit = "s";
+      const cursorTs = unit === "s" ? chat.oldestTs : chat.oldestTs * 1000;
+      sessionId = await this.deps.net.fetchOlder(key, cursorTs, this.deps.config.blockSize);
+      this.deps.logger.info(
+        { chatJid, requestJid: maskJid(requestJid), cursorUnit: unit, cursorTs, blockSize: this.deps.config.blockSize, peerDataRequestSessionId: sessionId },
+        "history.on_demand_request",
+      );
     } catch (error) {
       const reason = this.rateGuard.recordWhatsAppStatus(whatsappStatusOf(error));
       if (reason) {
@@ -384,7 +515,19 @@ export class HistoryService {
     }
 
     const messages = await this.awaitOnDemand(sessionId);
-    const own = messages.filter((m) => m.key.remoteJid === chatJid);
+    // La respuesta ya está correlacionada con nuestra petición por sessionId. WhatsApp puede devolver los
+    // mensajes con el número de teléfono aunque pidamos el @lid: no se filtra por identificador. El cursor del
+    // chat pedido avanza con el mensaje más antiguo de la respuesta; si no, el chat parecería estancado.
+    const own = messages.filter((m) => messageSeconds(m) > 0 && !m.key.fromMe);
+    if (own.length > 0) {
+      const oldest = own.reduce((a, b) => (messageSeconds(b) < messageSeconds(a) ? b : a));
+      const seconds = messageSeconds(oldest);
+      store.advanceCursor(
+        chatJid,
+        JSON.stringify({ remoteJid: oldest.key.remoteJid, fromMe: oldest.key.fromMe ?? false, id: oldest.key.id, participant: oldest.key.participant ?? undefined }),
+        seconds,
+      );
+    }
     const after = store.getChat(chatJid);
     if (own.length === 0 || after === null || after.oldestKey === before) {
       store.setChatState(chatJid, "complete");
@@ -396,6 +539,71 @@ export class HistoryService {
 
     store.setChatState(chatJid, "importing");
     store.requeue(item.id, this.now() + this.pauseDelay());
+    this.schedulePush();
+  }
+
+  /** Encola una sonda controlada (probe.ts). Devuelve false si ya existía una con ese id. */
+  requestProbe(request: ProbeRequest): boolean {
+    const payload: ProbePayload = { probe: request };
+    const inserted = this.store.enqueue("backfill_chat", `probe|${request.id}`, payload, this.now());
+    this.schedulePush();
+    return inserted;
+  }
+
+  /**
+   * Una sonda: UNA petición ON_DEMAND con el JID y el cursor pedidos (cursor en segundos), espera su respuesta
+   * emparejada por sessionId y la registra. Sin reintentos (cada reintento sería otra petición a WhatsApp),
+   * sin cambiar cursores ni estado de chats, y con las mismas guardas de límite que el backfill.
+   */
+  private async probeStep(item: QueueItem, probe: ProbeRequest): Promise<void> {
+    const store = this.store;
+    const started = this.now();
+    this.deps.logger.info(
+      { probeId: probe.id, requestJid: maskJid(probe.jid), cursorUnit: "s", cursorTs: probe.cursorTs, cursorFromMe: probe.cursorFromMe, limit: probe.limit },
+      "history.probe_request",
+    );
+    let sessionId: string;
+    try {
+      sessionId = await this.deps.net.fetchOlder(probeCursorKey(probe), probe.cursorTs, probe.limit);
+    } catch (error) {
+      const reason = this.rateGuard.recordWhatsAppStatus(whatsappStatusOf(error));
+      if (reason) this.autoPause(`Pausa automática: ${reason}`);
+      this.deps.logger.warn({ probeId: probe.id, error: errorMessage(error) }, "history.probe_error");
+      store.complete(item.id);
+      this.schedulePush();
+      return;
+    }
+
+    this.probeSessions.add(sessionId);
+    let messages: WAMessage[];
+    try {
+      messages = await this.awaitOnDemand(sessionId);
+    } catch (error) {
+      this.deps.logger.warn({ probeId: probe.id, peerDataRequestSessionId: sessionId, error: errorMessage(error) }, "history.probe_error");
+      store.complete(item.id);
+      this.schedulePush();
+      return;
+    }
+
+    const seconds = messages.map(messageSeconds).filter((s) => s > 0);
+    const oldestTs = seconds.length > 0 ? Math.min(...seconds) : null;
+    const newestTs = seconds.length > 0 ? Math.max(...seconds) : null;
+    this.deps.logger.info(
+      {
+        probeId: probe.id,
+        peerDataRequestSessionId: sessionId,
+        requestJid: maskJid(probe.jid),
+        messages: messages.length,
+        oldestTs,
+        oldestAt: oldestTs === null ? null : new Date(oldestTs * 1000).toISOString(),
+        newestTs,
+        newestAt: newestTs === null ? null : new Date(newestTs * 1000).toISOString(),
+        responseMs: this.now() - started,
+        remoteJids: [...new Set(messages.map((m) => maskJid(m.key.remoteJid ?? "")))].slice(0, 5),
+      },
+      "history.probe_response",
+    );
+    store.complete(item.id);
     this.schedulePush();
   }
 
@@ -481,10 +689,21 @@ export class HistoryService {
 
     const sha256 = sha256Hex(bytes);
     const mimeType = payload.event.content.type === "media" ? payload.event.content.media.mimeType : "application/octet-stream";
-    const upload = await uploadMedia(
-      { core: this.deps.core, uploader: this.deps.uploader, sleep: this.sleep, partRetries: 3, retryBaseMs: 1_000 },
-      { bytes, sha256, mimeType },
-    );
+    const startedAt = this.now();
+    let upload: UploadResult;
+    try {
+      upload = await uploadMedia(
+        { core: this.deps.core, uploader: this.deps.uploader, sleep: this.sleep, partRetries: 3, retryBaseMs: 1_000 },
+        { bytes, sha256, mimeType },
+      );
+    } catch (error) {
+      // Diagnóstico: duración total de la subida fallida (todos sus reintentos). Sin URL ni datos del contacto.
+      this.deps.logger.warn(
+        { kind: item.kind, id: item.id, ms: this.now() - startedAt, error: errorMessage(error) },
+        "history.upload_failed",
+      );
+      throw error;
+    }
     const event = withMediaPatch(payload.event, { sha256, objectKey: upload.objectKey, fileSize: bytes.length, unavailableReason: null });
     await this.deps.core.postHistory(event);
     store.complete(item.id);
@@ -529,10 +748,29 @@ export class HistoryService {
   /*  Cola: despacho, reintentos y errores                               */
   /* ------------------------------------------------------------------ */
 
-  /** Reclama y procesa un elemento de los tipos indicados. Usado por los lanes y por los tests. */
+  /** Reclama y procesa un elemento de los tipos indicados. Usado por los tests. */
   async processOne(kinds: Lane): Promise<Outcome> {
-    const item = this.store.claim(kinds, this.now());
-    if (!item) return "idle";
+    return this.processBatch(kinds, 1);
+  }
+
+  /**
+   * Reclama hasta `size` elementos vencidos de los tipos indicados y los procesa a la vez. Un lote de
+   * mensajes deja que el CoreClient los envíe en un solo lote HTTP.
+   */
+  async processBatch(kinds: Lane, size: number): Promise<Outcome> {
+    const now = this.now();
+    const items: QueueItem[] = [];
+    for (let i = 0; i < size; i += 1) {
+      const item = this.store.claim(kinds, now);
+      if (!item) break;
+      items.push(item);
+    }
+    if (items.length === 0) return "idle";
+    const outcomes = await Promise.all(items.map((item) => this.processClaimed(item)));
+    return outcomes.includes("infra") ? "infra" : "processed";
+  }
+
+  private async processClaimed(item: QueueItem): Promise<Outcome> {
     try {
       switch (item.kind) {
         case "message": {
@@ -688,7 +926,12 @@ export class HistoryService {
 
   async pushProgress(): Promise<void> {
     try {
-      await this.deps.core.postProgress(this.progress());
+      const response = await this.deps.core.postProgress(this.progress());
+      // Sin esto, "Reanudar" llegaba a la app pero nunca se aplicaba en el gateway.
+      const action = response?.control;
+      if (action === "pause" || action === "resume" || action === "retry_failed") {
+        await this.control({ action });
+      }
     } catch (error) {
       this.deps.logger.warn({ error: errorMessage(error) }, "history.progress_post_failed");
     }

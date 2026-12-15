@@ -1,0 +1,174 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadHistoryConfig } from "../src/config";
+import type { HistoryCore } from "../src/protocol";
+import { InfraError } from "../src/protocol";
+import { createFetchUploader, uploadMedia } from "../src/history/media";
+import { makeHarness, syncBatch, waMessage } from "./helpers";
+
+/** Servidor local real: `hang` no responde nunca; si no, responde 200 con ETag y guarda el cuerpo recibido. */
+async function localServer(mode: "hang" | "ok") {
+  const received: Buffer[] = [];
+  const handler = (req: IncomingMessage, res: ServerResponse) => {
+    if (mode === "hang") {
+      req.resume();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      received.push(Buffer.concat(chunks));
+      res.writeHead(200, { etag: '"srv-etag"' });
+      res.end();
+    });
+  };
+  const server: Server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}/objeto`,
+    received,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/** Núcleo mínimo: plan en modo local con una sola URL (el PUT va al servidor de prueba). */
+function coreWithPlan(url: string) {
+  return {
+    planMedia: vi.fn(async () => ({
+      objectKey: "media/test/obj",
+      alreadyStored: false,
+      mode: "local",
+      uploadId: null,
+      partSize: null,
+      parts: [{ partNumber: 1, url, expiresAt: "2030-01-01T00:00:00.000Z" }],
+    })),
+    completeMedia: vi.fn(async () => undefined),
+    abortMedia: vi.fn(async () => undefined),
+  };
+}
+
+const BYTES = new Uint8Array([1, 2, 3, 4, 5]);
+
+describe("subida de medios: tiempo límite", () => {
+  let servers: Array<{ close: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => s.close()));
+    servers = [];
+    delete process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS;
+  });
+
+  it("(a) una subida que se cuelga se corta y queda como InfraError por timeout de subida", async () => {
+    const server = await localServer("hang");
+    servers.push(server);
+    const uploader = createFetchUploader(300);
+    const started = Date.now();
+
+    const error = await uploader.put(server.url, BYTES, "image/jpeg").catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InfraError);
+    expect((error as Error).message).toContain("timeout de subida tras 300 ms");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("(a) desde uploadMedia, el timeout sigue siendo InfraError (se reintenta sin gastar intento)", async () => {
+    const server = await localServer("hang");
+    servers.push(server);
+    const deps = {
+      core: coreWithPlan(server.url) as unknown as HistoryCore,
+      uploader: createFetchUploader(300),
+      sleep: async () => undefined,
+      partRetries: 0,
+      retryBaseMs: 1,
+    };
+
+    const error = await uploadMedia(deps, { bytes: BYTES, sha256: "abc", mimeType: "image/jpeg" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InfraError);
+    expect((error as Error).message).toContain("timeout de subida");
+  });
+
+  it("(a) en el servicio, un timeout deja el elemento pendiente sin consumir intentos", async () => {
+    const h = makeHarness();
+    // Timeout en todos los intentos de la parte (1 + 3 reintentos): el paso falla como infraestructura.
+    h.uploader.put.mockRejectedValue(new InfraError("timeout de subida tras 60000 ms"));
+    h.service.captureSync(
+      syncBatch({ messages: [waMessage({ id: "IMG", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } })] }),
+    );
+    await h.service.drain();
+    // El medio queda pendiente (no pasa a dead), sin completar la subida.
+    expect(h.store.queueCounts().pending).toBe(1);
+    expect(h.store.queueCounts().dead).toBe(0);
+    expect(h.core.completeMedia).not.toHaveBeenCalled();
+    // Cuando el almacenamiento responde, el mismo elemento termina bien.
+    h.uploader.put.mockResolvedValue({ etag: '"e-ok"' });
+    h.advance(10_000_000);
+    await h.service.drain();
+    expect(h.core.completeMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it("(b) una subida correcta no cambia: devuelve el ETag y envía los bytes tal cual", async () => {
+    const server = await localServer("ok");
+    servers.push(server);
+    const uploader = createFetchUploader(5_000);
+
+    const result = await uploader.put(server.url, BYTES, "image/jpeg");
+
+    expect(result).toEqual({ etag: '"srv-etag"' });
+    expect(server.received).toHaveLength(1);
+    expect(Array.from(server.received[0]!)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("(b) uploadMedia con servidor sano termina con uploaded: true y cierra sin abortar", async () => {
+    const server = await localServer("ok");
+    servers.push(server);
+    const core = coreWithPlan(server.url);
+    const deps = { core: core as unknown as HistoryCore, uploader: createFetchUploader(), sleep: async () => undefined, partRetries: 0, retryBaseMs: 1 };
+
+    const result = await uploadMedia(deps, { bytes: BYTES, sha256: "abc", mimeType: "image/jpeg" });
+
+    expect(result).toEqual({ objectKey: "media/test/obj", uploaded: true });
+    expect(core.abortMedia).not.toHaveBeenCalled();
+  });
+
+  it("(c) el valor por defecto es 60 000 ms y la variable de entorno lo sobreescribe", () => {
+    delete process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS;
+    expect(loadHistoryConfig().uploadTimeoutMs).toBe(60_000);
+
+    process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS = "2500";
+    expect(loadHistoryConfig().uploadTimeoutMs).toBe(2_500);
+  });
+
+  it("(c) un valor inválido o por debajo del mínimo (1000 ms) vuelve al valor por defecto", () => {
+    process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS = "500";
+    expect(loadHistoryConfig().uploadTimeoutMs).toBe(60_000);
+    process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS = "abc";
+    expect(loadHistoryConfig().uploadTimeoutMs).toBe(60_000);
+  });
+
+  it("(c) el corte real usa el valor de la variable: con 1000 ms, la subida colgada se corta en ~1 s", async () => {
+    process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS = "1000";
+    const server = await localServer("hang");
+    servers.push(server);
+    const uploader = createFetchUploader(loadHistoryConfig().uploadTimeoutMs);
+    const started = Date.now();
+
+    const error = await uploader.put(server.url, BYTES, "image/jpeg").catch((e: unknown) => e);
+
+    const elapsed = Date.now() - started;
+    expect(error).toBeInstanceOf(InfraError);
+    expect((error as Error).message).toContain("timeout de subida tras 1000 ms");
+    expect(elapsed).toBeGreaterThanOrEqual(900);
+    expect(elapsed).toBeLessThan(5_000);
+  });
+});
+
+beforeEach(() => {
+  delete process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS;
+});

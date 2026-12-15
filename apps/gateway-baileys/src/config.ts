@@ -15,10 +15,15 @@ import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type S
  * - GATEWAY_HISTORY_MAX_ATTEMPTS          Intentos por elemento antes de pasar a dead. Por defecto 5.
  * - GATEWAY_HISTORY_BACKOFF_BASE_MS       Base del backoff exponencial. Por defecto 2000.
  * - GATEWAY_HISTORY_BACKOFF_MAX_MS        Tope del backoff. Por defecto 900000 (15 min).
- * - GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS   Espera máxima de la respuesta ON_DEMAND. Por defecto 60000.
+ * - GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS   Espera máxima de la respuesta ON_DEMAND. Por defecto 120000.
  * - GATEWAY_HISTORY_MAX_MEDIA_MB          Tamaño máximo de un medio a descargar. Por defecto 100.
+ * - GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS     Tiempo máximo de cada PUT de subida de medio (mín. 1000). Al agotarse
+ *                                         cuenta como fallo de infraestructura. Por defecto 60000.
  * - GATEWAY_HISTORY_DISCONNECT_LIMIT      Desconexiones que disparan la pausa automática. Por defecto 3.
  * - GATEWAY_HISTORY_DISCONNECT_WINDOW_MS  Ventana para contar desconexiones. Por defecto 600000 (10 min).
+ * - GATEWAY_HISTORY_PREFER_PN             "true" pide el historial de un @lid por su número si el mapeo es conocido.
+ *                                         Por defecto: false (se pide con el JID tal como llegó).
+ *                                         Sin respaldo medido: ver docs/ux-review/experimentos/2026-12-15-identidad-lid-pn.md.
  *
  * Emparejamiento (D1):
  * - GATEWAY_PAIRING_CODE  Código de un solo uso generado en Canales. Al arrancar, si no hay configuración
@@ -42,9 +47,15 @@ export interface HistoryConfig {
   backoffBaseMs: number;
   backoffMaxMs: number;
   responseTimeoutMs: number;
+  /** Experimento H1: unidad del cursor de ON_DEMAND. "ms" (actual) o "s". */
+  cursorUnit: "ms" | "s";
   maxMediaBytes: number;
+  /** Tiempo máximo de cada PUT de subida de medio, en ms. */
+  uploadTimeoutMs: number;
   disconnectLimit: number;
   disconnectWindowMs: number;
+  /** Si true, un @lid con número conocido se pide por número (identity.ts). Por defecto false. */
+  preferPn: boolean;
 }
 
 export interface GatewayConfig {
@@ -111,10 +122,13 @@ export function loadHistoryConfig(): HistoryConfig {
     maxAttempts: parseIntEnv("GATEWAY_HISTORY_MAX_ATTEMPTS", 5, 1),
     backoffBaseMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_BASE_MS", 2_000, 1),
     backoffMaxMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_MAX_MS", 900_000, 1),
-    responseTimeoutMs: parseIntEnv("GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS", 60_000, 1_000),
+    responseTimeoutMs: parseIntEnv("GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS", 120_000, 1_000),
+    cursorUnit: process.env.GATEWAY_HISTORY_CURSOR_UNIT === "s" ? "s" : "ms",
     maxMediaBytes: parseIntEnv("GATEWAY_HISTORY_MAX_MEDIA_MB", 100, 1) * 1024 * 1024,
+    uploadTimeoutMs: parseIntEnv("GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS", 60_000, 1_000),
     disconnectLimit: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_LIMIT", 3, 1),
     disconnectWindowMs: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_WINDOW_MS", 600_000, 1_000),
+    preferPn: process.env.GATEWAY_HISTORY_PREFER_PN === "true",
   };
 }
 

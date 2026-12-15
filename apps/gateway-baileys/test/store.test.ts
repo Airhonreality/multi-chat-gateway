@@ -59,6 +59,17 @@ describe("HistoryStore (cola persistente)", () => {
     expect(again?.lastError).toBe("fallo de prueba");
   });
 
+  it("un elemento reprogramado pasa detrás de los que llevan más tiempo esperando", () => {
+    store.enqueue("backfill_chat", "b1", {}, 1000);
+    store.enqueue("backfill_chat", "b2", {}, 1000);
+    const first = store.claim(["backfill_chat"], 5000)!;
+    expect(first.naturalKey).toBe("b1");
+    store.requeue(first.id, 7000);
+    // b2 esperó desde 1000 y gana el turno; b1 vuelve a ser elegible a 7000.
+    expect(store.claim(["backfill_chat"], 7000)?.naturalKey).toBe("b2");
+    expect(store.claim(["backfill_chat"], 7000)?.naturalKey).toBe("b1");
+  });
+
   it("release no consume intento; requeue reinicia los intentos", () => {
     store.enqueue("backfill_chat", "b|1", { chatJid: "1" }, 1000);
     const first = store.claim(["backfill_chat"], 1000)!;

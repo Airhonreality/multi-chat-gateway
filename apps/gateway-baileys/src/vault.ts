@@ -35,18 +35,43 @@ export class SessionVault {
     }
   }
 
-  async snapshot(): Promise<void> {
+  /**
+   * Foto cifrada del directorio. Las llamadas se encolan: nunca hay dos lecturas/escrituras a la vez
+   * (creds.update, heartbeat y parado pueden solaparse). La escritura es atómica (temporal + rename),
+   * así un corte a mitad no deja el fichero cifrado truncado.
+   */
+  snapshot(): Promise<void> {
+    const run = this.queue.then(() => this.snapshotNow());
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private queue: Promise<void> = Promise.resolve();
+
+  private async snapshotNow(): Promise<void> {
     await fs.mkdir(this.dir, { recursive: true });
     const entries = await fs.readdir(this.dir);
     const bundle: Record<string, string> = {};
     for (const name of entries) {
       const full = path.join(this.dir, name);
-      const stat = await fs.stat(full);
-      if (stat.isFile()) {
-        bundle[name] = (await fs.readFile(full)).toString("base64");
+      try {
+        const stat = await fs.stat(full);
+        if (stat.isFile()) {
+          bundle[name] = (await fs.readFile(full)).toString("base64");
+        }
+      } catch (error) {
+        // Fichero borrado entre readdir y stat (Baileys borra claves usadas): se omite.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
     const ciphertext = encrypt(this.key, JSON.stringify(bundle));
-    await fs.writeFile(this.file, ciphertext);
+    const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
+    await fs.writeFile(tmp, ciphertext);
+    await fs.rename(tmp, this.file);
+  }
+
+  /** Borra la sesión guardada (p. ej. tras desvincular el dispositivo desde el teléfono). */
+  async clear(): Promise<void> {
+    await fs.rm(this.file, { force: true });
   }
 }

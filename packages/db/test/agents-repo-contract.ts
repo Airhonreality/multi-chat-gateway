@@ -34,7 +34,7 @@ function agente(nombre = "Asistente de pedidos", overrides: Partial<AgentDefinit
     modelo: { conexionId: "openrouter", rol: "generator", nombreModelo: "modelo-de-prueba" },
     instrucciones: "Responde con datos del pedido: {{entrada.texto}}",
     fuentes: [],
-    herramientas: ["mcp.buscar_pedido"],
+    herramientas: ["mcp.pedidos.buscar_pedido"],
     salida: [{ tipo: "si_no", nombre: "resuelto", descripcion: "", requerido: true }],
     maxPasos: 3,
     timeoutLlamadaMs: 10_000,
@@ -79,7 +79,7 @@ async function expectDbError(work: Promise<unknown>, patron: RegExp): Promise<vo
 }
 
 const TOOL_BUSCAR = {
-  toolId: "mcp.buscar_pedido",
+  toolId: "mcp.pedidos.buscar_pedido",
   inputSchema: { type: "object", properties: { numero: { type: "string", maxLength: 20 } }, required: ["numero"] },
   readOnly: true,
 };
@@ -214,20 +214,20 @@ export function agentsRepoContract(open: () => Promise<{ harness: AgentsHarness;
         secretRefs: [{ campo: "token", secreto: "mcp_pedidos_token" }],
         tools: [TOOL_BUSCAR],
       });
-      expect(saved.tools.map((t) => t.toolId)).toEqual(["mcp.buscar_pedido"]);
+      expect(saved.tools.map((t) => t.toolId)).toEqual(["mcp.pedidos.buscar_pedido"]);
 
       // Reemplazo: la herramienta anterior desaparece y se añade otra.
       const replaced = await repo.saveSource(orgA, {
         name: "pedidos_mcp",
         kind: "mcp",
         config: { transporte: "http", url: "https://mcp.example.test/pedidos" },
-        tools: [{ ...TOOL_BUSCAR, toolId: "mcp.estado_envio" }],
+        tools: [{ ...TOOL_BUSCAR, toolId: "mcp.pedidos.estado_envio" }],
       });
-      expect(replaced.tools.map((t) => t.toolId)).toEqual(["mcp.estado_envio"]);
+      expect(replaced.tools.map((t) => t.toolId)).toEqual(["mcp.pedidos.estado_envio"]);
       expect(replaced.source.id).toBe(saved.source.id);
 
       const loaded = await repo.getSource(orgA, "pedidos_mcp");
-      expect(loaded?.tools.map((t) => t.toolId)).toEqual(["mcp.estado_envio"]);
+      expect(loaded?.tools.map((t) => t.toolId)).toEqual(["mcp.pedidos.estado_envio"]);
     });
 
     it("fuentes: un id de herramienta que no corresponde al tipo de fuente se rechaza sin tocar lo guardado", async () => {

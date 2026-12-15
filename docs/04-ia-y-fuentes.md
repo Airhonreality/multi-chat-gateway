@@ -93,6 +93,7 @@ Dos capas, en orden:
 | Toda cifra monetaria en `replyText` coincide con un valor devuelto por `quote_preview` o `catalog_get` del mismo turno | `GROUNDING_AMOUNT` | block |
 | Toda cifra con unidad (m², piezas, días) coincide con un resultado de herramienta | `GROUNDING_QUANTITY` | block |
 | Ningún identificador de producto mencionado existe en el catálogo activo de la organización | `GROUNDING_PRODUCT` | block |
+| Toda afirmación de disponibilidad, existencia, stock, plazo o precio (léxico versionado en `ai/lexico-disponibilidad.ts`) comparte al menos un término de identificación con un resultado de herramienta del turno; preguntas y negaciones no cuentan | `UNSUPPORTED_AVAILABILITY` | block (reescritura única, luego escala) |
 | Términos prohibidos de la persona (lista versionada) | `POLICY_TERM` | block |
 | No se incluyen datos de otros contactos, teléfonos, direcciones internas ni notas | `PII_LEAK` | block |
 | Longitud dentro de `maxTextLength` del canal | `CHANNEL_LENGTH` | rewrite |

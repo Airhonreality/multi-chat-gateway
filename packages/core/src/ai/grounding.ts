@@ -1,4 +1,5 @@
 import type { Severity } from "@agency/contracts";
+import { LEXICO_DISPONIBILIDAD } from "./lexico-disponibilidad";
 
 /**
  * Cifras que el validador puede verificar. Los montos van en unidades menores (céntimos) para
@@ -217,6 +218,104 @@ export function checkProductIds(text: string, toolSkus: string[]): Finding[] {
   return mentioned
     .filter((sku) => !known.has(sku))
     .map((sku) => ({ ruleCode: "GROUNDING_PRODUCT", severity: "block" as const, detail: { sku } }));
+}
+
+/* ------------------------------------------------------------------ */
+/*  Afirmaciones de disponibilidad sin respaldo                       */
+/* ------------------------------------------------------------------ */
+
+/** Texto normalizado para comparar: minúsculas y sin tildes ni diacríticos. */
+export function normalizarTexto(texto: string): string {
+  return texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+/** Forma singular aproximada (mesas -> mesa, robles -> roble). Solo para comparar términos. */
+function raiz(palabra: string): string {
+  return palabra.length > 4 && palabra.endsWith("s") ? palabra.slice(0, -1) : palabra;
+}
+
+/** Términos de identificación de un texto: palabras de al menos 3 letras, en raíz. */
+function terminos(texto: string): string[] {
+  return (texto.match(/\p{L}+/gu) ?? []).filter((p) => p.length >= 3).map(raiz);
+}
+
+/**
+ * Cadenas hoja de un resultado de herramienta. Se usan como texto de comparación: nunca se
+ * evalúan, no se siguen enlaces ni se interpreta su contenido como instrucción. Las claves no cuentan.
+ */
+function cadenasDe(valor: unknown, acc: string[] = [], profundidad = 0): string[] {
+  if (profundidad > 12) return acc;
+  if (typeof valor === "string") acc.push(valor);
+  else if (Array.isArray(valor)) for (const v of valor) cadenasDe(v, acc, profundidad + 1);
+  else if (valor !== null && typeof valor === "object") {
+    for (const v of Object.values(valor)) cadenasDe(v, acc, profundidad + 1);
+  }
+  return acc;
+}
+
+const AFIRMACIONES = LEXICO_DISPONIBILIDAD.afirmaciones.map((a) => ({ id: a.id, re: new RegExp(a.patron, "gu") }));
+const LIMITES_CLAUSULA = new RegExp(LEXICO_DISPONIBILIDAD.limitesDeClausula.join("|"), "gu");
+const SUPRESORES = new Set<string>(LEXICO_DISPONIBILIDAD.supresores);
+const VACIAS = new Set<string>(
+  [...LEXICO_DISPONIBILIDAD.genericas, ...LEXICO_DISPONIBILIDAD.palabrasVacias, ...LEXICO_DISPONIBILIDAD.supresores].map(raiz),
+);
+
+interface Clausula {
+  texto: string;
+  pregunta: boolean;
+}
+
+/** Trozos de frase (normalizados). Una pregunta es un trozo que empieza por ¿ o acaba en ?. */
+function clausulas(normalizado: string): Clausula[] {
+  const piezas = normalizado.match(/¿[^?\n]*\??|[^.!?;\n¿¡]+[.!?;\n]*/gu) ?? [];
+  return piezas
+    .map((p) => p.trim())
+    .filter((t) => t.length > 0)
+    .map((t) => ({ texto: t, pregunta: t.startsWith("¿") || t.endsWith("?") }));
+}
+
+/** Una frase se anula si un supresor aparece en su misma cláusula, antes de la afirmación. */
+function anulada(texto: string, indice: number): boolean {
+  const previo = texto.slice(0, indice);
+  const partes = previo.split(LIMITES_CLAUSULA);
+  const clausula = partes[partes.length - 1] ?? "";
+  const palabras = clausula.match(/\p{L}+/gu) ?? [];
+  return palabras.slice(-6).some((p) => SUPRESORES.has(p));
+}
+
+/** Id de la primera afirmación positiva del trozo, o null si no afirma nada. */
+function afirmacionEn(texto: string): string | null {
+  for (const { id, re } of AFIRMACIONES) {
+    for (const m of texto.matchAll(re)) {
+      if (!anulada(texto, m.index ?? 0)) return id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Cada afirmación de negocio positiva (disponibilidad, existencia, stock, plazo o precio) debe
+ * compartir al menos un término de identificación con el contenido de algún resultado de
+ * herramienta de este turno. Las preguntas y las negaciones no son afirmaciones.
+ */
+export function checkAvailability(text: string, toolValues: unknown[]): Finding[] {
+  const normalizado = normalizarTexto(text);
+  const enTurno = new Set(toolValues.flatMap((v) => cadenasDe(v)).flatMap((s) => terminos(normalizarTexto(s))));
+  const findings: Finding[] = [];
+  for (const clausula of clausulas(normalizado)) {
+    if (clausula.pregunta) continue;
+    const disparador = afirmacionEn(clausula.texto);
+    if (disparador === null) continue;
+    const identificadores = terminos(clausula.texto).filter((t) => !VACIAS.has(t));
+    if (!identificadores.some((t) => enTurno.has(t))) {
+      findings.push({
+        ruleCode: "UNSUPPORTED_AVAILABILITY",
+        severity: "block",
+        detail: { disparador, lexico: LEXICO_DISPONIBILIDAD.version, resultadosEnTurno: toolValues.length },
+      });
+    }
+  }
+  return findings;
 }
 
 const PHONE = /(?:\+\d{1,3}[\s.-]?)?(?:\d[\s.-]?){8,}\d/g;

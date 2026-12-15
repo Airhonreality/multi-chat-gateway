@@ -6,7 +6,7 @@ import type { Finding, Figure } from "../ai/grounding";
 import type { TimerPort } from "../ai/ports";
 import type { ToolRegistry } from "../ai/tool-registry";
 import type { ToolContext } from "../ai/tools";
-import { hasBlock, validateDeterministic } from "../ai/validator";
+import { feedbackFor, hasBlock, validateDeterministic } from "../ai/validator";
 import type { Decision } from "../ai/policy";
 import { executeFlow, type FlowObserver, type FlowRunResult, type ToolInvocation } from "./execute";
 import type { FlowCatalog } from "./validate";
@@ -193,8 +193,10 @@ function esResultadoInterno(valor: unknown): valor is { figures: Figure[]; skus:
 }
 
 /**
- * Ejecuta el flujo y valida la respuesta del nodo final con el validador determinista de E9. Nunca
- * escribe en base de datos ni envía nada: la decisión y el despacho los hace el llamador.
+ * Ejecuta el flujo y valida la respuesta del nodo final con el validador determinista de E9. Si el
+ * validador bloquea por una afirmación de disponibilidad sin respaldo, el flujo se ejecuta una
+ * segunda y última vez con la realimentación (reescritura única, como E9). Un nuevo bloqueo escala
+ * en `decisionDeFlujo`. Nunca escribe en base de datos ni envía nada.
  */
 export async function ejecutarTurnoFlujo(input: TurnoFlujoInput): Promise<ResultadoTurnoFlujo> {
   let coste = BigInt(0);
@@ -202,18 +204,31 @@ export async function ejecutarTurnoFlujo(input: TurnoFlujoInput): Promise<Result
     coste += microUsd;
     await input.registrarCoste(microUsd);
   };
-  const ejecucion: FlowRunResult = await executeFlow(
-    { flow: input.flow, texto: input.texto, contexto: input.contexto },
-    {
-      llmPara: (agente) => new LlmMedido(input.llmPara(agente), input.pricing, registrar),
-      tools: input.tools,
-      toolContext: input.toolContext,
-      catalog: input.catalog,
-      clock: input.clock,
-      timers: input.timers,
-      observador: input.observador,
-    },
-  );
+  const ejecutar = (retroalimentacion: string | undefined): Promise<FlowRunResult> =>
+    executeFlow(
+      {
+        flow: input.flow,
+        texto: input.texto,
+        contexto: input.contexto,
+        ...(retroalimentacion !== undefined ? { retroalimentacion } : {}),
+      },
+      {
+        llmPara: (agente) => new LlmMedido(input.llmPara(agente), input.pricing, registrar),
+        tools: input.tools,
+        toolContext: input.toolContext,
+        catalog: input.catalog,
+        clock: input.clock,
+        timers: input.timers,
+        observador: input.observador,
+      },
+    );
+
+  let ejecucion = await ejecutar(undefined);
+  let evaluacion = evaluarEjecucion(ejecucion, input.validacion);
+  if (evaluacion.reescribible) {
+    ejecucion = await ejecutar(feedbackFor(evaluacion.hallazgos));
+    evaluacion = evaluarEjecucion(ejecucion, input.validacion);
+  }
 
   const llamadas = ejecucion.estado.llamadas;
   if (!ejecucion.ok) {
@@ -229,8 +244,7 @@ export async function ejecutarTurnoFlujo(input: TurnoFlujoInput): Promise<Result
     };
   }
 
-  const texto = ejecucion.respuesta[CAMPO_RESPUESTA];
-  if (typeof texto !== "string" || texto.trim() === "") {
+  if (evaluacion.replyText === null) {
     return {
       ok: false,
       fallo: { codigo: "FLOW_SIN_RESPUESTA", nodoId: ejecucion.nodoFinal, mensaje: `El nodo final no devuelve el campo ${CAMPO_RESPUESTA}` },
@@ -243,30 +257,47 @@ export async function ejecutarTurnoFlujo(input: TurnoFlujoInput): Promise<Result
     };
   }
 
-  // El validador compara la respuesta con todas las herramientas del turno, no solo las del último nodo.
-  const resultadosInternos = llamadas.filter((l) => l.ok && esResultadoInterno(l.valor)).map((l) => l.valor as { figures: Figure[]; skus: string[] });
-  const hallazgos = validateDeterministic({
-    reply: texto,
-    toolFigures: resultadosInternos.flatMap((r) => r.figures),
-    toolSkus: resultadosInternos.flatMap((r) => r.skus),
-    prohibitedTerms: input.validacion.prohibitedTerms,
-    maxTextLength: input.validacion.maxTextLength,
-    allowedDigits: input.validacion.allowedDigits,
-    internalNotes: input.validacion.internalNotes,
-    language: input.validacion.language,
-    staleAfterDays: input.validacion.staleAfterDays,
-  });
-
   return {
     ok: true,
     fallo: null,
-    replyText: texto,
-    hallazgos,
+    replyText: evaluacion.replyText,
+    hallazgos: evaluacion.hallazgos,
     recorrido: ejecucion.recorrido,
     llamadas,
     costeMicroUsd: coste,
     nodoFinal: ejecucion.nodoFinal,
   };
+}
+
+/**
+ * Valida la respuesta del nodo final de una ejecución. `reescribible` solo si hay un bloqueo por
+ * UNSUPPORTED_AVAILABILITY: los demás bloqueos siguen escalando sin reescritura.
+ */
+function evaluarEjecucion(
+  ejecucion: FlowRunResult,
+  validacion: ValidacionTurno,
+): { replyText: string | null; hallazgos: Finding[]; reescribible: boolean } {
+  if (!ejecucion.ok) return { replyText: null, hallazgos: [], reescribible: false };
+  const texto = ejecucion.respuesta[CAMPO_RESPUESTA];
+  if (typeof texto !== "string" || texto.trim() === "") return { replyText: null, hallazgos: [], reescribible: false };
+
+  // El validador compara la respuesta con todas las herramientas del turno, no solo las del último nodo.
+  const llamadas = ejecucion.estado.llamadas;
+  const resultadosInternos = llamadas.filter((l) => l.ok && esResultadoInterno(l.valor)).map((l) => l.valor as { figures: Figure[]; skus: string[] });
+  const hallazgos = validateDeterministic({
+    reply: texto,
+    toolFigures: resultadosInternos.flatMap((r) => r.figures),
+    toolSkus: resultadosInternos.flatMap((r) => r.skus),
+    toolValues: llamadas.filter((l) => l.ok).map((l) => l.valor),
+    prohibitedTerms: validacion.prohibitedTerms,
+    maxTextLength: validacion.maxTextLength,
+    allowedDigits: validacion.allowedDigits,
+    internalNotes: validacion.internalNotes,
+    language: validacion.language,
+    staleAfterDays: validacion.staleAfterDays,
+  });
+  const reescribible = hallazgos.some((f) => f.ruleCode === "UNSUPPORTED_AVAILABILITY" && f.severity === "block");
+  return { replyText: texto, hallazgos, reescribible };
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { Finding } from "./grounding";
 import {
+  checkAvailability,
   checkGrounding,
   checkLanguage,
   checkLength,
@@ -14,6 +15,11 @@ export interface DeterministicInput {
   /** Cifras devueltas por las herramientas de este turno. */
   toolFigures: Figure[];
   toolSkus: string[];
+  /**
+   * Resultados completos de las herramientas del turno que salieron bien. Se comparan como texto para
+   * UNSUPPORTED_AVAILABILITY: una afirmación de negocio necesita un término de algún resultado.
+   */
+  toolValues: unknown[];
   prohibitedTerms: string[];
   maxTextLength: number;
   allowedDigits: string[];
@@ -30,6 +36,7 @@ export function validateDeterministic(input: DeterministicInput): Finding[] {
   return [
     ...checkGrounding(input.reply, input.toolFigures, { staleAfterDays: input.staleAfterDays }),
     ...checkProductIds(input.reply, input.toolSkus),
+    ...checkAvailability(input.reply, input.toolValues),
     ...checkProhibitedTerms(input.reply, input.prohibitedTerms),
     ...checkPersonalData(input.reply, input.allowedDigits, input.internalNotes),
     ...checkLength(input.reply, input.maxTextLength),
@@ -45,9 +52,16 @@ export function hasBlock(findings: Finding[]): boolean {
 /** Texto de realimentación para la única reescritura. No repite el contenido del cliente. */
 export function feedbackFor(findings: Finding[]): string {
   const codes = [...new Set(findings.map((f) => f.ruleCode))].join(", ");
-  return [
+  const lineas = [
     `REESCRIBE. El borrador anterior no superó la validación (${codes}).`,
     "Usa solo cifras que aparezcan en resultados de herramientas, no ofrezcas descuentos ni plazos no verificados,",
     "y no incluyas datos personales ni internos.",
-  ].join(" ");
+  ];
+  if (findings.some((f) => f.ruleCode === "UNSUPPORTED_AVAILABILITY")) {
+    lineas.push(
+      "No afirmes disponibilidad, existencia, precios ni plazos que no estén en resultados de herramientas de esta conversación;",
+      "si no hay resultado, dilo y ofrece derivar a una persona.",
+    );
+  }
+  return lineas.join(" ");
 }

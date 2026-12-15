@@ -384,6 +384,7 @@ async function executeStages(
       reply: candidate.replyText,
       toolFigures,
       toolSkus: trace.flatMap((t) => t.result.skus),
+      toolValues: trace.map((t) => t.result),
       prohibitedTerms: config.persona.prohibitedTerms,
       maxTextLength: config.channelMaxTextLength,
       allowedDigits: ctx.allowedDigits,

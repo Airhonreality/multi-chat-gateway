@@ -43,6 +43,41 @@ export const GRUPOS: GrupoDef[] = [
           "pnpm agentes proveedores modelos openrouter --buscar claude --con-herramientas",
         ],
       },
+      {
+        nombre: "agregar",
+        posicionales: [],
+        opciones: [
+          { nombre: "preset", tipo: "valor", descripcion: "Proveedor: openrouter, deepseek, openai o personalizado." },
+          { nombre: "id", tipo: "valor", descripcion: "Identificador simple: minúsculas, números, - y _ (máximo 40)." },
+          { nombre: "nombre", tipo: "valor", descripcion: "Nombre visible (máximo 60 caracteres)." },
+          { nombre: "base-url", tipo: "valor", descripcion: "URL base. Solo con --preset personalizado (https, o http en localhost)." },
+          { nombre: "secreto", tipo: "valor", descripcion: "Secreto con la clave. Por defecto ai.<id>.api_key. Debe existir ya." },
+          { nombre: "reemplazar", tipo: "bandera", descripcion: "Sustituye la conexión si ya existe ese id." },
+        ],
+        descripcion: "Añade una conexión con un proveedor. No recibe la clave: si el secreto no existe, indica el comando para guardarla.",
+        ejemplos: [
+          "pnpm agentes proveedores agregar --preset openrouter --id openrouter --nombre OpenRouter",
+          "pnpm agentes proveedores agregar --preset personalizado --id local --nombre Local --base-url http://localhost:11434/v1 --secreto ai.local.api_key",
+        ],
+      },
+      {
+        nombre: "editar",
+        posicionales: ["id"],
+        opciones: [
+          { nombre: "nombre", tipo: "valor", descripcion: "Nuevo nombre visible." },
+          { nombre: "base-url", tipo: "valor", descripcion: "Nueva URL base. Solo conexiones personalizadas." },
+          { nombre: "activa", tipo: "valor", descripcion: "true: pasa a ser la conexión activa del motor (vacía los modelos). false: la desactiva." },
+        ],
+        descripcion: "Cambia solo lo indicado de una conexión. No toca la clave.",
+        ejemplos: ["pnpm agentes proveedores editar openrouter --nombre 'OpenRouter principal' --activa true"],
+      },
+      {
+        nombre: "quitar",
+        posicionales: ["id"],
+        opciones: [{ nombre: "confirmar", tipo: "bandera", descripcion: "Obligatoria. Sin ella no se quita nada." }],
+        descripcion: "Quita la conexión de los ajustes. Nunca borra el secreto de su clave.",
+        ejemplos: ["pnpm agentes proveedores quitar local --confirmar"],
+      },
     ],
   },
   {

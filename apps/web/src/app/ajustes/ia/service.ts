@@ -331,6 +331,128 @@ export async function saveAiSettings(deps: AiDeps, ctx: AiCtx, raw: Record<strin
   return { ok: true, value: next };
 }
 
+/*
+ * Gestión de conexiones desde la CLI (`pnpm agentes proveedores`). Solo tocan la referencia en
+ * app_settings: nunca reciben ni devuelven claves, y no borran secretos. La CLI comprueba antes que
+ * el secreto existe (lo guarda `pnpm secrets:set`).
+ */
+
+export type RegistroErrorCodigo = "EXISTE" | "NO_ENCONTRADA" | "LIMITE";
+
+export type RegistroResultado =
+  | { ok: true; connection: AiConnection; activa: boolean }
+  | { ok: false; codigo: RegistroErrorCodigo; error: string };
+
+export interface DatosConexionRegistro {
+  id: string;
+  name: string;
+  preset: AiPresetId;
+  baseUrl: string;
+  secretName: string;
+}
+
+export interface CambiosConexion {
+  name?: string;
+  baseUrl?: string;
+  /** true: la hace la conexión activa del motor. false: la quita de activa si lo era. */
+  activa?: boolean;
+}
+
+/** Añade una conexión, o la sustituye si `reemplazar` y ya existe el id. Conserva createdAt al sustituir. */
+export async function registrarConexion(
+  instance: AiInstancePort,
+  ctx: Pick<AiCtx, "membershipId">,
+  datos: DatosConexionRegistro & { reemplazar: boolean },
+  now: Date = new Date(),
+): Promise<RegistroResultado> {
+  const conexiones = await readAiConnections(instance);
+  const previa = conexiones.find((c) => c.id === datos.id);
+  if (previa && !datos.reemplazar) {
+    return { ok: false, codigo: "EXISTE", error: `Ya existe una conexión con id ${datos.id}. Usa --reemplazar para sustituirla.` };
+  }
+  if (!previa && conexiones.length >= AI_CONNECTIONS_MAX) {
+    return { ok: false, codigo: "LIMITE", error: `Ya hay ${AI_CONNECTIONS_MAX} conexiones. Quita una antes de añadir otra.` };
+  }
+  const connection: AiConnection = {
+    id: datos.id,
+    name: datos.name,
+    preset: datos.preset,
+    baseUrl: datos.baseUrl,
+    secretName: datos.secretName,
+    createdAt: previa?.createdAt ?? now.toISOString(),
+  };
+  const siguiente = previa ? conexiones.map((c) => (c.id === datos.id ? connection : c)) : [...conexiones, connection];
+  await instance.setSetting(AI_CONNECTIONS_KEY, { connections: siguiente }, ctx.membershipId);
+  // Si la conexión activa cambia de proveedor o de URL, los modelos elegidos ya no son válidos.
+  if (previa && (previa.preset !== connection.preset || previa.baseUrl !== connection.baseUrl)) {
+    if ((await readAiSettings(instance)).connectionId === connection.id) {
+      await vaciarModelos(instance, ctx);
+    }
+  }
+  return { ok: true, connection, activa: await esConexionActiva(instance, connection.id) };
+}
+
+/** Cambia nombre, URL base o activación de una conexión existente. Solo toca lo indicado. */
+export async function editarConexion(
+  instance: AiInstancePort,
+  ctx: Pick<AiCtx, "membershipId">,
+  connectionId: string,
+  cambios: CambiosConexion,
+): Promise<RegistroResultado> {
+  const conexiones = await readAiConnections(instance);
+  const previa = conexiones.find((c) => c.id === connectionId);
+  if (!previa) return { ok: false, codigo: "NO_ENCONTRADA", error: `No existe una conexión con id ${connectionId}.` };
+  const connection: AiConnection = {
+    ...previa,
+    name: cambios.name ?? previa.name,
+    baseUrl: cambios.baseUrl ?? previa.baseUrl,
+  };
+  if (connection.name !== previa.name || connection.baseUrl !== previa.baseUrl) {
+    await instance.setSetting(
+      AI_CONNECTIONS_KEY,
+      { connections: conexiones.map((c) => (c.id === connectionId ? connection : c)) },
+      ctx.membershipId,
+    );
+  }
+  if (cambios.activa === true) await cambiarActiva(instance, ctx, connectionId);
+  if (cambios.activa === false && (await esConexionActiva(instance, connectionId))) await cambiarActiva(instance, ctx, null);
+  return { ok: true, connection, activa: await esConexionActiva(instance, connectionId) };
+}
+
+/** Quita la conexión de la lista. Si era la activa, el motor vuelve al simulador. No toca el secreto. */
+export async function quitarConexion(
+  instance: AiInstancePort,
+  ctx: Pick<AiCtx, "membershipId">,
+  connectionId: string,
+): Promise<RegistroResultado> {
+  const conexiones = await readAiConnections(instance);
+  const previa = conexiones.find((c) => c.id === connectionId);
+  if (!previa) return { ok: false, codigo: "NO_ENCONTRADA", error: `No existe una conexión con id ${connectionId}.` };
+  await instance.setSetting(
+    AI_CONNECTIONS_KEY,
+    { connections: conexiones.filter((c) => c.id !== connectionId) },
+    ctx.membershipId,
+  );
+  if (await esConexionActiva(instance, connectionId)) await cambiarActiva(instance, ctx, null);
+  return { ok: true, connection: previa, activa: false };
+}
+
+async function esConexionActiva(instance: AiInstancePort, connectionId: string): Promise<boolean> {
+  return (await readAiSettings(instance)).connectionId === connectionId;
+}
+
+/** Fija la conexión activa. Los modelos se vacían: pertenecen a la lista del proveedor anterior. */
+async function cambiarActiva(instance: AiInstancePort, ctx: Pick<AiCtx, "membershipId">, connectionId: string | null): Promise<void> {
+  const ajustes = await readAiSettings(instance);
+  if (ajustes.connectionId === connectionId) return;
+  await instance.setSetting(AI_SETTING_KEY, { ...ajustes, connectionId, models: { ...EMPTY_AI_MODELS } }, ctx.membershipId);
+}
+
+async function vaciarModelos(instance: AiInstancePort, ctx: Pick<AiCtx, "membershipId">): Promise<void> {
+  const ajustes = await readAiSettings(instance);
+  await instance.setSetting(AI_SETTING_KEY, { ...ajustes, models: { ...EMPTY_AI_MODELS } }, ctx.membershipId);
+}
+
 async function findConnection(deps: AiDeps, connectionId: string): Promise<{ ok: true; value: AiConnection } | { ok: false; error: string }> {
   const connections = await readAiConnections(deps.instance);
   const found = connections.find((c) => c.id === connectionId);

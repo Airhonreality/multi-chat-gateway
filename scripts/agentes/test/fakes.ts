@@ -20,6 +20,15 @@ import type {
 } from "../../../packages/core/src/agents-admin/ports";
 import { contentHash } from "../../../packages/core/src/agents-admin/hash";
 import type { Dependencias, ProveedoresPort } from "../contexto";
+import {
+  editarConexion,
+  quitarConexion,
+  readAiConnections,
+  readAiSettings,
+  registrarConexion,
+  type AiInstancePort,
+} from "../../../apps/web/src/app/ajustes/ia/service";
+import { AI_CONNECTIONS_KEY, AI_SETTING_KEY, type AiConnection } from "../../../apps/web/src/app/ajustes/ia/profiles";
 
 let secuencia = 0;
 const nuevoId = (prefijo: string) => `${prefijo}-${++secuencia}`;
@@ -157,24 +166,55 @@ export function descubrimientoFalso(
   };
 }
 
-export function proveedoresFalsos(opciones: { fallaProbar?: boolean } = {}): ProveedoresPort & { probadas: string[] } {
+/** Instancia de ajustes en memoria: mismo contrato que InstanceRepository para los ajustes de IA. */
+export function instanciaEnMemoria(inicial: Record<string, unknown> = {}) {
+  const mapa = new Map<string, unknown>(Object.entries(inicial));
+  return {
+    mapa,
+    getSetting: async <T = unknown>(clave: string): Promise<T | null> => (mapa.has(clave) ? (structuredClone(mapa.get(clave)) as T) : null),
+    setSetting: async (clave: string, valor: unknown): Promise<void> => {
+      mapa.set(clave, structuredClone(valor));
+    },
+    addAiProfiles: async (): Promise<void> => undefined,
+  };
+}
+
+/**
+ * Proveedores falsos. Las conexiones y los ajustes viven en una instancia en memoria y las acciones de
+ * gestión usan la lógica real del servicio (registrarConexion, editarConexion, quitarConexion).
+ * Por defecto hay una conexión "openrouter" activa, con el secreto "ai.openrouter.api_key" guardado.
+ * `secretos` lista los nombres de secreto que existen: nunca guarda valores.
+ */
+export function proveedoresFalsos(
+  opciones: { fallaProbar?: boolean; conexiones?: AiConnection[]; activa?: string | null; secretos?: string[] } = {},
+): ProveedoresPort & { probadas: string[]; secretos: Set<string>; instancia: ReturnType<typeof instanciaEnMemoria> } {
   const probadas: string[] = [];
+  const secretos = new Set<string>(opciones.secretos ?? ["ai.openrouter.api_key"]);
+  const conexionesIniciales: AiConnection[] = opciones.conexiones ?? [
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      preset: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      secretName: "ai.openrouter.api_key",
+      createdAt: "2026-12-15T00:00:00.000Z",
+    },
+  ];
+  const activa = opciones.activa === undefined ? "openrouter" : opciones.activa;
+  const instancia = instanciaEnMemoria({
+    [AI_CONNECTIONS_KEY]: { connections: conexionesIniciales },
+    [AI_SETTING_KEY]: { connectionId: activa, models: { analyzer: null, generator: null, validator: null }, dailyBudgetUsd: 5 },
+  });
+  const ctx = { membershipId: "membresia-prueba" };
   return {
     probadas,
+    secretos,
+    instancia,
     async conexiones() {
-      return [
-        {
-          id: "openrouter",
-          name: "OpenRouter",
-          preset: "openrouter",
-          baseUrl: "https://openrouter.ai/api/v1",
-          secretName: "ai.openrouter.api_key",
-          createdAt: "2026-12-15T00:00:00.000Z",
-        },
-      ];
+      return readAiConnections(instancia as unknown as AiInstancePort);
     },
     async ajustes() {
-      return { connectionId: "openrouter", models: { analyzer: null, generator: null, validator: null }, dailyBudgetUsd: 5 };
+      return readAiSettings(instancia as unknown as AiInstancePort);
     },
     async probar(conexionId) {
       probadas.push(conexionId);
@@ -190,6 +230,18 @@ export function proveedoresFalsos(opciones: { fallaProbar?: boolean } = {}): Pro
           { id: "vendor/modelo-simple", name: "Simple", contextLength: null, inputUsdPerMTok: null, outputUsdPerMTok: null, supportsTools: false },
         ],
       };
+    },
+    async secretoExiste(nombre) {
+      return secretos.has(nombre);
+    },
+    async agregar(datos) {
+      return registrarConexion(instancia as unknown as AiInstancePort, ctx, datos);
+    },
+    async editar(conexionId, cambios) {
+      return editarConexion(instancia as unknown as AiInstancePort, ctx, conexionId, cambios);
+    },
+    async quitar(conexionId) {
+      return quitarConexion(instancia as unknown as AiInstancePort, ctx, conexionId);
     },
   };
 }

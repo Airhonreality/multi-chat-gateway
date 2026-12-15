@@ -12,12 +12,19 @@ import { createLiveContainer } from "../../packages/db/src/live-container";
 import { parseMasterKey } from "../../packages/db/src/secrets-crypto";
 import { createMcpDiscovery } from "../../packages/mcp-client/src/descubrimiento";
 import {
+  editarConexion,
   listSavedConnectionModels,
   probeSavedConnection,
+  quitarConexion,
   readAiConnections,
   readAiSettings,
+  registrarConexion,
   type AiDeps,
+  type CambiosConexion,
+  type DatosConexionRegistro,
+  type RegistroResultado,
 } from "../../apps/web/src/app/ajustes/ia/service";
+export type { CambiosConexion, DatosConexionRegistro, RegistroResultado } from "../../apps/web/src/app/ajustes/ia/service";
 import type { AiConnection, AiSettings } from "../../apps/web/src/app/ajustes/ia/profiles";
 import { CliError, EXIT, ocultarValores } from "./cli";
 import { comandosPermitidosDesde, resolverConfigMcp } from "./mcp-config";
@@ -34,6 +41,12 @@ export interface ProveedoresPort {
   ajustes(): Promise<AiSettings>;
   probar(conexionId: string, modelo?: string): Promise<ResultadoProveedor>;
   modelos(conexionId: string): Promise<{ ok: true; modelos: ProviderModel[]; nombre: string } | { ok: false; error: string }>;
+  /** Si el secreto existe y no está revocado. Nunca lee su valor. */
+  secretoExiste(nombre: string): Promise<boolean>;
+  agregar(datos: DatosConexionRegistro & { reemplazar: boolean }): Promise<RegistroResultado>;
+  editar(conexionId: string, cambios: CambiosConexion): Promise<RegistroResultado>;
+  /** Quita la conexión de ai_connections. No borra el secreto. */
+  quitar(conexionId: string): Promise<RegistroResultado>;
 }
 
 export interface Dependencias {
@@ -89,6 +102,10 @@ function proveedoresDesde(ai: AiDeps, ctx: { organizationId: string; membershipI
       const r = await listSavedConnectionModels(ai, ctx, conexionId);
       return r.ok ? { ok: true, modelos: r.models, nombre: r.connectionName } : r;
     },
+    secretoExiste: async (nombre) => (await ai.secrets.meta({ organizationId: ctx.organizationId, name: nombre })) !== null,
+    agregar: (datos) => registrarConexion(ai.instance, ctx, datos),
+    editar: (conexionId, cambios) => editarConexion(ai.instance, ctx, conexionId, cambios),
+    quitar: (conexionId) => quitarConexion(ai.instance, ctx, conexionId),
   };
 }
 

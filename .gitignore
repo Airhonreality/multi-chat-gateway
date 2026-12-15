@@ -50,3 +50,13 @@ apps/gateway-baileys/sim/.seed.json
 
 # Base PGlite local del lanzador (datos de la app, no versionar)
 .pglite-data/
+
+# Datos locales sensibles y copias de seguridad (añadido 2026-12-15)
+apps/gateway-baileys/data/
+apps/web/data/
+.pglite-data*/
+.backup-*/
+apps/*/.backup-*/
+scripts/launcher/.backup-*/
+*.sqlite-wal
+*.sqlite-shm

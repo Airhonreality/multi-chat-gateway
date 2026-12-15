@@ -76,6 +76,8 @@ ________________________________________________________________________
 
 ### T3 — Aprobar o editar un borrador de la IA que requiere aprobación
 
+> **Disponibilidad:** parcial. Hoy solo se puede aprobar o rechazar; editar el borrador llega con WS-B. Si el participante no encuentra la edición, anotarlo como error de la tarea.
+
 **¿Completó la tarea sin ayuda?** ☐ Sí ☐ No
 
 **Errores observados:**
@@ -112,6 +114,8 @@ ________________________________________________________________________
 
 ### T5 — Encontrar un cliente con Cmd+K y mover su etapa en el pipeline
 
+> **Disponibilidad:** parcial. La etapa solo se cambia desde Cmd+K; el panel de contexto no tiene botón hasta WS-B.
+
 **¿Completó la tarea sin ayuda?** ☐ Sí ☐ No
 
 **Errores observados:**
@@ -130,6 +134,8 @@ ________________________________________________________________________
 
 ### T6 — Crear una cotización desde una conversación
 
+> **Disponibilidad:** no disponible en esta versión. No se ejecuta; anotar "N/A" en el registro.
+
 **¿Completó la tarea sin ayuda?** ☐ Sí ☐ No
 
 **Errores observados:**
@@ -147,6 +153,8 @@ ________________________________________________________________________
 ---
 
 ### T7 — Entender por qué la IA escaló una conversación
+
+> **Disponibilidad:** parcial, solo indicador de modo. El motivo completo del escalado no se muestra en esta versión.
 
 **¿Completó la tarea sin ayuda?** ☐ Sí ☐ No
 

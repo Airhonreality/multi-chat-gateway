@@ -1,0 +1,84 @@
+{
+  "formato": "exportacion-conversaciones",
+  "version": 1,
+  "generadoEn": "2026-12-15T12:00:00.000Z",
+  "zonaHoraria": "America/Bogota",
+  "conversaciones": 2,
+  "mensajesOmitidos": {
+    "emptyText": 3,
+    "systemNotices": 2
+  },
+  "mensajes": [
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000001",
+      "contacto": "Cliente ficticio A",
+      "fecha": "2026-12-10",
+      "hora": "09:00:00",
+      "instante": "2026-12-10T14:00:00.000Z",
+      "enviadoPor": "operador",
+      "tipo": "texto",
+      "texto": "Respuesta ficticia del operador 1"
+    },
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000001",
+      "contacto": "Cliente ficticio A",
+      "fecha": "2026-12-10",
+      "hora": "09:07:00",
+      "instante": "2026-12-10T14:07:00.000Z",
+      "enviadoPor": "operador",
+      "tipo": "texto",
+      "texto": "Respuesta ficticia del operador 2"
+    },
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000001",
+      "contacto": "Cliente ficticio A",
+      "fecha": "2026-12-10",
+      "hora": "09:14:00",
+      "instante": "2026-12-10T14:14:00.000Z",
+      "enviadoPor": "contacto",
+      "tipo": "texto",
+      "texto": "Mensaje ficticio del cliente 1"
+    },
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000001",
+      "contacto": "Cliente ficticio A",
+      "fecha": "2026-12-10",
+      "hora": "09:21:00",
+      "instante": "2026-12-10T14:21:00.000Z",
+      "enviadoPor": "contacto",
+      "tipo": "texto",
+      "texto": "Mensaje ficticio del cliente 2"
+    },
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000002",
+      "contacto": "Cliente ficticio B",
+      "fecha": "2026-12-10",
+      "hora": "09:28:00",
+      "instante": "2026-12-10T14:28:00.000Z",
+      "enviadoPor": "operador",
+      "tipo": "nota_de_voz",
+      "texto": "",
+      "transcripcion": ""
+    },
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000002",
+      "contacto": "Cliente ficticio B",
+      "fecha": "2026-12-10",
+      "hora": "09:35:00",
+      "instante": "2026-12-10T14:35:00.000Z",
+      "enviadoPor": "operador",
+      "tipo": "imagen",
+      "texto": "Leyenda ficticia de la imagen"
+    },
+    {
+      "conversacionId": "b1000000-0000-4000-8000-000000000002",
+      "contacto": "Cliente ficticio B",
+      "fecha": "2026-12-10",
+      "hora": "09:42:00",
+      "instante": "2026-12-10T14:42:00.000Z",
+      "enviadoPor": "operador",
+      "tipo": "texto",
+      "texto": "Respuesta ficticia del operador 3"
+    }
+  ]
+}

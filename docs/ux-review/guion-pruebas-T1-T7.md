@@ -19,8 +19,39 @@
 | **T3** | Aprobar o editar un borrador de la IA que requiere aprobación | Participante identifica un borrador pendiente, lo revisa y lo aprueba o lo edita antes de enviar. |
 | **T4** | Recuperarse de un envío fallido | Participante identifica un mensaje con estado "fallido", reintenta el envío y verifica que cambie a "enviado". |
 | **T5** | Encontrar un cliente con Cmd+K y mover su etapa en el pipeline | Participante usa Cmd+K para buscar un cliente, abre su conversación y cambia su etapa en el panel de contexto. |
-| **T6** | Crear una cotización desde una conversación | Participante crea una cotización desde la conversación activa, agrega ítems y la envía. |
-| **T7** | Entender por qué la IA escaló una conversación | Participante identifica una conversación escalada y encuentra el motivo del escalado en el panel de contexto o indicador de IA. |
+| **T6** | Crear una cotización desde una conversación *(no disponible en esta versión)* | Participante crea una cotización desde la conversación activa, agrega ítems y la envía. |
+| **T7** | Entender por qué la IA escaló una conversación *(parcial: solo indicador)* | Participante identifica una conversación escalada y encuentra el motivo del escalado en el panel de contexto o indicador de IA. |
+
+### Disponibilidad de cada tarea en esta versión
+
+Cada tarea indica qué ruta existe hoy en la interfaz. Los criterios de éxito de la tabla anterior no cambian; solo cambia lo que el participante puede encontrar.
+
+| Tarea | Ruta que existe en esta versión | Estado |
+|-------|---------------------------------|--------|
+| T0 | Canales › alta de WhatsApp (Conectar, Escanear QR, Listo) › Fuentes › Sincronizar | Disponible |
+| T1 | Bandeja › conversación del lead › campo de respuesta › Enviar | Disponible |
+| T2 | Bandeja › cabecera de la conversación › Activar IA / Pasar a humano | Disponible |
+| T3 | Bandeja › conversación con borrador pendiente › Aprobar / Rechazar | Parcial: **editar el borrador no existe** hoy. Lo implementa WS-B (CG-10). Hasta entonces el participante solo puede aprobar o rechazar. |
+| T4 | Bandeja › mensaje con estado Fallido › Reintentar | Disponible |
+| T5 | Cmd+K (Ctrl+K) › buscar el cliente › abrir su conversación | Parcial: **cambiar la etapa solo existe desde Cmd+K**. El panel de contexto muestra la etapa, pero sin botón. Lo implementa WS-B (CG-24). |
+| T6 | — | **No disponible en esta versión.** No hay ruta para crear cotizaciones desde la conversación. Excluida de la métrica de éxito hasta que exista (plan maestro, P2). |
+| T7 | Bandeja › conversación en modo IA o humano › indicador de modo | **Parcial: solo indicador.** El indicador muestra el modo, pero el motivo completo del escalado no se muestra. El motivo llega con CG-11 (WS-B); si no se completa, queda como excepción. |
+
+### T3 — Aprobar o editar un borrador (disponibilidad parcial)
+
+**Ruta hoy:** Bandeja › conversación con "Borrador pendiente de aprobación" › **Aprobar**. La edición del borrador es la parte que WS-B implementa (CG-10). Si el participante busca editar y no puede, se anota como error de la tarea, no como fallo del guion.
+
+### T5 — Encontrar un cliente y cambiar su etapa (disponibilidad parcial)
+
+**Ruta hoy:** Cmd+K › escribir el nombre › abrir la conversación › cambiar la etapa desde la paleta. El panel de contexto debe ganar un botón para cambiar la etapa (CG-24, WS-B); hasta entonces el participante no lo encontrará allí.
+
+### T6 — Crear una cotización (no disponible)
+
+**Estado:** no disponible en esta versión. No se programa ni se observa. Se mantiene en la tabla para que el registro de observaciones tenga la fila, pero no cuenta para la aprobación de T1 a T7 hasta que exista la funcionalidad.
+
+### T7 — Motivo del escalado (parcial: solo indicador)
+
+**Ruta hoy:** indicador de modo en la cabecera de la conversación. El motivo completo de la intervención de la IA queda fuera de esta versión (excepción P2 del plan maestro); si WS-B lo muestra (CG-11), la tarea pasa a completa.
 
 ### T0 — Conectar WhatsApp y sincronizar desde cero
 
@@ -34,9 +65,9 @@
 
 **Pasos:**
 1. Abrir **Canales** sin ayuda y localizar el alta de WhatsApp.
-2. Paso 1 "Conectar": generar el comando de arranque y copiarlo con el botón "Copiar comando".
-3. Ejecutar el comando en el equipo donde debe quedar conectado WhatsApp.
-4. Paso 2 "Escanear QR": escanear el código desde el teléfono (WhatsApp › Dispositivos vinculados › Vincular un dispositivo). Si el código caduca, usar "Actualizar QR".
+2. Paso 1 "Conectar WhatsApp": pulsar el botón **Conectar WhatsApp**. La app arranca WhatsApp sola; el botón muestra "Arrancando WhatsApp…" mientras tanto. No hay que escribir ni pegar nada.
+3. Esperar a que aparezca el código QR en el propio asistente (en el mismo ordenador donde debe quedar conectado WhatsApp).
+4. Paso 2 "Escanear QR": escanear el código desde el teléfono (WhatsApp › Dispositivos vinculados › Vincular un dispositivo). Si el código no aparece o caduca, usar "Volver a arrancar WhatsApp" o "Actualizar QR".
 5. Paso 3 "Listo": comprobar el estado, el último latido y la última sincronización.
 6. Ir a **Fuentes** y pulsar **Sincronizar** en la fila (o **Sincronizar todo**). La fila debe pasar por "Sincronizando…" y terminar en "Listo".
 

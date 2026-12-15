@@ -1,35 +1,70 @@
 /*
- * Proveedores y perfiles de modelo de IA que ofrece la pantalla (docs/05, F4 ítem 1). Los nombres de
- * modelo coinciden con DEFAULT_MODELS de packages/llm-provider; si cambian allí, cambian aquí.
- * Solo Anthropic está implementado: el resto se muestra como pendiente.
+ * Modelo de datos de los ajustes de IA (docs/decisions/e14-agentes-mcp.md, sección 1).
+ *
+ * - Una conexión = un proveedor: nombre, preset (openrouter | deepseek | openai | personalizado), URL
+ *   base y referencia al secreto `ai.<id>.api_key`. La clave nunca está en este modelo.
+ * - Ningún nombre de modelo está fijado en el código: los modelos se eligen de la lista que devuelve
+ *   el proveedor (`listModels`). Por eso no hay nombres de modelo aquí.
+ * - Los ajustes activos (conexión elegida, modelo por etapa y presupuesto) viven en `app_settings`.
  */
-export const AI_PROVIDERS = [
-  { value: "anthropic", label: "Anthropic", available: true },
-  { value: "deepseek", label: "DeepSeek (pendiente: sin adaptador, ver docs/decisions/e9-motor-ia.md)", available: false },
-] as const;
 
-export type AiProvider = (typeof AI_PROVIDERS)[number]["value"];
-
-export const AI_PROFILES = {
-  equilibrado: {
-    label: "Equilibrado: Haiku para analizar y validar, Sonnet para redactar",
-    models: { analyzer: "claude-haiku-5-5", generator: "claude-sonnet-5-5", validator: "claude-haiku-5-5" },
-  },
-  economico: {
-    label: "Económico: Haiku en todas las etapas",
-    models: { analyzer: "claude-haiku-5-5", generator: "claude-haiku-5-5", validator: "claude-haiku-5-5" },
-  },
+/** Presets de proveedor. La URL base es fija para los presets; `personalizado` la pide el operador. */
+export const AI_PRESETS = {
+  openrouter: { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com" },
+  openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  personalizado: { label: "Personalizado (compatible con OpenAI)", baseUrl: null },
 } as const;
 
-export type AiProfile = keyof typeof AI_PROFILES;
+export const AI_PRESET_IDS = ["openrouter", "deepseek", "openai", "personalizado"] as const;
 
-export const AI_SETTING_KEY = "ai";
+export type AiPresetId = (typeof AI_PRESET_IDS)[number];
+
+/** Etapas del motor que reciben un modelo. Coinciden con los roles de LLMPort. */
+export const AI_ROLES = ["analyzer", "generator", "validator"] as const;
+
+export type AiRole = (typeof AI_ROLES)[number];
+
+export const AI_ROLE_LABELS: Record<AiRole, string> = {
+  analyzer: "Analizar",
+  generator: "Redactar",
+  validator: "Validar",
+};
+
+export type AiModels = Record<AiRole, string | null>;
+
+export const EMPTY_AI_MODELS: AiModels = { analyzer: null, generator: null, validator: null };
+
+export interface AiConnection {
+  id: string;
+  name: string;
+  preset: AiPresetId;
+  baseUrl: string;
+  /** Nombre lógico del secreto en la tabla `secrets` (ver aiConnectionSecretName). */
+  secretName: string;
+  createdAt: string;
+}
 
 export interface AiSettings {
-  provider: AiProvider;
-  profile: AiProfile;
-  /** Presupuesto diario de IA en USD. Se inyecta en el núcleo en cada ejecución (apps/web/src/lib/ai-config.ts). */
+  /** Conexión activa para el motor de IA. null = sin conexión: el motor usa el simulador. */
+  connectionId: string | null;
+  /** Modelo elegido por etapa, de la lista de la conexión activa. */
+  models: AiModels;
+  /** Presupuesto diario de IA en USD. Se inyecta en el núcleo en cada ejecución (lib/ai-config.ts). */
   dailyBudgetUsd: number;
 }
 
-export const DEFAULT_AI_SETTINGS: AiSettings = { provider: "anthropic", profile: "equilibrado", dailyBudgetUsd: 5 };
+export const AI_SETTING_KEY = "ai";
+export const AI_CONNECTIONS_KEY = "ai_connections";
+export const AI_CONNECTIONS_MAX = 10;
+
+export const DEFAULT_AI_SETTINGS: AiSettings = {
+  connectionId: null,
+  models: { ...EMPTY_AI_MODELS },
+  dailyBudgetUsd: 5,
+};
+
+/** Nombre del secreto de una conexión: `ai.<id>.api_key`. El id es un UUID generado en el servidor. */
+export function aiConnectionSecretName(connectionId: string): string {
+  return `ai.${connectionId}.api_key`;
+}

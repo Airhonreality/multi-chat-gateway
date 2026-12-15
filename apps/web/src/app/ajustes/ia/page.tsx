@@ -1,17 +1,18 @@
 import { redirect } from "next/navigation";
 import { adminGate } from "@/lib/secrets/admin";
-import { SecretForm } from "@/lib/secrets/secret-form";
+import { resolveAiAdapterFor } from "@/lib/ai/adapter";
 import { Shell } from "@/app/ajustes/shell";
-import { aiKeyAction } from "./actions";
-import { AiSettingsForm } from "./forms";
-import { readAiSettings } from "./service";
-import { AI_PROFILES } from "./profiles";
+import { AI_PRESETS, AI_ROLE_LABELS, AI_ROLES } from "./profiles";
+import { readAiConnections, readAiSettings } from "./service";
+import { ConnectionList, NewConnectionForm } from "./connection-forms";
+import { ModelsPanel } from "./models-panel";
 import { Alert } from "@/components/ui/alert";
 import { strings } from "@/lib/strings";
 
 /**
- * /ajustes/ia (docs/05, F4): proveedor, perfil de modelo, presupuesto diario y la clave del proveedor
- * (secreto de nivel 1). Solo `admin:manage`.
+ * /ajustes/ia (docs/decisions/e14-agentes-mcp.md, sección 1): conexiones de proveedor, modelo por
+ * etapa y presupuesto diario. Solo `admin:manage`. Ninguna clave sale de esta página: solo se
+ * muestra la huella del secreto y el estado del motor.
  */
 export const dynamic = "force-dynamic";
 
@@ -34,33 +35,47 @@ export default async function AiSettingsPage() {
   }
 
   const organizationId = gate.session.organizationId;
-  const settings = await readAiSettings(gate.container.instance);
-  const key = await gate.secrets.meta({ organizationId, name: "ai.anthropic.api_key" });
-  const profiles = await gate.container.instance.latestAiProfiles(organizationId);
+  const instance = gate.container.instance;
+  const [connections, settings] = await Promise.all([readAiConnections(instance), readAiSettings(instance)]);
+  const metas = await Promise.all(connections.map((c) => gate.secrets.meta({ organizationId, name: c.secretName })));
+  const fingerprints: Record<string, string | null> = {};
+  connections.forEach((c, i) => {
+    fingerprints[c.id] = metas[i]?.fingerprint ?? null;
+  });
+  // Comprueba que el motor puede usar la conexión activa. La clave se lee aquí solo para esa comprobación.
+  const adapter = await resolveAiAdapterFor(gate.container, organizationId);
 
   return (
     <Shell current="ia">
-      <section aria-labelledby="h-clave">
-        <h2 id="h-clave">{strings.aiSettings.keyTitle}</h2>
-        <SecretForm
-          name="ai.anthropic.api_key"
-          configured={key !== null}
-          fingerprint={key?.fingerprint ?? null}
-          keyVersion={key?.keyVersion ?? null}
-          action={aiKeyAction}
-        />
+      <section aria-labelledby="h-estado">
+        <h2 id="h-estado">{strings.aiSettings.statusTitle}</h2>
+        <p data-testid="ai-status">{describeStatus(adapter.status)}</p>
       </section>
 
-      <section aria-labelledby="h-ajustes">
-        <h2 id="h-ajustes">{strings.aiSettings.settingsTitle}</h2>
-        <AiSettingsForm settings={settings} />
-        <p data-testid="ai-profile-current">
-          {strings.aiSettings.activeProfile}: {AI_PROFILES[settings.profile].label}
-          {profiles.length > 0
-            ? ` ${strings.aiSettings.stageVersions.replace("{stages}", profiles.map((p) => strings.aiSettings.stageVersionItem.replace("{role}", p.role).replace("{version}", String(p.version))).join(", "))}`
-            : ""}
-        </p>
+      <section aria-labelledby="h-conexiones" className="mt-8">
+        <h2 id="h-conexiones">{strings.aiSettings.connectionsTitle}</h2>
+        <p className="mt-1 text-sm text-muted-foreground">{strings.aiSettings.connectionsHelp}</p>
+        <div className="mt-4">
+          <ConnectionList connections={connections} fingerprints={fingerprints} />
+        </div>
+        <NewConnectionForm />
+      </section>
+
+      <section aria-labelledby="h-modelos" className="mt-8">
+        <h2 id="h-modelos">{strings.aiSettings.settingsTitle}</h2>
+        <div className="mt-4">
+          <ModelsPanel connections={connections} settings={settings} />
+        </div>
       </section>
     </Shell>
   );
+}
+
+function describeStatus(status: Awaited<ReturnType<typeof resolveAiAdapterFor>>["status"]): string {
+  if (status.mode === "simulado") {
+    return `${strings.aiSettings.simulatedPrefix} ${status.reason}`;
+  }
+  const preset = AI_PRESETS[status.preset].label;
+  const models = AI_ROLES.map((role) => `${AI_ROLE_LABELS[role].toLowerCase()} ${status.models[role]}`).join(", ");
+  return strings.aiSettings.realStatus.replace("{name}", status.connectionName).replace("{preset}", preset).replace("{models}", models);
 }

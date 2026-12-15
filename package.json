@@ -14,6 +14,7 @@
     "setup:instance": "tsx scripts/setup-instance.ts",
     "setup:hooks": "git config core.hooksPath .githooks",
     "secrets:rotate-master": "tsx scripts/rotate-master-key.ts",
+    "secrets:set": "tsx scripts/secrets-set.ts",
     "dev": "pnpm --filter web dev",
     "build": "turbo run build",
     "test": "turbo run test",

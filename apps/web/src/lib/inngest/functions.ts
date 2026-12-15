@@ -8,6 +8,7 @@ import {
   type InboundJobData,
 } from "@agency/mock";
 import { aiPipelineConfigFor } from "@/lib/ai-config";
+import { llmForAiJob } from "@/lib/ai/adapter";
 import { aiBudgetFallbackMicroUsd, getRuntime } from "@/lib/runtime";
 
 /**
@@ -92,8 +93,14 @@ export const aiPipeline = inngest.createFunction(
       conversationId: String(data.conversationId ?? ""),
     };
     // El presupuesto diario viene de /ajustes/ia (inyectado al núcleo); el respaldo es AI_BUDGET_USD_DAILY.
+    // El adaptador (conexión real o simulado) se elige por organización en cada ejecución.
     return step.run("pipeline", async () =>
-      aiPipelineJob(container, job, await aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd())),
+      aiPipelineJob(
+        container,
+        job,
+        await aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd()),
+        await llmForAiJob(container, job.organizationId),
+      ),
     );
   },
 );

@@ -15,3 +15,6 @@ export function createAnthropicLLM(env: Record<string, string | undefined>, fetc
 
 export { OpenAICompatibleLLM, providerRequest, extractToolArguments, parametersSchemaFor, toChatMessages, httpFailureCode, type OpenAICompatibleConfig, type LlmFailure, type ProviderResponse } from "./openai-compatible";
 export { listModels, probeModel, parseModelList, perMTok, type ProviderModel } from "./models";
+
+/** Tipos de fetch del adaptador compatible con OpenAI (distintos del de Anthropic, que exporta el índice). */
+export type { FetchInit as ProviderFetchInit, FetchLike as ProviderFetchLike } from "./openai-compatible";

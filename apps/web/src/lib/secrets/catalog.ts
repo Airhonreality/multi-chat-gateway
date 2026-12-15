@@ -10,6 +10,7 @@ export const SECRET_NAMES = [
   "channel.cloud_api.app_secret",
   "channel.cloud_api.verify_token",
   "ai.anthropic.api_key",
+  "ai.openrouter.api_key",
 ] as const;
 
 export type SecretName = (typeof SECRET_NAMES)[number];
@@ -44,6 +45,15 @@ export const SECRET_DEFINITIONS: Record<SecretName, SecretDefinition> = {
     help: "Cadena que Meta envía al verificar el webhook. Solo se comprueba el formato.",
     probe: "format",
     maxLength: 128,
+  },
+  // Clave de OpenRouter. Es la conexión preset `openrouter` (id "openrouter": su secreto es
+  // aiConnectionSecretName("openrouter")). La prueba es listModels + probeModel (apps/web/src/lib/ai/probe.ts).
+  "ai.openrouter.api_key": {
+    name: "ai.openrouter.api_key",
+    label: "Clave de OpenRouter",
+    help: "La prueba lista los modelos y hace una llamada mínima con uno. Se guarda cifrada.",
+    probe: "remote",
+    maxLength: 256,
   },
   "ai.anthropic.api_key": {
     name: "ai.anthropic.api_key",

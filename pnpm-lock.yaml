@@ -147,6 +147,9 @@ importers:
       '@agency/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@agency/llm-provider':
+        specifier: workspace:*
+        version: link:../../packages/llm-provider
       '@agency/media-storage':
         specifier: workspace:*
         version: link:../../packages/media-storage

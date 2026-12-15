@@ -1,4 +1,6 @@
 import { SECRET_DEFINITIONS, type SecretName } from "./catalog";
+import { AI_PRESETS } from "../../app/ajustes/ia/profiles";
+import { probeAccess } from "../ai/probe";
 
 /*
  * Pruebas "probar" de los secretos antes de guardarlos (docs/06, sección 3.2 paso 5).
@@ -43,7 +45,7 @@ function formatCheck(name: SecretName, value: string): ProbeResult | null {
     if (value.length < 8) return { ok: false, reason: "Demasiado corto para ser un secreto de Meta." };
     return { ok: true, detail: "Formato válido. Meta no se ha llamado: la comprobación real llega con el primer evento." };
   }
-  if (name === "ai.anthropic.api_key") {
+  if (name === "ai.anthropic.api_key" || name === "ai.openrouter.api_key") {
     if (!NO_SPACES.test(value) || value.length < 20) return { ok: false, reason: "No tiene forma de clave de API." };
   }
   if (name === "channel.cloud_api.access_token" && (!NO_SPACES.test(value) || value.length < 20)) {
@@ -54,6 +56,11 @@ function formatCheck(name: SecretName, value: string): ProbeResult | null {
 
 async function remoteCheck(fetchImpl: FetchLike, input: ProbeInput): Promise<ProbeResult> {
   try {
+    if (input.name === "ai.openrouter.api_key") {
+      // Listar modelos no valida la clave en OpenRouter: la comprobación real es probeModel (probeAccess).
+      const probe = await probeAccess({ baseUrl: AI_PRESETS.openrouter.baseUrl, apiKey: input.value, timeoutMs: 15_000, fetch: fetchImpl });
+      return probe.ok ? { ok: true, detail: `OpenRouter aceptó la clave. Modelo de prueba: ${probe.model}.` } : { ok: false, reason: probe.reason };
+    }
     if (input.name === "ai.anthropic.api_key") {
       const res = await fetchImpl(`${ANTHROPIC_BASE_URL}/v1/models?limit=1`, {
         headers: { "x-api-key": input.value, "anthropic-version": "2023-06-01" },

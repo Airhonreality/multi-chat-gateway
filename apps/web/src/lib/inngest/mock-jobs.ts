@@ -1,5 +1,6 @@
 import { attachAiRunHandler, attachMockJobHandlers, type InProcessJobPort } from "@agency/mock";
 import { aiPipelineConfigFor } from "@/lib/ai-config";
+import { llmForAiJob } from "@/lib/ai/adapter";
 import { aiBudgetFallbackMicroUsd, type AppContainer } from "@/lib/runtime";
 
 const attached = new WeakSet<AppContainer>();
@@ -17,8 +18,11 @@ export function ensureMockJobs(container: AppContainer): void {
   }
   attachMockJobHandlers(container.jobs as InProcessJobPort, container);
   // La configuración de IA (presupuesto diario) se resuelve en cada ejecución desde /ajustes/ia.
-  attachAiRunHandler(container.jobs as InProcessJobPort, container, () =>
-    aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd()),
+  attachAiRunHandler(
+    container.jobs as InProcessJobPort,
+    container,
+    () => aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd()),
+    (job) => llmForAiJob(container, job.organizationId),
   );
   attached.add(container);
 }

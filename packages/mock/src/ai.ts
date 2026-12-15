@@ -10,6 +10,7 @@ import {
   type PersonaPolicy,
   type PricingByRole,
 } from "@agency/core";
+import type { LLMPort } from "@agency/core";
 import type { InProcessJobPort } from "./jobs";
 
 /** Nombre del evento de Inngest y del JobPort en proceso que dispara una ejecución de IA. */
@@ -90,10 +91,12 @@ export async function aiPipelineJob(
   deps: AiJobDeps,
   data: AiRunJobData,
   config: AiPipelineConfig = MOCK_AI_CONFIG,
+  llm?: LLMPort,
 ): Promise<AiRunRequestOutput> {
+  // `llm` elige el adaptador de esta ejecución (conexión real o simulado). Sin él, usa el del contenedor.
   const result = await runAiRequest(
     { eventKey: data.eventKey, organizationId: data.organizationId, conversationId: data.conversationId },
-    { ...deps, budget: deps.aiBudget, documents: deps.documents },
+    { ...deps, budget: deps.aiBudget, documents: deps.documents, ...(llm ? { llm } : {}) },
     config,
   );
   if (!result.ok) throw new AiPipelineJobFailedError(result.error.code, result.error.message);
@@ -108,8 +111,10 @@ export function attachAiRunHandler(
   jobs: InProcessJobPort,
   deps: AiJobDeps,
   resolveConfig: () => Promise<AiPipelineConfig> = async () => MOCK_AI_CONFIG,
+  resolveLlm?: (data: AiRunJobData) => Promise<LLMPort | undefined>,
 ): void {
   jobs.register(AI_RUN_EVENT, async (data) => {
-    await aiPipelineJob(deps, data as AiRunJobData, await resolveConfig());
+    const job = data as AiRunJobData;
+    await aiPipelineJob(deps, job, await resolveConfig(), resolveLlm ? await resolveLlm(job) : undefined);
   });
 }

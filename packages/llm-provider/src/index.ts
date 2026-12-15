@@ -12,3 +12,6 @@ export function createAnthropicLLM(env: Record<string, string | undefined>, fetc
   const config: AnthropicConfig = loadAnthropicConfig(env);
   return new AnthropicLLM({ config, fetch: fetchImpl });
 }
+
+export { OpenAICompatibleLLM, providerRequest, extractToolArguments, parametersSchemaFor, toChatMessages, httpFailureCode, type OpenAICompatibleConfig, type LlmFailure, type ProviderResponse } from "./openai-compatible";
+export { listModels, probeModel, parseModelList, perMTok, type ProviderModel } from "./models";

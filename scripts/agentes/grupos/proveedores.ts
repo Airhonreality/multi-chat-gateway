@@ -11,6 +11,7 @@ import {
   type AiPresetId,
 } from "../../../apps/web/src/app/ajustes/ia/profiles";
 import { resolveBaseUrl } from "../../../apps/web/src/app/ajustes/ia/service";
+import { AI_KEY_SECRET_NAMES, SECRET_NAMES } from "../../../apps/web/src/lib/secrets/catalog";
 import { filterModels, formatContext, formatUsdPerMillion } from "../../../apps/web/src/app/ajustes/ia/models-filter";
 import { CliError, EXIT, type Resultado } from "../cli";
 import type { Dependencias, RegistroResultado } from "../contexto";
@@ -115,9 +116,13 @@ async function agregar(entrada: EntradaAccion, deps: Dependencias): Promise<Resu
     throw new CliError("SECRETO_NO_VALIDO", "El secreto debe llamarse ai.<nombre>.api_key (por defecto, ai.<id>.api_key).", EXIT.VALIDACION);
   }
   if (!(await deps.proveedores.secretoExiste(secreto))) {
+    // Solo se sugiere `secrets:set` para nombres del catálogo: los demás no se pueden guardar desde el terminal.
+    const enCatalogo = (SECRET_NAMES as readonly string[]).includes(secreto);
     throw new CliError(
       "SECRETO_NO_EXISTE",
-      `No existe el secreto ${secreto}. Guarda la clave antes con: pnpm secrets:set ${secreto}`,
+      enCatalogo
+        ? `No existe el secreto ${secreto}. Guarda la clave antes con: pnpm secrets:set ${secreto}`
+        : `No existe el secreto ${secreto}, y ese nombre no está en el catálogo de secretos. Usa --secreto con uno de: ${AI_KEY_SECRET_NAMES.join(", ")}.`,
       EXIT.VALIDACION,
     );
   }

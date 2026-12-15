@@ -5,6 +5,8 @@
 import { describe, expect, it } from "vitest";
 import { ejecutarCli } from "../ejecutar";
 import { EXIT } from "../cli";
+import { parseSecretsSetArgs } from "../../../apps/web/src/lib/secrets/cli";
+import { SECRET_NAMES } from "../../../apps/web/src/lib/secrets/catalog";
 import { dependenciasFalsas, escritorDeCaptura, proveedoresFalsos } from "./fakes";
 
 const CLAVE_FICTICIA = "SK-FICTICIA-NO-IMPRIMIR-0123456789";
@@ -38,12 +40,31 @@ describe("proveedores agregar", () => {
     expect((await proveedores.conexiones()).map((c) => c.id)).toEqual(["openrouter", "openrouter2"]);
   });
 
-  it("si el secreto no existe no escribe nada y avisa con el comando exacto (código 3)", async () => {
+  it("si el id propio no tiene secreto en el catálogo no sugiere secrets:set y pide --secreto (código 3)", async () => {
     const proveedores = proveedoresFalsos();
     const r = await correr([...AGREGAR_OPENROUTER], proveedores);
     expect(r.codigo).toBe(EXIT.VALIDACION);
-    expect(r.cap.err.join("\n")).toContain("pnpm secrets:set ai.openrouter2.api_key");
+    const texto = r.cap.err.join("\n");
+    expect(texto).not.toContain("pnpm secrets:set");
+    expect(texto).toContain("--secreto");
     expect((await proveedores.conexiones()).map((c) => c.id)).toEqual(["openrouter"]);
+  });
+
+  it("con --preset deepseek, el comando que sugiere secrets:set existe en el catálogo y se puede ejecutar", async () => {
+    const proveedores = proveedoresFalsos();
+    const r = await correr(["proveedores", "agregar", "--preset", "deepseek", "--id", "deepseek", "--nombre", "DeepSeek"], proveedores);
+    expect(r.codigo).toBe(EXIT.VALIDACION);
+    const sugerido = /pnpm secrets:set (\S+)/.exec(r.cap.err.join("\n"))?.[1];
+    expect(sugerido).toBe("ai.deepseek.api_key");
+    expect(SECRET_NAMES).toContain(sugerido);
+    expect(parseSecretsSetArgs([sugerido as string])).toEqual({ kind: "run", name: "ai.deepseek.api_key", fromStdin: false });
+  });
+
+  it("con el secreto guardado, agrega la conexión de DeepSeek con su URL base fija", async () => {
+    const proveedores = proveedoresFalsos({ secretos: ["ai.deepseek.api_key"] });
+    const r = await correr(["proveedores", "agregar", "--preset", "deepseek", "--id", "deepseek", "--nombre", "DeepSeek", "--json"], proveedores);
+    expect(r.codigo).toBe(EXIT.OK);
+    expect(JSON.parse(r.cap.out[0] as string)).toMatchObject({ accion: "agregada", id: "deepseek", preset: "deepseek", baseUrl: "https://api.deepseek.com", secreto: "ai.deepseek.api_key" });
   });
 
   it("el secreto de otro nombre se indica con --secreto", async () => {

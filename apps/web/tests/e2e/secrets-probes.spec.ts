@@ -112,9 +112,10 @@ test.describe("E13 · sondas de secretos (sin red)", () => {
     expect(probeDoubleEnabled({ NODE_ENV: "development", SECRET_PROBE_DOUBLE: "true" })).toBe(false);
   });
 
-  test("catálogo: cuatro secretos de nivel 1 con límite de longitud", () => {
-    expect(SECRET_NAMES).toHaveLength(4);
+  test("catálogo: ocho secretos de nivel 1 con límite de longitud", () => {
+    expect(SECRET_NAMES).toHaveLength(8);
     expect(SECRET_NAMES).toContain("ai.anthropic.api_key");
+    expect(SECRET_NAMES).toContain("ai.deepseek.api_key");
   });
 });
 

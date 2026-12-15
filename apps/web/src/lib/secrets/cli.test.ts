@@ -13,6 +13,21 @@ import {
 
 const FAKE_KEY = "sk-or-v1-cli-NO-REAL-0005";
 
+describe("nombres de secreto de IA", () => {
+  it("acepta el nombre de cada preset de IA del catálogo", () => {
+    for (const name of ["ai.deepseek.api_key", "ai.openai.api_key", "ai.personalizado.api_key"]) {
+      expect(parseSecretsSetArgs([name])).toEqual({ kind: "run", name, fromStdin: false });
+    }
+  });
+
+  it("rechaza un id propio que no esté en el catálogo sin repetirlo", () => {
+    const r = parseSecretsSetArgs(["ai.local.api_key"]);
+    expect(r.kind).toBe("error");
+    expect(JSON.stringify(r)).toContain("ai.deepseek.api_key");
+    expect(JSON.stringify(r)).not.toContain("ai.local.api_key");
+  });
+});
+
 describe("parseSecretsSetArgs", () => {
   it("acepta un nombre del catálogo, con o sin --stdin", () => {
     expect(parseSecretsSetArgs(["ai.openrouter.api_key"])).toEqual({ kind: "run", name: "ai.openrouter.api_key", fromStdin: false });

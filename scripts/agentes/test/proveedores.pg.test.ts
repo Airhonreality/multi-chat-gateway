@@ -122,10 +122,12 @@ describePg("pnpm agentes proveedores agregar/editar/quitar/probar contra Postgre
     return r;
   }
 
-  it("agregar sin secreto no escribe nada y da el comando exacto (código 3)", async () => {
+  it("agregar sin secreto no escribe nada y pide --secreto con un nombre del catálogo (código 3)", async () => {
     const r = await cliRegistrada(["proveedores", "agregar", "--preset", "personalizado", "--id", "local-pg", "--nombre", "Local PG", "--base-url", proveedor.url, "--json"]);
     expect(r.codigo).toBe(3);
-    expect(r.out).toContain("pnpm secrets:set ai.local-pg.api_key");
+    expect(r.out).not.toContain("pnpm secrets:set");
+    expect(r.out).toContain("--secreto");
+    expect(r.out).toContain("ai.personalizado.api_key");
     const listado = await cliRegistrada(["proveedores", "listar", "--json"]);
     expect(objetos(listado).map((o) => o.id)).not.toContain("local-pg");
   }, 60_000);

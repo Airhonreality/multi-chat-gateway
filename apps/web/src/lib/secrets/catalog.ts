@@ -4,6 +4,11 @@
  *
  * Una instancia tiene un único canal cloud-api en esta ola: los nombres de `channel.cloud_api.*` son
  * únicos por organización (índice parcial de `secrets`).
+ *
+ * Las claves de proveedor de IA usan una lista cerrada, una por preset (`ai.<preset>.api_key`): el
+ * nombre determina el preset y, con él, la URL base de la sonda. Un patrón abierto `ai.<id>.api_key`
+ * no tendría preset que probar y dejaría fijar nombres mal escritos. Las conexiones creadas desde la
+ * pantalla de ajustes guardan su clave bajo `ai.<uuid>.api_key` por otro camino (no pasa por aquí).
  */
 export const SECRET_NAMES = [
   "channel.cloud_api.access_token",
@@ -11,6 +16,9 @@ export const SECRET_NAMES = [
   "channel.cloud_api.verify_token",
   "ai.anthropic.api_key",
   "ai.openrouter.api_key",
+  "ai.deepseek.api_key",
+  "ai.openai.api_key",
+  "ai.personalizado.api_key",
 ] as const;
 
 export type SecretName = (typeof SECRET_NAMES)[number];
@@ -62,7 +70,36 @@ export const SECRET_DEFINITIONS: Record<SecretName, SecretDefinition> = {
     probe: "remote",
     maxLength: 256,
   },
+  "ai.deepseek.api_key": {
+    name: "ai.deepseek.api_key",
+    label: "Clave de DeepSeek",
+    help: "La prueba lista los modelos de DeepSeek y hace una llamada mínima con uno. Se guarda cifrada.",
+    probe: "remote",
+    maxLength: 256,
+  },
+  "ai.openai.api_key": {
+    name: "ai.openai.api_key",
+    label: "Clave de OpenAI",
+    help: "La prueba lista los modelos de OpenAI y hace una llamada mínima con uno. Se guarda cifrada.",
+    probe: "remote",
+    maxLength: 256,
+  },
+  "ai.personalizado.api_key": {
+    name: "ai.personalizado.api_key",
+    label: "Clave del proveedor personalizado (compatible con OpenAI)",
+    help: "Necesita la URL base del proveedor para llamarlo; al guardarla desde el terminal no se conoce, así que solo se comprueba el formato. La prueba real se hace con pnpm agentes proveedores probar <id>.",
+    probe: "remote",
+    maxLength: 256,
+  },
 };
+
+/** Secretos de clave de IA (preset -> nombre). Los de `ai.<preset>.api_key` salen de aquí. */
+export const AI_KEY_SECRET_NAMES = [
+  "ai.openrouter.api_key",
+  "ai.deepseek.api_key",
+  "ai.openai.api_key",
+  "ai.personalizado.api_key",
+] as const;
 
 export function isSecretName(value: unknown): value is SecretName {
   return typeof value === "string" && (SECRET_NAMES as readonly string[]).includes(value);

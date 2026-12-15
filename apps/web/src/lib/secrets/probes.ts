@@ -1,5 +1,6 @@
-import { SECRET_DEFINITIONS, type SecretName } from "./catalog";
-import { AI_PRESETS } from "../../app/ajustes/ia/profiles";
+import { AI_KEY_SECRET_NAMES, SECRET_DEFINITIONS, type SecretName } from "./catalog";
+import { AI_PRESETS, type AiPresetId } from "../../app/ajustes/ia/profiles";
+import { resolveBaseUrl } from "../../app/ajustes/ia/service";
 import { probeAccess } from "../ai/probe";
 
 /*
@@ -10,6 +11,10 @@ import { probeAccess } from "../ai/probe";
  * - Doble de prueba: SOLO si `SECRET_PROBE_DOUBLE=1` y `NODE_ENV` no es `production`. Sustituye la
  *   llamada remota por una respuesta fija (rechaza los valores que contienen "rechazar"). Sirve
  *   para las pruebas E2E, que no tienen cuentas externas. En producción la variable se ignora.
+ *
+ * Claves de IA (ai.<preset>.api_key): la prueba es probeAccess (listar modelos y una llamada mínima)
+ * contra la URL base del preset. `personalizado` no tiene URL fija: sin `baseUrl` no se llama a nadie.
+ * El modelo de prueba es opcional; si no se pasa, probeAccess usa el primero de la lista.
  *
  * Los mensajes nunca incluyen el valor probado.
  */
@@ -23,6 +28,10 @@ export interface ProbeInput {
   value: string;
   /** Identificador del número de WhatsApp (phone_number_id), si ya existe el canal. */
   channelExternalId?: string | undefined;
+  /** URL base del proveedor personalizado (solo ai.personalizado.api_key). */
+  baseUrl?: string | undefined;
+  /** Modelo de prueba elegido por el llamador (de la lista del proveedor). */
+  testModel?: string | undefined;
 }
 
 export interface SecretProbes {
@@ -36,6 +45,14 @@ export const ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 
 const NO_SPACES = /^\S+$/;
 
+/** Preset de cada clave de IA del catálogo. Lo que no esté aquí no es una clave de proveedor. */
+const AI_PRESET_BY_SECRET: Partial<Record<SecretName, AiPresetId>> = {
+  "ai.openrouter.api_key": "openrouter",
+  "ai.deepseek.api_key": "deepseek",
+  "ai.openai.api_key": "openai",
+  "ai.personalizado.api_key": "personalizado",
+};
+
 function formatCheck(name: SecretName, value: string): ProbeResult | null {
   const def = SECRET_DEFINITIONS[name];
   if (value.length === 0) return { ok: false, reason: "El valor está vacío." };
@@ -45,7 +62,7 @@ function formatCheck(name: SecretName, value: string): ProbeResult | null {
     if (value.length < 8) return { ok: false, reason: "Demasiado corto para ser un secreto de Meta." };
     return { ok: true, detail: "Formato válido. Meta no se ha llamado: la comprobación real llega con el primer evento." };
   }
-  if (name === "ai.anthropic.api_key" || name === "ai.openrouter.api_key") {
+  if (name === "ai.anthropic.api_key" || (AI_KEY_SECRET_NAMES as readonly string[]).includes(name)) {
     if (!NO_SPACES.test(value) || value.length < 20) return { ok: false, reason: "No tiene forma de clave de API." };
   }
   if (name === "channel.cloud_api.access_token" && (!NO_SPACES.test(value) || value.length < 20)) {
@@ -56,10 +73,23 @@ function formatCheck(name: SecretName, value: string): ProbeResult | null {
 
 async function remoteCheck(fetchImpl: FetchLike, input: ProbeInput): Promise<ProbeResult> {
   try {
-    if (input.name === "ai.openrouter.api_key") {
-      // Listar modelos no valida la clave en OpenRouter: la comprobación real es probeModel (probeAccess).
-      const probe = await probeAccess({ baseUrl: AI_PRESETS.openrouter.baseUrl, apiKey: input.value, timeoutMs: 15_000, fetch: fetchImpl });
-      return probe.ok ? { ok: true, detail: `OpenRouter aceptó la clave. Modelo de prueba: ${probe.model}.` } : { ok: false, reason: probe.reason };
+    const preset = AI_PRESET_BY_SECRET[input.name];
+    if (preset !== undefined) {
+      // Listar modelos no valida por sí solo la clave en algunos proveedores: probeAccess añade la llamada mínima.
+      let baseUrl: string | null = AI_PRESETS[preset].baseUrl;
+      if (preset === "personalizado") {
+        if (!input.baseUrl) {
+          return { ok: true, detail: "Formato válido. Sin URL base no se llamó a ningún proveedor: la prueba real se hace con pnpm agentes proveedores probar <id>." };
+        }
+        const resolved = resolveBaseUrl("personalizado", input.baseUrl);
+        if (!resolved.ok) return { ok: false, reason: resolved.message };
+        baseUrl = resolved.value;
+      }
+      if (baseUrl === null) return { ok: false, reason: "Falta la URL base del proveedor." };
+      const probe = await probeAccess({ baseUrl, apiKey: input.value, model: input.testModel, timeoutMs: 15_000, fetch: fetchImpl });
+      return probe.ok
+        ? { ok: true, detail: `${AI_PRESETS[preset].label} aceptó la clave. Modelo de prueba: ${probe.model}.` }
+        : { ok: false, reason: probe.reason };
     }
     if (input.name === "ai.anthropic.api_key") {
       const res = await fetchImpl(`${ANTHROPIC_BASE_URL}/v1/models?limit=1`, {

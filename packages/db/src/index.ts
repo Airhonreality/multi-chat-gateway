@@ -11,6 +11,8 @@ export * from "./instance-repo";
 export * from "./people-repo";
 export * from "./gateway-repo";
 export * from "./history-repo";
+export * from "./agent-config";
+export * from "./agents-repo";
 
 export * from "./history-tx";
 export * from "./history-import-state";

@@ -23,10 +23,16 @@ export type Slug = z.infer<typeof Slug>;
 export const ToolOrigin = z.enum(["interna", "base_datos", "mcp", "http"]);
 export type ToolOrigin = z.infer<typeof ToolOrigin>;
 
-/** Id de herramienta con forma `origen.nombre`. El origen debe coincidir con `ToolDefinition.origen`. */
+/**
+ * Id de herramienta con forma `origen.nombre`; las de origen `mcp` usan `mcp.<servidor>.<nombre>`
+ * (el servidor delimita el espacio de nombres). El origen debe coincidir con `ToolDefinition.origen`.
+ */
 export const ToolId = z
   .string()
-  .regex(/^(interna|base_datos|mcp|http)\.[a-z][a-z0-9_]{0,63}$/, "Formato origen.nombre");
+  .regex(
+    /^((interna|base_datos|http)\.[a-z][a-z0-9_]{0,63}|mcp\.[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,63})$/,
+    "Formato origen.nombre (mcp: servidor.nombre)",
+  );
 export type ToolId = z.infer<typeof ToolId>;
 
 /**

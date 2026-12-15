@@ -10,6 +10,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@agency/contracts": "workspace:*",
+    "@agency/core": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "catalog:"
   },

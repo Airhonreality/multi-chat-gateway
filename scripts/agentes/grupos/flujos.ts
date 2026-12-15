@@ -5,6 +5,8 @@
 import { CliError, EXIT, type Resultado } from "../cli";
 import type { Dependencias } from "../contexto";
 import { crearFlujo, publicarVersionFlujo } from "../../../packages/core/src/agents-admin/flujos";
+import { AgentesAdminError } from "../../../packages/core/src/agents-admin/errors";
+import { activarFlujo } from "../../../apps/web/src/app/agentes/service";
 import type { TrazaPrueba } from "../../../apps/web/src/lib/ai/flujos";
 import { ok, opcionTexto, requerirOpcion, rutaDe, leerJson, type EntradaAccion } from "./comun";
 
@@ -91,12 +93,20 @@ async function activo(deps: Dependencias): Promise<Resultado> {
 /** Marca un flujo publicado como activo. Solo se admite un flujo con versión publicada. */
 async function activar(entrada: EntradaAccion, deps: Dependencias): Promise<Resultado> {
   const slug = entrada.posicionales[0] as string;
-  const registro = (await deps.admin.flows.list(deps.organizationId)).find((r) => r.slug === slug);
-  if (!registro) throw new CliError("FLUJO_NO_ENCONTRADO", `Flujo no encontrado: ${slug}`, EXIT.NO_ENCONTRADO);
-  const publicada = await deps.admin.flows.getPublishedVersion(deps.organizationId, registro.id);
-  if (!publicada) throw new CliError("VERSION_NO_PUBLICADA", `El flujo ${slug} no tiene versión publicada`, EXIT.VALIDACION);
-  await deps.motorFlujos.activar(slug);
-  return ok([`Flujo activo: ${slug} (v${publicada.version}). Sus respuestas irán como borrador.`], [{ tipo: "flujo_activo", slug, version: publicada.version }]);
+  let version: number;
+  try {
+    // Misma regla que la pantalla /agentes: el caso de uso vive en apps/web/src/app/agentes/service.ts.
+    ({ version } = await activarFlujo({ organizationId: deps.organizationId, flows: deps.admin.flows, motor: deps.motorFlujos }, slug));
+  } catch (error) {
+    if (error instanceof AgentesAdminError && error.codigo === "FLUJO_NO_ENCONTRADO") {
+      throw new CliError("FLUJO_NO_ENCONTRADO", `Flujo no encontrado: ${slug}`, EXIT.NO_ENCONTRADO);
+    }
+    if (error instanceof AgentesAdminError && error.codigo === "VERSION_NO_PUBLICADA") {
+      throw new CliError("VERSION_NO_PUBLICADA", `El flujo ${slug} no tiene versión publicada`, EXIT.VALIDACION);
+    }
+    throw error;
+  }
+  return ok([`Flujo activo: ${slug} (v${version}). Sus respuestas irán como borrador.`], [{ tipo: "flujo_activo", slug, version }]);
 }
 
 async function desactivar(deps: Dependencias): Promise<Resultado> {

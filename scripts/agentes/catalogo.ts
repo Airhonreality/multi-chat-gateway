@@ -172,7 +172,7 @@ export const GRUPOS: GrupoDef[] = [
   },
   {
     nombre: "herramientas",
-    descripcion: "Fuentes de herramientas (MCP) y habilitación de sus herramientas. Solo las de solo lectura se habilitan.",
+    descripcion: "Fuentes de herramientas (MCP y base de datos) y habilitación de sus herramientas. Solo las de solo lectura se habilitan.",
     acciones: [
       {
         nombre: "fuentes-listar",
@@ -190,18 +190,27 @@ export const GRUPOS: GrupoDef[] = [
         ejemplos: ["pnpm agentes herramientas fuente-mcp-registrar --archivo mi-fuente.json"],
       },
       {
+        nombre: "fuente-bd-registrar",
+        posicionales: [],
+        opciones: [OPCION_ARCHIVO],
+        descripcion:
+          "Registra o actualiza una fuente de base de datos de solo lectura. El archivo lleva solo el nombre del secreto con la conexión (kind base_datos, secreto), la lista blanca de tablas, columnas y filtros, y los límites; nunca la cadena de conexión. Antes de guardar consulta la base: si el usuario puede escribir, es superusuario o no coincide la lista blanca, no guarda nada.",
+        ejemplos: ["pnpm agentes herramientas fuente-bd-registrar --archivo mi-bd.json"],
+      },
+      {
         nombre: "descubrir",
         posicionales: ["fuente"],
         opciones: [],
-        descripcion: "Consulta el servidor MCP de la fuente y sustituye sus herramientas. Si falla, no se guarda nada.",
-        ejemplos: ["pnpm agentes herramientas descubrir docs_internas"],
+        descripcion:
+          "Sustituye las herramientas de la fuente: consulta el servidor MCP, o genera una herramienta por tabla de la lista blanca (base de datos). Si falla, no se guarda nada.",
+        ejemplos: ["pnpm agentes herramientas descubrir docs_internas", "pnpm agentes herramientas descubrir bd_crm"],
       },
       {
         nombre: "habilitar",
         posicionales: ["toolId"],
         opciones: [],
-        descripcion: "Habilita una herramienta de una fuente (toolId con forma mcp.<fuente>.<nombre>). Solo de solo lectura.",
-        ejemplos: ["pnpm agentes herramientas habilitar mcp.docs_internas.buscar"],
+        descripcion: "Habilita una herramienta de una fuente (mcp.<fuente>.<nombre> o base_datos.<tabla>.buscar). Solo de solo lectura.",
+        ejemplos: ["pnpm agentes herramientas habilitar mcp.docs_internas.buscar", "pnpm agentes herramientas habilitar base_datos.pedidos.buscar"],
       },
       {
         nombre: "deshabilitar",

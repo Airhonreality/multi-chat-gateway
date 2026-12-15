@@ -1,12 +1,23 @@
 import { JsonSchemaNode, ToolId } from "@agency/contracts";
 import { z } from "zod";
-import { AgentesAdminError } from "./errors";
+import { AgentesAdminError, lanzarProblemas } from "./errors";
 import type {
   AgentesAdminDeps,
+  FuenteConHerramientas,
   HerramientaDescubierta,
   HerramientaFuenteRegistro,
   McpDiscoveryPort,
 } from "./ports";
+import {
+  CAMPO_CONEXION_BD,
+  ConfigBaseDatos,
+  generarHerramientasBaseDatos,
+  problemasDeSoloLectura,
+  type BaseDatosPort,
+  type HerramientasBaseDatos,
+  type InspeccionBd,
+} from "./base-datos";
+
 
 /*
  * Fuentes de herramientas (MCP, base de datos, HTTP) y habilitación de sus herramientas.
@@ -65,12 +76,21 @@ export function normalizarEsquema(nodo: unknown): unknown {
 
 type Evaluacion = { ok: true; schema: JsonSchemaNode } | { ok: false; motivo: string };
 
-/** Decide si una herramienta publicada se puede registrar. Sin lanzar: el motivo va al informe. */
-export function evaluarHerramienta(herramienta: HerramientaDescubierta, servidor: string, yaVistas: Set<string>): Evaluacion {
+/**
+ * Decide si una herramienta publicada se puede registrar. Sin lanzar: el motivo va al informe.
+ * `prefijo` es el espacio de nombres que exige el origen: `mcp.<servidor>.` por defecto,
+ * `base_datos.` para las fuentes de base de datos.
+ */
+export function evaluarHerramienta(
+  herramienta: HerramientaDescubierta,
+  servidor: string,
+  yaVistas: Set<string>,
+  prefijo: string = `mcp.${servidor}.`,
+): Evaluacion {
   if (!ToolId.safeParse(herramienta.id).success) {
     return { ok: false, motivo: `identificador no válido para el registro: ${herramienta.id}` };
   }
-  if (!herramienta.id.startsWith(`mcp.${servidor}.`)) {
+  if (!herramienta.id.startsWith(prefijo)) {
     return { ok: false, motivo: "el identificador no pertenece al servidor de la fuente" };
   }
   if (yaVistas.has(herramienta.id)) return { ok: false, motivo: "nombre repetido en el servidor" };
@@ -107,6 +127,10 @@ export async function registrarFuente(
   deps: Pick<AgentesAdminDeps, "tools">,
 ): Promise<FuenteGuardada> {
   const datos = parsearFuente(entrada);
+  if (datos.kind === "base_datos") {
+    // Su registro verifica la conexión (solo lectura, lista blanca): va por registrarFuenteBaseDatos.
+    throw new AgentesAdminError("FUENTE_INVALIDA", "Las fuentes base_datos se registran con fuente-bd-registrar");
+  }
   const existente = await deps.tools.getSource(organizationId, datos.name);
   if (existente && existente.source.kind !== datos.kind && existente.tools.length > 0) {
     throw new AgentesAdminError("FUENTE_INVALIDA", `No se puede cambiar el tipo de la fuente ${datos.name} con herramientas registradas`);
@@ -139,30 +163,38 @@ function parsearFuente(entrada: unknown): FuenteEntrada {
 export async function descubrirHerramientas(
   organizationId: string,
   fuenteId: string,
-  deps: Pick<AgentesAdminDeps, "tools"> & { discovery: McpDiscoveryPort },
+  deps: Pick<AgentesAdminDeps, "tools"> & { discovery: McpDiscoveryPort; bd?: BaseDatosPort },
 ): Promise<ResultadoDescubrimiento> {
   const existente = await deps.tools.getSource(organizationId, fuenteId);
   if (!existente) throw new AgentesAdminError("FUENTE_NO_ENCONTRADA", `Fuente no encontrada: ${fuenteId}`);
-  if (existente.source.kind !== "mcp") {
-    throw new AgentesAdminError("FUENTE_INVALIDA", `Solo las fuentes MCP admiten descubrimiento (${fuenteId} es ${existente.source.kind})`);
-  }
 
+  const rechazadas: HerramientaRechazada[] = [];
   let listado: HerramientaDescubierta[];
-  try {
-    listado = await deps.discovery.descubrir({ name: fuenteId, kind: "mcp", config: existente.source.config });
-  } catch {
-    // El mensaje original puede traer datos de conexión: no se reenvía.
-    throw new AgentesAdminError("FUENTE_DESCUBRIMIENTO_FALLIDO", `No se pudo consultar el servidor de la fuente ${fuenteId}`);
+  let prefijo: string;
+  if (existente.source.kind === "mcp") {
+    try {
+      listado = await deps.discovery.descubrir({ name: fuenteId, kind: "mcp", config: existente.source.config });
+    } catch {
+      // El mensaje original puede traer datos de conexión: no se reenvía.
+      throw new AgentesAdminError("FUENTE_DESCUBRIMIENTO_FALLIDO", `No se pudo consultar el servidor de la fuente ${fuenteId}`);
+    }
+    prefijo = `mcp.${fuenteId}.`;
+  } else if (existente.source.kind === "base_datos") {
+    const generadas = await generarDesdeBaseDatos(organizationId, existente, deps.bd);
+    listado = generadas.herramientas;
+    rechazadas.push(...generadas.rechazadas);
+    prefijo = "base_datos.";
+  } else {
+    throw new AgentesAdminError("FUENTE_INVALIDA", `Solo las fuentes MCP y base_datos admiten descubrimiento (${fuenteId} es ${existente.source.kind})`);
   }
 
   const previas = new Map(existente.tools.map((t) => [t.toolId, t]));
   const vistas = new Set<string>();
   const aceptadas: HerramientaParaGuardar[] = [];
-  const rechazadas: HerramientaRechazada[] = [];
   const resumen: ResultadoDescubrimiento["herramientas"] = [];
 
   for (const herramienta of listado) {
-    const evaluacion = evaluarHerramienta(herramienta, fuenteId, vistas);
+    const evaluacion = evaluarHerramienta(herramienta, fuenteId, vistas, prefijo);
     if (!evaluacion.ok) {
       rechazadas.push({ nombre: herramienta.id, motivo: evaluacion.motivo });
       continue;
@@ -176,13 +208,44 @@ export async function descubrirHerramientas(
 
   await deps.tools.saveSource(organizationId, {
     name: fuenteId,
-    kind: "mcp",
+    kind: existente.source.kind,
     config: existente.source.config,
     secretRefs: existente.source.secretRefs,
     enabled: existente.source.enabled,
     tools: aceptadas,
   });
   return { fuente: fuenteId, herramientas: resumen, rechazadas };
+}
+
+/**
+ * Introspección de la base y generación de herramientas para una fuente `base_datos`. Si la
+ * conexión no es de solo lectura, lanza y no se guarda nada. Los errores de conexión no reenvían
+ * el mensaje original (puede llevar datos de conexión).
+ */
+async function generarDesdeBaseDatos(
+  organizationId: string,
+  existente: FuenteConHerramientas,
+  bd: BaseDatosPort | undefined,
+): Promise<HerramientasBaseDatos> {
+  if (!bd) throw new AgentesAdminError("FUENTE_INVALIDA", "Falta el puerto de base de datos para descubrir la fuente");
+  const configuracion = ConfigBaseDatos.safeParse(existente.source.config);
+  if (!configuracion.success) throw new AgentesAdminError("FUENTE_INVALIDA", `La configuración guardada de ${existente.source.name} no es válida`);
+  const conexion = (existente.source.secretRefs as Array<{ campo?: unknown; secreto?: unknown }>).find((r) => r.campo === CAMPO_CONEXION_BD);
+  if (typeof conexion?.secreto !== "string") throw new AgentesAdminError("FUENTE_INVALIDA", `La fuente ${existente.source.name} no tiene conexión`);
+
+  let inspeccion: InspeccionBd;
+  try {
+    inspeccion = await bd.inspeccionar({
+      organizationId,
+      secreto: conexion.secreto,
+      esquema: configuracion.data.esquema,
+      tablas: configuracion.data.tablas.map((t) => t.nombre),
+    });
+  } catch {
+    throw new AgentesAdminError("FUENTE_DESCUBRIMIENTO_FALLIDO", `No se pudo consultar la base de la fuente ${existente.source.name}`);
+  }
+  lanzarProblemas(problemasDeSoloLectura(inspeccion));
+  return generarHerramientasBaseDatos(configuracion.data, inspeccion);
 }
 
 /** Habilita o deshabilita una herramienta de una fuente. Solo las de solo lectura pueden habilitarse. */

@@ -1,5 +1,5 @@
 /*
- * Configuración de fuentes MCP para la CLI. Ningún valor sensible va a la configuración guardada: la
+ * Referencias al entorno del operador en la configuración de fuentes MCP (CLI y app). Ningún valor sensible va a la configuración guardada: la
  * capa de persistencia rechaza claves como `Authorization` o `token` en `config` (ver
  * packages/db/src/agent-config.ts) y los secretos deben ir a `secret_refs`. Como el catálogo de
  * `pnpm secrets:set` es cerrado, en esta versión las cabeceras y variables de entorno se declaran
@@ -9,8 +9,9 @@
  *   "entorno":    [{ "variable": "API_URL", "desdeEntorno": "DOCS_API_URL" }]      (stdio)
  *
  * Este módulo nunca imprime valores: los mensajes citan rutas de campo y nombres de variable.
+ * Lo usan la CLI (`pnpm agentes`) y el turno de los flujos (apps/web), así la regla es una sola.
  */
-import { parseConfigServidorMcp } from "../../packages/mcp-client/src/config";
+import { parseConfigServidorMcp } from "./config";
 
 const NOMBRE_VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const NOMBRE_CABECERA = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;

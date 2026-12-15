@@ -10,7 +10,7 @@ import {
   type PersonaPolicy,
   type PricingByRole,
 } from "@agency/core";
-import type { LLMPort } from "@agency/core";
+import type { FlujosPort, LLMPort } from "@agency/core";
 import type { InProcessJobPort } from "./jobs";
 
 /** Nombre del evento de Inngest y del JobPort en proceso que dispara una ejecución de IA. */
@@ -92,11 +92,13 @@ export async function aiPipelineJob(
   data: AiRunJobData,
   config: AiPipelineConfig = MOCK_AI_CONFIG,
   llm?: LLMPort,
+  flujos?: FlujosPort,
 ): Promise<AiRunRequestOutput> {
   // `llm` elige el adaptador de esta ejecución (conexión real o simulado). Sin él, usa el del contenedor.
+  // `flujos` selecciona el flujo activo. Sin él, el turno usa el pipeline E9 (modo mock).
   const result = await runAiRequest(
     { eventKey: data.eventKey, organizationId: data.organizationId, conversationId: data.conversationId },
-    { ...deps, budget: deps.aiBudget, documents: deps.documents, ...(llm ? { llm } : {}) },
+    { ...deps, budget: deps.aiBudget, documents: deps.documents, ...(llm ? { llm } : {}), ...(flujos ? { flujos } : {}) },
     config,
   );
   if (!result.ok) throw new AiPipelineJobFailedError(result.error.code, result.error.message);

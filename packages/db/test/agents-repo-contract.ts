@@ -42,9 +42,9 @@ function agente(nombre = "Asistente de pedidos", overrides: Partial<AgentDefinit
   } as AgentDefinition;
 }
 
-function flujo(nombre = "Atención general"): FlowDefinition {
+function flujo(nombre = "Atención general", id = "atencion_general"): FlowDefinition {
   return {
-    id: "atencion_general",
+    id,
     nombre,
     entrada: "clasificar",
     nodos: [
@@ -288,6 +288,50 @@ export function agentsRepoContract(open: () => Promise<{ harness: AgentsHarness;
       const row = await harness.db.select().from(schema.toolSources);
       const serialized = JSON.stringify(row);
       expect(serialized).not.toMatch(/valor-real|clave-real|Bearer |sk-abc/);
+    });
+
+    it("slug: es el config.id de la versión publicada más reciente y cambia al publicar otro id", async () => {
+      const repo = new AgentRepository(harness.db);
+      const { agent } = await repo.create(orgA, { config: agente("Slug A1", { id: "slug_a_v1" }) });
+      expect(agent.slug).toBe("slug_a_v1");
+      expect((await repo.list(orgA)).find((a) => a.id === agent.id)?.slug).toBe("slug_a_v1");
+
+      await repo.publishVersion(orgA, agent.id, { config: agente("Slug A1", { id: "slug_a_v2" }) });
+      const listed = (await repo.list(orgA)).find((a) => a.id === agent.id);
+      expect(listed?.slug).toBe("slug_a_v2");
+      expect(listed?.latestVersion).toBe(2);
+      expect((await repo.getPublishedVersion(orgA, agent.id))?.config.id).toBe("slug_a_v2");
+      // La versión anterior conserva su id: el slug sigue a la última versión, no a la primera.
+      expect((await repo.getVersion(orgA, agent.id, 1))?.config.id).toBe("slug_a_v1");
+    });
+
+    it("slug: un agente sin versiones publicadas tiene slug y versión null", async () => {
+      const repo = new AgentRepository(harness.db);
+      const [row] = await withTenant(harness.db, orgA, (tx) =>
+        tx.insert(schema.agents).values({ organizationId: orgA, name: "Agente sin versiones" }).returning(),
+      );
+      expect(row).toBeDefined();
+      const listed = (await repo.list(orgA)).find((a) => a.id === row?.id);
+      expect(listed?.slug).toBeNull();
+      expect(listed?.latestVersion).toBeNull();
+      expect(await repo.getPublishedVersion(orgA, row?.id ?? "")).toBeNull();
+    });
+
+    it("slug de flujos: config.id de la última versión, null sin versiones y cambia al publicar otro id", async () => {
+      const repo = new FlowRepository(harness.db);
+      const { flow } = await repo.create(orgA, { config: flujo("Slug F1", "slug_f_v1") });
+      expect(flow.slug).toBe("slug_f_v1");
+      await repo.publishVersion(orgA, flow.id, { config: flujo("Slug F1", "slug_f_v2") });
+      const listed = (await repo.list(orgA)).find((f) => f.id === flow.id);
+      expect(listed?.slug).toBe("slug_f_v2");
+      expect(listed?.latestVersion).toBe(2);
+
+      const [vacio] = await withTenant(harness.db, orgA, (tx) =>
+        tx.insert(schema.flows).values({ organizationId: orgA, name: "Flujo sin versiones" }).returning(),
+      );
+      const sinVersion = (await repo.list(orgA)).find((f) => f.id === vacio?.id);
+      expect(sinVersion?.slug).toBeNull();
+      expect(sinVersion?.latestVersion).toBeNull();
     });
 
     it("cierra la base", async () => {

@@ -55,6 +55,8 @@ export interface AgentRecord {
   id: string;
   organizationId: string;
   name: string;
+  /** Id de configuración (`AgentDefinition.id`) de la versión publicada más reciente; null si no tiene versiones. Es el que referencian los flujos. */
+  slug: string | null;
   status: EntityStatus;
   /** Número de la versión publicada más reciente, o null si no tiene versiones. */
   latestVersion: number | null;
@@ -76,6 +78,8 @@ export interface FlowRecord {
   id: string;
   organizationId: string;
   name: string;
+  /** Id de configuración (`FlowDefinition.id`) de la versión publicada más reciente; null si no tiene versiones. */
+  slug: string | null;
   status: EntityStatus;
   latestVersion: number | null;
   createdAt: Date;
@@ -189,6 +193,12 @@ async function translateUnique<T>(work: Promise<T>, mensaje: string): Promise<T>
   }
 }
 
+/** Última versión de una entidad, leída en la misma consulta que la lista (sin N+1). */
+interface UltimaVersion {
+  version: number;
+  slug: string | null;
+}
+
 function toAgentVersion(row: typeof schema.agentVersions.$inferSelect): AgentVersionRecord {
   return {
     id: row.id,
@@ -237,7 +247,7 @@ export class AgentRepository implements AgentRepositoryPort {
           .returning();
         if (!version) throw new Error("INSERT de versión sin fila devuelta");
         return {
-          agent: toAgentRecord(agent, 1),
+          agent: toAgentRecord(agent, { version: 1, slug: config.id }),
           version: toAgentVersion(version),
         };
       }),
@@ -316,23 +326,28 @@ export class AgentRepository implements AgentRepositoryPort {
         .where(eq(schema.agents.organizationId, organizationId))
         .orderBy(asc(schema.agents.name)),
       await tx
-        .select({ agentId: schema.agentVersions.agentId, value: max(schema.agentVersions.version) })
+        .selectDistinctOn([schema.agentVersions.agentId], {
+          agentId: schema.agentVersions.agentId,
+          version: schema.agentVersions.version,
+          slug: sql<string | null>`${schema.agentVersions.config} ->> 'id'`,
+        })
         .from(schema.agentVersions)
         .where(eq(schema.agentVersions.organizationId, organizationId))
-        .groupBy(schema.agentVersions.agentId),
+        .orderBy(schema.agentVersions.agentId, desc(schema.agentVersions.version)),
     ] as const);
-    const ultima = new Map(latest.map((r) => [r.agentId, Number(r.value)]));
+    const ultima = new Map(latest.map((r) => [r.agentId, { version: Number(r.version), slug: r.slug }]));
     return agents.map((a) => toAgentRecord(a, ultima.get(a.id) ?? null));
   }
 }
 
-function toAgentRecord(row: typeof schema.agents.$inferSelect, latestVersion: number | null): AgentRecord {
+function toAgentRecord(row: typeof schema.agents.$inferSelect, ultima: UltimaVersion | null): AgentRecord {
   return {
     id: row.id,
     organizationId: row.organizationId,
     name: row.name,
+    slug: ultima?.slug ?? null,
     status: row.status as EntityStatus,
-    latestVersion,
+    latestVersion: ultima?.version ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -358,7 +373,7 @@ export class FlowRepository implements FlowRepositoryPort {
           .values({ organizationId, flowId: flow.id, version: 1, graph, contentHash: hash, createdByMembershipId: membership })
           .returning();
         if (!version) throw new Error("INSERT de versión sin fila devuelta");
-        return { flow: toFlowRecord(flow, 1), version: toFlowVersion(version) };
+        return { flow: toFlowRecord(flow, { version: 1, slug: graph.id }), version: toFlowVersion(version) };
       }),
       `Ya existe un flujo llamado "${graph.nombre}"`,
     );
@@ -434,23 +449,28 @@ export class FlowRepository implements FlowRepositoryPort {
         .where(eq(schema.flows.organizationId, organizationId))
         .orderBy(asc(schema.flows.name)),
       await tx
-        .select({ flowId: schema.flowVersions.flowId, value: max(schema.flowVersions.version) })
+        .selectDistinctOn([schema.flowVersions.flowId], {
+          flowId: schema.flowVersions.flowId,
+          version: schema.flowVersions.version,
+          slug: sql<string | null>`${schema.flowVersions.graph} ->> 'id'`,
+        })
         .from(schema.flowVersions)
         .where(eq(schema.flowVersions.organizationId, organizationId))
-        .groupBy(schema.flowVersions.flowId),
+        .orderBy(schema.flowVersions.flowId, desc(schema.flowVersions.version)),
     ] as const);
-    const ultima = new Map(latest.map((r) => [r.flowId, Number(r.value)]));
+    const ultima = new Map(latest.map((r) => [r.flowId, { version: Number(r.version), slug: r.slug }]));
     return flows.map((f) => toFlowRecord(f, ultima.get(f.id) ?? null));
   }
 }
 
-function toFlowRecord(row: typeof schema.flows.$inferSelect, latestVersion: number | null): FlowRecord {
+function toFlowRecord(row: typeof schema.flows.$inferSelect, ultima: UltimaVersion | null): FlowRecord {
   return {
     id: row.id,
     organizationId: row.organizationId,
     name: row.name,
+    slug: ultima?.slug ?? null,
     status: row.status as EntityStatus,
-    latestVersion,
+    latestVersion: ultima?.version ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

@@ -9,6 +9,7 @@ import {
 } from "@agency/mock";
 import { aiPipelineConfigFor } from "@/lib/ai-config";
 import { llmForAiJob } from "@/lib/ai/adapter";
+import { flujosForAiJob } from "@/lib/ai/flujos-live";
 import { aiBudgetFallbackMicroUsd, getRuntime } from "@/lib/runtime";
 
 /**
@@ -20,6 +21,7 @@ import { aiBudgetFallbackMicroUsd, getRuntime } from "@/lib/runtime";
  *  - inbound-reconcile: reprocesa solo eventos sin processed_at, sin duplicar mensajes.
  *  - source-sync: caso de uso de E10 (lotes reanudables, filas inválidas por fila).
  *  - ai-pipeline: pipeline de IA de core con LLM simulado en mock; idempotente por id de evento (E9).
+ *    En live, si hay flujo activo (app_settings `flujo_activo`), responde ese flujo como borrador.
  */
 
 /**
@@ -100,6 +102,7 @@ export const aiPipeline = inngest.createFunction(
         job,
         await aiPipelineConfigFor(container, aiBudgetFallbackMicroUsd()),
         await llmForAiJob(container, job.organizationId),
+        flujosForAiJob(container),
       ),
     );
   },

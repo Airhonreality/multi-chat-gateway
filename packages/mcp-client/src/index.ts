@@ -16,3 +16,4 @@ export {
   type HerramientaDescubiertaMcp,
   type OpcionesDescubrimiento,
 } from "./descubrimiento";
+export { problemasConfigMcp, resolverConfigMcp, variablesFaltantes, variablesReferenciadas, comandosPermitidosDesde } from "./entorno";

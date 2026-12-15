@@ -13,6 +13,7 @@ import {
   type Conversation,
   type DocumentChunk,
   type DocumentSearchPort,
+  type FlujosPort,
   type LLMPort,
   type Message,
   type Project,
@@ -237,6 +238,8 @@ export interface WorldOptions {
   judge?: LLMPort;
   timers?: TimerPort;
   now?: Date;
+  /** Selector del flujo activo. Sin él, el turno usa E9 (como en producción sin flujo activo). */
+  flujos?: FlujosPort;
 }
 
 export interface World {
@@ -326,6 +329,7 @@ export function buildWorld(opts: WorldOptions): World {
     clock,
     ids: new SequentialIds(),
     timers: opts.timers,
+    flujos: opts.flujos,
   };
   // Unidad de trabajo sin transacciones (mismos repositorios), como en el contenedor mock.
   const ports: AiPipelinePorts = {

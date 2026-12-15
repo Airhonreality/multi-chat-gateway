@@ -28,6 +28,15 @@ import type { Finding } from "./grounding";
 import type { Figure } from "./grounding";
 import type { ToolCallRecord, ToolContext } from "./tools";
 import { systemTimers, withTimeout } from "./timeout";
+import {
+  contextoDeFlujo,
+  decisionDeFlujo,
+  ejecutarTurnoFlujo,
+  type FlujosPort,
+  type HerramientaOmitida,
+  type ResultadoTurnoFlujo,
+  type SeleccionFlujo,
+} from "../flows/turno";
 
 export interface AiPipelineConfig {
   persona: PersonaPolicy;
@@ -69,6 +78,11 @@ export interface AiPipelinePorts extends UowPorts {
   clock: Clock;
   ids: IdGenerator;
   timers?: TimerPort;
+  /**
+   * Selección del flujo activo de la organización. Si falta, o no hay flujo activo, el turno usa el
+   * pipeline E9 sin cambios. Un flujo que no se puede ejecutar también cae en E9 (con motivo).
+   */
+  flujos?: FlujosPort | undefined;
 }
 
 export type PipelineOutcome =
@@ -86,6 +100,13 @@ interface RunState {
   toolCalls: ToolCallRecord[];
   rewrites: number;
   aborted: boolean;
+  /** Motor que respondió: el flujo publicado o el pipeline E9. */
+  motor: "e9" | "flujo";
+  /** Motivo por el que un flujo activo no respondió y se usó E9. Null si no hubo flujo o fue el motor. */
+  motivoFallback: string | null;
+  flujo: { slug: string; version: number; flowVersionId: string; agentes: Array<{ slug: string; version: number }> } | null;
+  recorrido: string[];
+  herramientasOmitidas: HerramientaOmitida[];
 }
 
 /**
@@ -114,6 +135,7 @@ export async function runAiPipeline(
   if (loaded.kind === "skip") return { status: "skipped", runId: null, reason: loaded.reason };
   const ctx = loaded.ctx;
 
+  const seleccion = await seleccionarMotor(ports.flujos, ctx.organizationId);
   const startedAt = ports.clock.now();
   const runId = await ports.aiRuns.create({
     organizationId: ctx.organizationId,
@@ -141,10 +163,18 @@ export async function runAiPipeline(
     toolCalls: [],
     rewrites: 0,
     aborted: false,
+    motor: "e9",
+    motivoFallback: seleccion.kind === "fallback" ? seleccion.motivo : null,
+    flujo: null,
+    recorrido: [],
+    herramientasOmitidas: seleccion.kind === "fallback" || seleccion.kind === "flujo" ? seleccion.herramientasOmitidas : [],
   };
 
-  const work = executeStages(ctx, runId, ports, config, state, timers);
-  const timed = await withTimeout(work, config.totalTimeoutMs, timers);
+  // Un flujo puede tardar más que el presupuesto E9: el total se ajusta al presupuesto del flujo.
+  const totalMs = seleccion.kind === "flujo" ? Math.max(config.totalTimeoutMs, seleccion.flow.presupuestoMs + 1_000) : config.totalTimeoutMs;
+  const work = executeStages(ctx, runId, ports, config, state, timers, seleccion);
+  const timed = await withTimeout(work, totalMs, timers);
+  if (seleccion.kind === "flujo") await seleccion.liberar().catch(() => undefined);
   let outcome: PipelineOutcome;
   if (timed.ok) {
     outcome = timed.value;
@@ -161,6 +191,11 @@ export async function runAiPipeline(
       findings: state.findings.map((f) => ({ rule: f.ruleCode, severity: f.severity })),
       tools: state.toolCalls.map((t) => ({ name: t.name, latencyMs: t.latencyMs })),
       rewrites: state.rewrites,
+      motor: state.motor,
+      flujo: state.flujo,
+      motivoFallback: state.motivoFallback,
+      recorrido: state.recorrido,
+      herramientasOmitidas: state.herramientasOmitidas,
     },
     error: outcome.status === "error" ? { code: outcome.code } : null,
     finishedAt: ports.clock.now(),
@@ -170,6 +205,19 @@ export async function runAiPipeline(
   return outcome;
 }
 
+/**
+ * Resuelve qué motor responde. Cualquier fallo al leer la configuración del flujo activo se convierte
+ * en un motivo de fallback: nunca impide responder (E14, sección 3).
+ */
+async function seleccionarMotor(flujos: FlujosPort | undefined, organizationId: string): Promise<SeleccionFlujo> {
+  if (!flujos) return { kind: "sin_flujo" };
+  try {
+    return await flujos.seleccionar(organizationId);
+  } catch {
+    return { kind: "fallback", motivo: "No se pudo leer la configuración del flujo activo", herramientasOmitidas: [] };
+  }
+}
+
 async function executeStages(
   ctx: AiContext,
   runId: string,
@@ -177,6 +225,7 @@ async function executeStages(
   config: AiPipelineConfig,
   state: RunState,
   timers: TimerPort,
+  seleccion: SeleccionFlujo,
 ): Promise<PipelineOutcome> {
   const day = () => utcDay(ports.clock.now());
   const modelDeps = (llm: LLMPort): ModelCallDeps => ({
@@ -229,6 +278,64 @@ async function executeStages(
     return dispatch({ kind: "escalate", reasons: ["internal_data_request"] }, null, []);
   }
   const injectionSuspected = detectPromptInjection(ctx.customerText);
+
+  if (seleccion.kind === "flujo") {
+    state.stage = "generator";
+    state.motor = "flujo";
+    state.flujo = { slug: seleccion.slug, version: seleccion.version, flowVersionId: seleccion.flowVersionId, agentes: seleccion.agentes };
+    const turno: ResultadoTurnoFlujo = await ejecutarTurnoFlujo({
+      flow: seleccion.flow,
+      catalog: seleccion.catalog,
+      tools: seleccion.tools,
+      llmPara: seleccion.llmPara,
+      contexto: contextoDeFlujo(seleccion.catalog.agents.values(), {
+        customerText: ctx.customerText,
+        window: ctx.window,
+        contactName: ctx.contactName,
+        contactSegment: ctx.contactSegment,
+        projectName: ctx.projectName,
+      }),
+      texto: ctx.customerText,
+      toolContext: {
+        organizationId: ctx.organizationId,
+        projectId: ctx.projectId,
+        clock: ports.clock,
+        catalog: ports.catalog,
+        projects: ports.projects,
+        documents: ports.documents,
+        staleAfterDays: config.staleAfterDays,
+        agenteDeCliente: true,
+      },
+      clock: ports.clock,
+      timers,
+      pricing: config.pricing,
+      registrarCoste: async (microUsd) => {
+        state.costMicroUsd += microUsd;
+        await ports.budget.record(ctx.organizationId, day(), microUsd);
+      },
+      validacion: {
+        prohibitedTerms: config.persona.prohibitedTerms,
+        language: config.language,
+        maxTextLength: config.channelMaxTextLength,
+        allowedDigits: ctx.allowedDigits,
+        internalNotes: ctx.internalNotes,
+        staleAfterDays: config.staleAfterDays,
+      },
+    });
+    state.recorrido = turno.recorrido;
+    state.findings = turno.hallazgos;
+    if (turno.ok && turno.replyText !== null) {
+      // Un flujo nunca envía: su respuesta va como borrador, o escala si el validador la bloquea.
+      return dispatch(decisionDeFlujo(turno.hallazgos), turno.replyText, []);
+    }
+    // Flujo no utilizable: se registra el motivo y el turno continúa con el pipeline E9.
+    state.motor = "e9";
+    state.findings = [];
+    state.motivoFallback = turno.fallo
+      ? `${turno.fallo.codigo}${turno.fallo.nodoId ? ` en ${turno.fallo.nodoId}` : ""}`
+      : "FLOW_SIN_RESPUESTA";
+    state.stage = "context";
+  }
 
   state.stage = "analyzer";
   const analyzed = await runAnalyzer(ctx, modelDeps(ports.llm));

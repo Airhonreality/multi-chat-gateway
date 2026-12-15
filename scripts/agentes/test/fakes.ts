@@ -19,7 +19,7 @@ import type {
   ToolSourceRepositoryPort,
 } from "../../../packages/core/src/agents-admin/ports";
 import { contentHash } from "../../../packages/core/src/agents-admin/hash";
-import type { Dependencias, ProveedoresPort } from "../contexto";
+import type { Dependencias, FlujosCliPort, ProveedoresPort } from "../contexto";
 import {
   editarConexion,
   quitarConexion,
@@ -29,6 +29,7 @@ import {
   type AiInstancePort,
 } from "../../../apps/web/src/app/ajustes/ia/service";
 import { AI_CONNECTIONS_KEY, AI_SETTING_KEY, type AiConnection } from "../../../apps/web/src/app/ajustes/ia/profiles";
+import type { TrazaPrueba } from "../../../apps/web/src/lib/ai/flujos";
 
 let secuencia = 0;
 const nuevoId = (prefijo: string) => `${prefijo}-${++secuencia}`;
@@ -246,6 +247,33 @@ export function proveedoresFalsos(
   };
 }
 
+/** Motor de flujos falso: registra activaciones y pruebas. La prueba devuelve la traza dada. */
+export function motorFlujosFalso(opciones: { traza?: TrazaPrueba | Error; activo?: string | null } = {}): FlujosCliPort & {
+  activoActual: string | null;
+  pruebas: Array<{ slug: string; mensaje: string; modelo?: string | undefined; conexion?: string | undefined }>;
+} {
+  const estado = { activoActual: opciones.activo ?? null, pruebas: [] as Array<{ slug: string; mensaje: string; modelo?: string | undefined; conexion?: string | undefined }> };
+  return {
+    get activoActual() {
+      return estado.activoActual;
+    },
+    pruebas: estado.pruebas,
+    activo: async () => estado.activoActual,
+    activar: async (slug) => {
+      estado.activoActual = slug;
+    },
+    desactivar: async () => {
+      estado.activoActual = null;
+    },
+    probar: async (peticion) => {
+      estado.pruebas.push(peticion);
+      if (opciones.traza instanceof Error) throw opciones.traza;
+      if (!opciones.traza) throw new Error("sin traza en el fake");
+      return opciones.traza;
+    },
+  };
+}
+
 /** Dependencias completas con archivos virtuales. `archivos` mapea ruta -> contenido JSON o texto. */
 export function dependenciasFalsas(
   partes: Partial<Omit<Dependencias, "admin">> & {
@@ -263,6 +291,7 @@ export function dependenciasFalsas(
     admin: { agents: agentes, flows: flujos, tools: fuentes, ...partes.admin },
     discovery: partes.discovery ?? descubrimientoFalso([]),
     proveedores: partes.proveedores ?? proveedoresFalsos(),
+    motorFlujos: partes.motorFlujos ?? motorFlujosFalso(),
     entorno: partes.entorno ?? {},
     leerArchivo: partes.leerArchivo ?? (async (ruta: string) => {
       const contenido = archivos[ruta];

@@ -132,6 +132,42 @@ export const GRUPOS: GrupoDef[] = [
         descripcion: "Valida el flujo (ciclos, agentes publicados, herramientas activas) y publica una versión.",
         ejemplos: ["pnpm agentes flujos publicar --archivo mi-flujo.json"],
       },
+      {
+        nombre: "activo",
+        posicionales: [],
+        opciones: [],
+        descripcion: "Muestra el flujo activo de la organización (o que responde el pipeline E9).",
+        ejemplos: ["pnpm agentes flujos activo"],
+      },
+      {
+        nombre: "activar",
+        posicionales: ["slug"],
+        opciones: [],
+        descripcion: "Marca un flujo publicado como activo. Los mensajes entrantes se responden con él como borrador.",
+        ejemplos: ["pnpm agentes flujos activar atencion_general"],
+      },
+      {
+        nombre: "desactivar",
+        posicionales: [],
+        opciones: [],
+        descripcion: "Quita el flujo activo: vuelve el pipeline E9.",
+        ejemplos: ["pnpm agentes flujos desactivar"],
+      },
+      {
+        nombre: "probar",
+        posicionales: ["slug"],
+        opciones: [
+          { nombre: "mensaje", tipo: "valor", descripcion: "Mensaje de cliente de ejemplo (obligatorio)." },
+          { nombre: "modelo", tipo: "valor", descripcion: "Modelo del proveedor. Por defecto, el más barato que admite herramientas." },
+          { nombre: "conexion", tipo: "valor", descripcion: "Id de la conexión de proveedor. Por defecto, la del primer agente del flujo." },
+        ],
+        descripcion:
+          "Ejecuta el flujo publicado contra un mensaje de ejemplo y muestra la traza (nodos, herramientas, arista, validador, coste). Llama al proveedor real con su clave guardada; no escribe conversaciones ni envía.",
+        ejemplos: [
+          'pnpm agentes flujos probar atencion_general --mensaje "¿Tienen mesas de roble?"',
+          'pnpm agentes flujos probar atencion_general --mensaje "Hola" --json',
+        ],
+      },
     ],
   },
   {

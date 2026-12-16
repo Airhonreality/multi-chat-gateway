@@ -23,6 +23,7 @@ export const AGENTES_ADMIN_CODIGOS = [
   "VERSION_NO_PUBLICADA",
   "CONFIGURACION_INVALIDA",
   "CONFIGURACION_CON_ERRORES",
+  "APLICACION_FALLIDA",
 ] as const;
 export type AgentesAdminCodigo = (typeof AGENTES_ADMIN_CODIGOS)[number];
 

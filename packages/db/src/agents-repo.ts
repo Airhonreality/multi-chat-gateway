@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, max, sql } from "drizzle-orm";
 import type { AgentDefinition, FlowDefinition, JsonSchemaNode } from "@agency/contracts";
+import type { AgentesAdminDeps, UnidadAgentes } from "@agency/core";
 import { type Db, withTenant } from "./connection";
 import * as schema from "./schema";
 import {
@@ -610,4 +611,31 @@ function toToolDefRecord(row: typeof schema.toolDefs.$inferSelect): ToolDefRecor
     readOnly: row.readOnly,
     enabled: row.enabled,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Unidad de trabajo                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Unidad de trabajo de `aplicar`: una transacción de Drizzle con el contexto de la organización
+ * (`setTenant`: RLS activo, rol de aplicación) y los tres repositorios ligados a ella. Cada
+ * repositorio llama a `withTenant`, que reutiliza la transacción que recibe: todo lo escrito en
+ * `fn` se confirma o se revierte junto. Si `fn` lanza, la transacción entera se deshace.
+ */
+export class AgentesUnitOfWork implements UnidadAgentes {
+  constructor(private readonly db: Db) {}
+
+  ejecutar<T>(organizationId: string, fn: (deps: AgentesAdminDeps) => Promise<T>): Promise<T> {
+    return this.db.transaction((tx) => {
+      const conexion = tx as unknown as Db;
+      return withTenant(conexion, organizationId, () =>
+        fn({
+          agents: new AgentRepository(conexion),
+          flows: new FlowRepository(conexion),
+          tools: new ToolSourceRepository(conexion),
+        }),
+      );
+    });
+  }
 }

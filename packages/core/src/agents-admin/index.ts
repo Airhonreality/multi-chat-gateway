@@ -27,6 +27,7 @@ export type {
   OpcionesPublicacion,
   PublicacionEntrada,
   ToolSourceRepositoryPort,
+  UnidadAgentes,
 } from "./ports";
 export { crearAgente, publicarVersionAgente, parsearAgente, problemasDeHerramientas, type PublicacionAgente } from "./agentes";
 export { crearFlujo, publicarVersionFlujo, parsearFlujo, problemasDeFlujo, type PublicacionFlujo } from "./flujos";

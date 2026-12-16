@@ -132,10 +132,24 @@ export interface McpDiscoveryPort {
 /*  Dependencias de los casos de uso                                  */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Unidad de trabajo de la administración de agentes. `ejecutar` da a `fn` puertos ligados a una
+ * única transacción con el contexto de la organización (RLS). Si `fn` lanza, no queda nada escrito.
+ * Lo implementa packages/db (AgentesUnitOfWork). Core no importa la base: la composición la inyecta.
+ */
+export interface UnidadAgentes {
+  ejecutar<T>(organizationId: string, fn: (deps: AgentesAdminDeps) => Promise<T>): Promise<T>;
+}
+
 export interface AgentesAdminDeps {
   agents: AgentRepositoryPort;
   flows: FlowRepositoryPort;
   tools: ToolSourceRepositoryPort;
+  /**
+   * Opcional. Con ella, `aplicarConfiguracion` escribe todo el documento en una sola transacción.
+   * Sin ella, las escrituras van una a una y un fallo deja lo anterior escrito.
+   */
+  unidad?: UnidadAgentes;
 }
 
 export interface OpcionesPublicacion {

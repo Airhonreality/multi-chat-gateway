@@ -75,6 +75,16 @@ describe("traducirError: códigos de salida", () => {
     expect(traducirError(new CliError("USO", "x", EXIT.USO)).salida).toBe(2);
   });
 
+  it("APLICACION_FALLIDA es infraestructura (4) y lleva el elemento que falló", () => {
+    const e = new AgentesAdminError("APLICACION_FALLIDA", "Falló agente redactor; se ha revertido todo", [
+      { codigo: "APLICACION_FALLIDA", mensaje: "agente redactor: disco lleno en 10.0.0.5" },
+    ]);
+    const t = traducirError(e, ["10.0.0.5"]);
+    expect(t.salida).toBe(EXIT.INFRAESTRUCTURA);
+    expect(t.codigo).toBe("APLICACION_FALLIDA");
+    expect(t.problemas).toEqual([{ codigo: "APLICACION_FALLIDA", mensaje: "agente redactor: disco lleno en [oculto]" }]);
+  });
+
   it("AgentesAdminError con lista de problemas es validación (3) y lleva los problemas", () => {
     const e = new AgentesAdminError("FLUJO_INVALIDO", "El flujo no es válido (y 1 más)", [
       { codigo: "FLUJO_INVALIDO", mensaje: "ciclo" },

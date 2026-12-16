@@ -18,6 +18,7 @@ export function AccionFormulario({
   etiqueta,
   deshabilitado = false,
   describidoPor,
+  nombreAccesible,
 }: {
   accion: (prev: AccionEstado, formData: FormData) => Promise<AccionEstado>;
   campos?: Record<string, string>;
@@ -25,6 +26,8 @@ export function AccionFormulario({
   deshabilitado?: boolean;
   /** Id de un texto visible que explica por qué el botón está deshabilitado. */
   describidoPor?: string;
+  /** Nombre del elemento al que se aplica (p. ej. el flujo). Se añade al nombre accesible del botón. */
+  nombreAccesible?: string;
 }) {
   const [estado, formAction, pendiente] = useActionState(accion, ESTADO_INICIAL_ACCION);
   const id = useId();
@@ -33,7 +36,7 @@ export function AccionFormulario({
       {Object.entries(campos).map(([nombre, valor]) => (
         <input key={nombre} type="hidden" name={nombre} value={valor} />
       ))}
-      <Button type="submit" variant="outline" size="sm" disabled={pendiente || deshabilitado} aria-describedby={describidoPor}>
+      <Button type="submit" variant="outline" size="sm" disabled={pendiente || deshabilitado} aria-describedby={describidoPor} aria-label={nombreAccesible ? `${etiqueta}: ${nombreAccesible}` : undefined}>
         {pendiente ? T.pending : etiqueta}
       </Button>
       <p id={`${id}-estado`} role="status" aria-live="polite" className="text-sm text-muted-foreground">

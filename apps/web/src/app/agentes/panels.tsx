@@ -158,9 +158,9 @@ function FilaFlujoTabla({ fila }: { fila: FilaFlujo }) {
       <td className="py-2 pr-4">{estadoFlujo(fila.activo)}</td>
       <td className="py-2">
         {fila.activo ? (
-          <AccionFormulario accion={desactivarFlujoAction} etiqueta={T.flujos.deactivate} />
+          <AccionFormulario accion={desactivarFlujoAction} etiqueta={T.flujos.deactivate} nombreAccesible={fila.nombre} />
         ) : fila.slug ? (
-          <AccionFormulario accion={activarFlujoAction} campos={{ slug: fila.slug }} etiqueta={T.flujos.activate} />
+          <AccionFormulario accion={activarFlujoAction} campos={{ slug: fila.slug }} etiqueta={T.flujos.activate} nombreAccesible={fila.nombre} />
         ) : (
           <span className="text-muted-foreground">{T.flujos.notPublished}</span>
         )}

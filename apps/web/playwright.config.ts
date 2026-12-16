@@ -27,6 +27,8 @@ const LIVE_PG_ENV = {
   DATA_MODE: "live",
   APP_URL: E2E_SERVERS.livePg,
   DATABASE_URL: PG_URL ?? "",
+  // Fija Postgres: el .env.local de desarrollo define DB_DRIVER=pglite y el servidor leería otra base.
+  DB_DRIVER: "postgres",
   ENCRYPTION_MASTER_KEY: TEST_MASTER_KEY,
   AUTH_SECRET: "prueba-no-real-prueba-no-real-prueba",
   INNGEST_SIGNING_KEY: "prueba-no-real",

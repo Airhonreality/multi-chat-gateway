@@ -83,6 +83,11 @@ async function borrarCuenta(c: Cuenta): Promise<void> {
  */
 async function iniciarSesion(page: Page): Promise<void> {
   await page.goto(`${LIVE}/acceso?next=/agentes`);
+  // Antes de rellenar: React debe haber hidratado el formulario, si no el clic no dispara el login.
+  await page.waitForFunction(() => {
+    const el = document.querySelector("#login-email");
+    return !!el && Object.keys(el).some((k) => k.startsWith("__reactProps"));
+  });
   await page.getByLabel("Correo electrónico").fill(cuenta.email);
   await page.getByLabel("Contraseña").fill(PASSWORD);
   const signIn = page.waitForResponse((res) => res.url().endsWith("/api/auth/sign-in/email"));
@@ -154,14 +159,14 @@ test.describe("/agentes en navegador", () => {
     await expect(fila.getByText("Inactivo", { exact: true })).toBeVisible();
 
     try {
-      await fila.getByRole("button", { name: "Activar", exact: true }).click();
+      await fila.getByRole("button", { name: /^Activar/ }).click();
       await expect(page.getByTestId("flujo-activo")).toHaveText(`Flujo activo: ${FLUJO}.`, { timeout: 60_000 });
       await expect(fila.getByText("Activo", { exact: true })).toBeVisible();
-      await expect(fila.getByRole("button", { name: "Desactivar", exact: true })).toBeVisible();
+      await expect(fila.getByRole("button", { name: /^Desactivar/ })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("agentes-flujo-activo.png"), fullPage: true });
     } finally {
       // Siempre se desactiva, aunque falle una comprobación intermedia.
-      const desactivar = fila.getByRole("button", { name: "Desactivar", exact: true });
+      const desactivar = fila.getByRole("button", { name: /^Desactivar/ });
       if (await desactivar.isVisible()) {
         await desactivar.click();
       }
@@ -169,7 +174,7 @@ test.describe("/agentes en navegador", () => {
 
     await expect(page.getByTestId("flujo-activo")).toHaveText("Ningún flujo activo: responde el pipeline E9.", { timeout: 60_000 });
     await expect(fila.getByText("Inactivo", { exact: true })).toBeVisible();
-    await expect(fila.getByRole("button", { name: "Activar", exact: true })).toBeVisible();
+    await expect(fila.getByRole("button", { name: /^Activar/ })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("agentes-flujo-desactivado.png"), fullPage: true });
   });
 
@@ -242,7 +247,7 @@ test.describe("/agentes en navegador", () => {
     try {
       await expect(page.getByTestId("flujo-activo")).toHaveText(`Flujo activo: ${FLUJO}.`, { timeout: 60_000 });
     } finally {
-      const desactivar = page.getByRole("row").filter({ hasText: FLUJO }).getByRole("button", { name: "Desactivar", exact: true });
+      const desactivar = page.getByRole("row").filter({ hasText: FLUJO }).getByRole("button", { name: /^Desactivar/ });
       if (await desactivar.isVisible()) await desactivar.click();
       await expect(page.getByTestId("flujo-activo")).toHaveText("Ningún flujo activo: responde el pipeline E9.", { timeout: 60_000 });
     }

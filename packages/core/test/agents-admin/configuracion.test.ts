@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { AgentesAdminError, aplicarConfiguracion, planificarConfiguracion, registrarFuente, descubrirHerramientas } from "../../src";
 import type { PlanConfiguracion } from "../../src";
 import { FLUJO_EJEMPLO, REDACTOR, RECEPCIONISTA, RESOLVEDOR } from "../flows/fixtures";
-import { ORG, entorno, escrituras, type Entorno } from "./fakes";
+import { fakeUnidad, ORG, entorno, escrituras, type Entorno } from "./fakes";
+import { vi } from "vitest";
 
 const DOCUMENTO = {
   agentes: [RECEPCIONISTA, RESOLVEDOR, REDACTOR],
@@ -104,6 +105,80 @@ describe("aplicarConfiguracion", () => {
     const e = entorno();
     const error = await aplicarConfiguracion(ORG, { agentes: "no es una lista" }, e.deps).catch((x: unknown) => x);
     expect((error as AgentesAdminError).codigo).toBe("CONFIGURACION_INVALIDA");
+  });
+});
+
+describe("aplicarConfiguracion con unidad de trabajo", () => {
+  const TRES_AGENTES = { agentes: [RECEPCIONISTA, RESOLVEDOR, REDACTOR], flujos: [], fuentes: [] };
+
+  /** Falla la n-ésima escritura de agentes dentro de la unidad. */
+  function fallaEnEscritura(n: number) {
+    return (deps: Entorno["deps"]): Entorno["deps"] => {
+      let cuenta = 0;
+      const contar = () => {
+        cuenta += 1;
+        if (cuenta === n) throw new Error("fallo inyectado en escritura");
+      };
+      return {
+        ...deps,
+        agents: {
+          ...deps.agents,
+          create: async (org, input) => {
+            contar();
+            return deps.agents.create(org, input);
+          },
+          publishVersion: async (org, id, input) => {
+            contar();
+            return deps.agents.publishVersion(org, id, input);
+          },
+        },
+      };
+    };
+  }
+
+  it("un fallo en el tercer elemento revierte los anteriores y nombra el elemento", async () => {
+    const e = entorno();
+    const deps = { ...e.deps, unidad: fakeUnidad(e, fallaEnEscritura(3)) };
+    const error = await aplicarConfiguracion(ORG, TRES_AGENTES, deps, { modo: "aplicar" }).catch((x: unknown) => x);
+    expect(error).toBeInstanceOf(AgentesAdminError);
+    expect((error as AgentesAdminError).codigo).toBe("APLICACION_FALLIDA");
+    const problema = ((error as AgentesAdminError).detalles as Array<{ mensaje: string; detalles: { id: string } }>)[0];
+    expect(problema?.detalles.id).toBe("redactor");
+    expect(e.agentes.repo.agentes.size).toBe(0);
+    expect(e.flujos.repo.flujos.size).toBe(0);
+  });
+
+  it("un fallo al publicar versiones nuevas no deja ninguna versión nueva", async () => {
+    const e = entorno();
+    const deps = { ...e.deps, unidad: fakeUnidad(e) };
+    await aplicarConfiguracion(ORG, TRES_AGENTES, deps, { modo: "aplicar" });
+    const cambiado = {
+      ...TRES_AGENTES,
+      agentes: [
+        { ...RECEPCIONISTA, instrucciones: "Otra: {{entrada.texto}}" },
+        { ...RESOLVEDOR, instrucciones: "Otra: {{entrada.texto}}" },
+        { ...REDACTOR, instrucciones: "Otra: {{entrada.texto}}" },
+      ],
+    };
+    const conFallo = { ...e.deps, unidad: fakeUnidad(e, fallaEnEscritura(3)) };
+    await expect(aplicarConfiguracion(ORG, cambiado, conFallo, { modo: "aplicar" })).rejects.toMatchObject({ codigo: "APLICACION_FALLIDA" });
+    for (const agente of e.agentes.repo.agentes.values()) expect(agente.versiones).toHaveLength(1);
+  });
+
+  it("sin unidad, el mensaje advierte de que lo escrito antes puede quedar", async () => {
+    const e = entorno();
+    const deps = { ...fallaEnEscritura(3)(e.deps), unidad: undefined };
+    const error = await aplicarConfiguracion(ORG, TRES_AGENTES, deps, { modo: "aplicar" }).catch((x: unknown) => x);
+    expect((error as AgentesAdminError).codigo).toBe("APLICACION_FALLIDA");
+    expect((error as AgentesAdminError).message).toContain("puede quedar");
+  });
+
+  it("con unidad, todo el documento pasa por una única ejecución", async () => {
+    const e = entorno();
+    const ejecutar = vi.fn(fakeUnidad(e).ejecutar);
+    await aplicarConfiguracion(ORG, TRES_AGENTES, { ...e.deps, unidad: { ejecutar } }, { modo: "aplicar" });
+    expect(ejecutar).toHaveBeenCalledTimes(1);
+    expect(e.agentes.repo.agentes.size).toBe(3);
   });
 });
 

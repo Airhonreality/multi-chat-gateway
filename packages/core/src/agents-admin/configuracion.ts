@@ -214,12 +214,53 @@ export async function planificarConfiguracion(organizationId: string, documento:
   return plan;
 }
 
+/** Publicación común a todos los elementos del documento. */
+type Publicacion = { createdByMembershipId: string | null };
+
+/** Escribe un elemento pendiente con los casos de uso individuales (que re-comprueban dentro de la unidad). */
+async function escribirElemento(organizationId: string, pendiente: Pendiente, deps: AgentesAdminDeps, publicacion: Publicacion): Promise<void> {
+  if (pendiente.tipo === "fuente") {
+    await registrarFuente(organizationId, pendiente.entrada, deps);
+  } else if (pendiente.tipo === "agente") {
+    if (pendiente.accion === "crear") await crearAgente(organizationId, pendiente.entrada, deps, publicacion);
+    else await publicarVersionAgente(organizationId, pendiente.id, pendiente.entrada, deps, publicacion);
+  } else if (pendiente.accion === "crear") {
+    await crearFlujo(organizationId, pendiente.entrada, deps, publicacion);
+  } else {
+    await publicarVersionFlujo(organizationId, pendiente.id, pendiente.entrada, deps, publicacion);
+  }
+}
+
+/**
+ * Error que identifica el elemento que falló. Lleva la causa (código o mensaje) en `detalles`, para
+ * que la CLI muestre qué elemento es. El cierre del mensaje depende de si hubo transacción.
+ */
+function elementoFallido(pendiente: Pendiente, causa: unknown, transaccional: boolean): AgentesAdminError {
+  const motivo = causa instanceof Error ? causa.message : "error desconocido";
+  const codigoCausa = causa instanceof AgentesAdminError ? causa.codigo : null;
+  const cierre = transaccional
+    ? "Se ha revertido todo: no queda nada escrito."
+    : "El almacén no admite transacciones: lo escrito antes de este elemento puede quedar.";
+  return new AgentesAdminError(
+    "APLICACION_FALLIDA",
+    `Falló ${pendiente.tipo} ${pendiente.id}; el documento no se ha aplicado completo. ${cierre}`,
+    [
+      {
+        codigo: "APLICACION_FALLIDA",
+        mensaje: `${pendiente.tipo} ${pendiente.id}: ${motivo}`,
+        detalles: { tipo: pendiente.tipo, id: pendiente.id, accion: pendiente.accion, causa: codigoCausa },
+      },
+    ],
+  );
+}
+
 /**
  * Aplica un documento. Por defecto solo devuelve el plan (dry-run). En modo "aplicar" lanza
  * CONFIGURACION_CON_ERRORES si el plan tiene errores, sin escribir nada. Las escrituras van en
- * orden (fuentes, agentes, flujos) y reutilizan los casos de uso individuales. No hay una unidad
- * de trabajo entre ellas: si una falla a mitad, lo ya escrito queda, y volver a aplicar completa el
- * resto sin duplicar versiones.
+ * orden (fuentes, agentes, flujos). Si hay unidad de trabajo, todas van en una transacción: un
+ * fallo revierte el documento entero. Si un elemento falla, se lanza APLICACION_FALLIDA con ese
+ * elemento. Aplicar de nuevo no duplica versiones: cada caso de uso compara por hash dentro de la
+ * unidad.
  */
 export async function aplicarConfiguracion(
   organizationId: string,
@@ -235,20 +276,21 @@ export async function aplicarConfiguracion(
     throw new AgentesAdminError("CONFIGURACION_CON_ERRORES", "El plan tiene errores; no se ha aplicado nada", salida);
   }
 
-  const publicacion = { createdByMembershipId: opciones.createdByMembershipId ?? null };
-  for (const tipo of ["fuente", "agente", "flujo"] as const) {
-    for (const pendiente of pendientes.filter((p) => p.tipo === tipo)) {
-      if (tipo === "fuente") {
-        await registrarFuente(organizationId, pendiente.entrada, deps);
-      } else if (tipo === "agente") {
-        if (pendiente.accion === "crear") await crearAgente(organizationId, pendiente.entrada, deps, publicacion);
-        else await publicarVersionAgente(organizationId, pendiente.id, pendiente.entrada, deps, publicacion);
-      } else if (pendiente.accion === "crear") {
-        await crearFlujo(organizationId, pendiente.entrada, deps, publicacion);
-      } else {
-        await publicarVersionFlujo(organizationId, pendiente.id, pendiente.entrada, deps, publicacion);
+  const publicacion: Publicacion = { createdByMembershipId: opciones.createdByMembershipId ?? null };
+  const transaccional = deps.unidad !== undefined;
+  const escribirTodo = async (puertos: AgentesAdminDeps): Promise<void> => {
+    for (const tipo of ["fuente", "agente", "flujo"] as const) {
+      for (const pendiente of pendientes.filter((p) => p.tipo === tipo)) {
+        try {
+          await escribirElemento(organizationId, pendiente, puertos, publicacion);
+        } catch (error) {
+          throw elementoFallido(pendiente, error, transaccional);
+        }
       }
     }
-  }
+  };
+
+  if (deps.unidad) await deps.unidad.ejecutar(organizationId, escribirTodo);
+  else await escribirTodo(deps);
   return { ...salida, ejecutado: true };
 }

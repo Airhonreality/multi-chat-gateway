@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type { AgentDefinition, FlowDefinition, JsonSchemaNode } from "@agency/contracts";
 import type {
   AgentesAdminDeps,
+  UnidadAgentes,
   AgenteRegistro,
   AgenteVersionRegistro,
   FlujoRegistro,
@@ -196,4 +197,32 @@ export function escrituras(e: Entorno): number {
     cuenta(e.flujos.repo.publishVersion) +
     cuenta(e.fuentes.repo.saveSource)
   );
+}
+
+/**
+ * Unidad de trabajo falsa con reversión: si `fn` lanza, restaura el estado en memoria de los fakes
+ * (como haría la transacción). `envolver` permite inyectar un fallo en los puertos que recibe `fn`.
+ * Los vi.fn conservan su historial de llamadas.
+ */
+export function fakeUnidad(e: Entorno, envolver: (deps: Entorno["deps"]) => Entorno["deps"] = (d) => d): UnidadAgentes {
+  return {
+    ejecutar: async (_org, fn) => {
+      const antes = {
+        agentes: structuredClone([...e.agentes.repo.agentes]),
+        flujos: structuredClone([...e.flujos.repo.flujos]),
+        fuentes: structuredClone([...e.fuentes.repo.fuentes]),
+      };
+      try {
+        return await fn(envolver(e.deps));
+      } catch (error) {
+        e.agentes.repo.agentes.clear();
+        for (const [k, v] of antes.agentes) e.agentes.repo.agentes.set(k, v);
+        e.flujos.repo.flujos.clear();
+        for (const [k, v] of antes.flujos) e.flujos.repo.flujos.set(k, v);
+        e.fuentes.repo.fuentes.clear();
+        for (const [k, v] of antes.fuentes) e.fuentes.repo.fuentes.set(k, v);
+        throw error;
+      }
+    },
+  };
 }

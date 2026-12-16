@@ -8,7 +8,7 @@ import type { ProviderFetchLike, ProviderModel } from "../../packages/llm-provid
 import type { McpDiscoveryPort } from "../../packages/core/src/agents-admin/ports";
 import type { BaseDatosPort } from "../../packages/core/src/agents-admin/base-datos";
 import type { AgentesAdminDeps } from "../../packages/core/src/agents-admin/ports";
-import { AgentRepository, FlowRepository, ToolSourceRepository } from "../../packages/db/src/agents-repo";
+import { AgentesUnitOfWork, AgentRepository, FlowRepository, ToolSourceRepository } from "../../packages/db/src/agents-repo";
 import { createLiveContainer } from "../../packages/db/src/live-container";
 import { parseMasterKey } from "../../packages/db/src/secrets-crypto";
 import { createMcpDiscovery } from "../../packages/mcp-client/src/descubrimiento";
@@ -180,6 +180,7 @@ export async function abrirContexto(entorno: Readonly<Record<string, string | un
         agents: new AgentRepository(db),
         flows: new FlowRepository(db),
         tools: new ToolSourceRepository(db),
+        unidad: new AgentesUnitOfWork(db),
       },
       motorFlujos: {
         activo: () => leerFlujoActivo(container.instance),

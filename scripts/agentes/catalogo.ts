@@ -231,7 +231,7 @@ export const GRUPOS: GrupoDef[] = [
         posicionales: ["documento"],
         opciones: [OPCION_EJECUTAR],
         descripcion:
-          "Compara el documento con el estado actual y muestra el plan. Con --ejecutar aplica solo si el plan no tiene errores. Aplicar dos veces no crea versiones nuevas.",
+          "Compara el documento con el estado actual y muestra el plan. Con --ejecutar aplica solo si el plan no tiene errores, todo o nada: si un elemento falla, se revierte el documento entero (código 4). Aplicar dos veces no crea versiones nuevas.",
         ejemplos: [
           "pnpm agentes aplicar mi-configuracion.json",
           "pnpm agentes aplicar mi-configuracion.json --ejecutar --json",

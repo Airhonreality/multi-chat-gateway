@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ejecutarCli } from "../ejecutar";
 import { EXIT } from "../cli";
 import { dependenciasFalsas, descubrimientoFalso, escritorDeCaptura, proveedoresFalsos } from "./fakes";
+import type { UnidadAgentes } from "../../../packages/core/src/agents-admin/ports";
 
 /* Documentos de ejemplo, válidos salvo que se indique. */
 
@@ -167,6 +168,45 @@ describe("ejecutarCli: agentes y flujos", () => {
     const r = await correr(["flujos", "publicar", "--archivo", "f.json", "--json"], deps);
     expect(r.codigo).toBe(EXIT.VALIDACION);
     expect(JSON.parse(r.cap.out[0] as string).problemas[0]).toMatchObject({ codigo: "AGENTE_NO_ENCONTRADO" });
+  });
+});
+
+describe("ejecutarCli: aplicar con unidad de trabajo que falla", () => {
+  it("un fallo en el tercer elemento sale con 4 y nombra el elemento; no se aplica nada más", async () => {
+    const tres = {
+      agentes: ["uno", "dos", "tres"].map((id) => ({ ...AGENTE, id, nombre: `Agente ${id}` })),
+      flujos: [],
+      fuentes: [],
+    };
+    let deps: ReturnType<typeof dependenciasFalsas> | undefined;
+    // Unidad falsa: la escritura 3 falla. Sin reversión en memoria: aquí solo se comprueba la traducción.
+    const unidad: UnidadAgentes = {
+      ejecutar: async (_org, fn) => {
+        const base = deps!.admin;
+        let n = 0;
+        return fn({
+          ...base,
+          agents: {
+            ...base.agents,
+            create: async (org, input) => {
+              n += 1;
+              if (n === 3) throw new Error("fallo inyectado");
+              return base.agents.create(org, input);
+            },
+          },
+        });
+      },
+    };
+    deps = dependenciasFalsas({ archivos: { "doc.json": JSON.stringify(tres) }, admin: { unidad } });
+    const r = await correr(["aplicar", "doc.json", "--ejecutar", "--json"], deps);
+    expect(r.codigo).toBe(EXIT.INFRAESTRUCTURA);
+    const error = r.cap.out.map((l) => JSON.parse(l)).at(-1);
+    expect(error).toMatchObject({
+      ok: false,
+      codigo: "APLICACION_FALLIDA",
+      salida: EXIT.INFRAESTRUCTURA,
+      problemas: [expect.objectContaining({ codigo: "APLICACION_FALLIDA", mensaje: "agente tres: fallo inyectado" })],
+    });
   });
 });
 

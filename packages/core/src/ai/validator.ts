@@ -16,8 +16,9 @@ export interface DeterministicInput {
   toolFigures: Figure[];
   toolSkus: string[];
   /**
-   * Resultados completos de las herramientas del turno que salieron bien. Se comparan como texto para
-   * UNSUPPORTED_AVAILABILITY: una afirmación de negocio necesita un término de algún resultado.
+   * Resultados completos de las herramientas del turno que salieron bien. Para
+   * UNSUPPORTED_AVAILABILITY, una afirmación de negocio necesita que un campo de identificación
+   * (nombre o descripción) de algún resultado contenga su sujeto completo (ver grounding.ts).
    */
   toolValues: unknown[];
   prohibitedTerms: string[];

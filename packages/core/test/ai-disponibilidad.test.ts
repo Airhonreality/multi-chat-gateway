@@ -288,3 +288,66 @@ describe("disponibilidad: flujo publicado", () => {
     expect(primera?.messages[0]?.content).toContain("No afirmes disponibilidad, precios ni plazos que no estén en los resultados de herramientas de este turno");
   });
 });
+
+/* ------------------------------------------------------------------ */
+/*  Sujeto de la afirmación y campos de identificación                */
+/* ------------------------------------------------------------------ */
+
+describe("disponibilidad: el respaldo cubre el sujeto completo", () => {
+  it("'tenemos mesas de pino' no se respalda con una 'mesa de roble' del turno", () => {
+    expect(hallazgos("Tenemos mesas de pino.", [{ name: "Mesa de roble" }])).toEqual(["UNSUPPORTED_AVAILABILITY:block"]);
+  });
+
+  it("'tenemos mesas de roble' sí se respalda con una 'mesa de roble' del turno", () => {
+    expect(hallazgos("Tenemos mesas de roble.", [{ name: "Mesa de roble" }])).toEqual([]);
+  });
+
+  it("singular y plural del sujeto cuentan igual en ambos sentidos", () => {
+    expect(hallazgos("Tenemos mesa de roble.", [{ name: "Mesas de roble" }])).toEqual([]);
+    expect(hallazgos("Tenemos mesas de roble.", [{ name: "Mesa de roble" }])).toEqual([]);
+  });
+
+  it("una negación del sujeto no se bloquea aunque el turno tenga otro producto", () => {
+    expect(hallazgos("No tenemos mesas de pino.", [{ name: "Mesa de roble" }])).toEqual([]);
+  });
+
+  it("una pregunta sobre el sujeto no se bloquea aunque el turno tenga otro producto", () => {
+    expect(hallazgos("¿Tienen mesas de pino?", [{ name: "Mesa de roble" }])).toEqual([]);
+  });
+
+  it("sin modificador en la afirmación, basta con la cabeza del sujeto", () => {
+    expect(hallazgos("Tenemos mesas.", [{ name: "Mesa de roble" }])).toEqual([]);
+  });
+
+  it("un adjetivo pegado al sustantivo es modificador: 'mesas redondas' no se respalda con 'mesa cuadrada'", () => {
+    expect(hallazgos("Tenemos mesas redondas.", [{ name: "Mesa cuadrada" }])).toEqual(["UNSUPPORTED_AVAILABILITY:block"]);
+    expect(hallazgos("Tenemos mesas redondas.", [{ name: "Mesa redonda" }])).toEqual([]);
+  });
+
+  it("modificadores coordinados: 'mesas de pino y de roble' exige un campo que los contenga a los dos", () => {
+    expect(hallazgos("Tenemos mesas de pino y de roble.", [{ name: "Mesa de roble" }])).toEqual(["UNSUPPORTED_AVAILABILITY:block"]);
+    expect(hallazgos("Tenemos mesas de pino y de roble.", [{ name: "Mesa de pino y de roble" }])).toEqual([]);
+  });
+
+  it("modificadores en campos distintos del mismo resultado no bastan: deben estar en el mismo campo", () => {
+    const resultado = { name: "Mesa", description: "De roble" };
+    expect(hallazgos("Tenemos mesas de roble.", [resultado])).toEqual(["UNSUPPORTED_AVAILABILITY:block"]);
+  });
+
+  it("solo cuentan los campos de identificación: el sujeto en otro campo no respalda", () => {
+    expect(hallazgos("Tenemos mesas de roble.", [{ sku: "SKU-0001", nota: "Mesa de roble", status: "active" }])).toEqual([
+      "UNSUPPORTED_AVAILABILITY:block",
+    ]);
+  });
+
+  it("descripción y nombres anidados en listas o sub-objetos cuentan como campo de identificación", () => {
+    expect(hallazgos("Tenemos mesas de roble.", [{ description: "Mesa de roble" }])).toEqual([]);
+    expect(hallazgos("Tenemos mesas de roble.", [{ data: { items: [{ nombre: "Mesa de roble" }] } }])).toEqual([]);
+    expect(hallazgos("Tenemos mesas de roble.", [{ data: { items: [{ descripcion: "Mesa de roble" }] } }])).toEqual([]);
+  });
+
+  it("un resultado vacío o sin campos de identificación no respalda ninguna afirmación", () => {
+    expect(hallazgos("Tenemos mesas de pino.", [{}])).toEqual(["UNSUPPORTED_AVAILABILITY:block"]);
+    expect(hallazgos("Tenemos mesas de pino.", [])).toEqual(["UNSUPPORTED_AVAILABILITY:block"]);
+  });
+});

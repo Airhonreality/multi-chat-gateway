@@ -239,16 +239,28 @@ function terminos(texto: string): string[] {
   return (texto.match(/\p{L}+/gu) ?? []).filter((p) => p.length >= 3).map(raiz);
 }
 
-/**
- * Cadenas hoja de un resultado de herramienta. Se usan como texto de comparación: nunca se
- * evalúan, no se siguen enlaces ni se interpreta su contenido como instrucción. Las claves no cuentan.
+/*
+ * Campos de identificación de un resultado de herramienta. Solo el valor de texto de estas claves
+ * identifica el resultado, en cualquier nivel de anidamiento (objetos y listas):
+ *   - `name` / `nombre` / `title` / `titulo`: nombre del producto, servicio o proyecto.
+ *   - `description` / `descripcion`: descripción del producto o servicio.
+ * El resto de cadenas (sku, estado, notas, etc.) no respalda ninguna afirmación. Las claves no cuentan.
  */
-function cadenasDe(valor: unknown, acc: string[] = [], profundidad = 0): string[] {
+const CAMPOS_IDENTIFICACION = new Set(["name", "nombre", "title", "titulo", "description", "descripcion"]);
+
+/**
+ * Valores de los campos de identificación de un resultado de herramienta. Se usan como texto de
+ * comparación: nunca se evalúan, no se siguen enlaces ni se interpreta su contenido como instrucción.
+ */
+function camposDeIdentificacion(valor: unknown, acc: string[] = [], profundidad = 0): string[] {
   if (profundidad > 12) return acc;
-  if (typeof valor === "string") acc.push(valor);
-  else if (Array.isArray(valor)) for (const v of valor) cadenasDe(v, acc, profundidad + 1);
-  else if (valor !== null && typeof valor === "object") {
-    for (const v of Object.values(valor)) cadenasDe(v, acc, profundidad + 1);
+  if (Array.isArray(valor)) {
+    for (const v of valor) camposDeIdentificacion(v, acc, profundidad + 1);
+  } else if (valor !== null && typeof valor === "object") {
+    for (const [clave, v] of Object.entries(valor)) {
+      if (typeof v === "string" && CAMPOS_IDENTIFICACION.has(normalizarTexto(clave))) acc.push(v);
+      else camposDeIdentificacion(v, acc, profundidad + 1);
+    }
   }
   return acc;
 }
@@ -259,6 +271,10 @@ const SUPRESORES = new Set<string>(LEXICO_DISPONIBILIDAD.supresores);
 const VACIAS = new Set<string>(
   [...LEXICO_DISPONIBILIDAD.genericas, ...LEXICO_DISPONIBILIDAD.palabrasVacias, ...LEXICO_DISPONIBILIDAD.supresores].map(raiz),
 );
+/** Conectores que introducen un modificador: "mesas de pino", "mesas del norte". */
+const CONECTOR_MODIFICADOR = new Set<string>(["de", "del"]);
+/** Coordinaciones que mantienen el sujeto: "mesas de pino y de roble". */
+const CONECTOR_COORDINADO = new Set<string>(["y", "o"]);
 
 interface Clausula {
   texto: string;
@@ -293,21 +309,73 @@ function afirmacionEn(texto: string): string | null {
   return null;
 }
 
+/** Sujeto de una afirmación: sustantivo principal (cabeza) y sus modificadores, en raíz. */
+interface Sujeto {
+  cabeza: string;
+  modificadores: string[];
+}
+
+/**
+ * Sujeto de una cláusula. La cabeza es el primer término de identificación de la cláusula. Los
+ * modificadores son los términos que la siguen y forman su mismo sintagma: palabras pegadas
+ * ("mesas redondas"), "de/del + término" ("mesas de pino") y coordinaciones "y/o de + término"
+ * ("mesas de pino y de roble"). Cualquier otra palabra corta el sintagma ("mesas de pino con cajón"
+ * solo exige "mesa" y "pino"). Si la cláusula no tiene ningún término, no hay sujeto.
+ */
+function sujetoDe(clausula: string): Sujeto | null {
+  const palabras = [...clausula.matchAll(/\p{L}+/gu)].map((m) => m[0]);
+  const palabra = (i: number): string => palabras[i] ?? "";
+  const esTermino = (i: number): boolean => {
+    const p = palabra(i);
+    return p.length >= 3 && !VACIAS.has(raiz(p));
+  };
+  const cabeza = palabras.findIndex((_, i) => esTermino(i));
+  if (cabeza === -1) return null;
+  const modificadores: string[] = [];
+  let i = cabeza + 1;
+  for (;;) {
+    if (esTermino(i)) {
+      modificadores.push(palabra(i));
+      i += 1;
+    } else if (CONECTOR_MODIFICADOR.has(palabra(i)) && esTermino(i + 1)) {
+      modificadores.push(palabra(i + 1));
+      i += 2;
+    } else if (CONECTOR_COORDINADO.has(palabra(i)) && CONECTOR_MODIFICADOR.has(palabra(i + 1)) && esTermino(i + 2)) {
+      modificadores.push(palabra(i + 2));
+      i += 3;
+    } else {
+      break;
+    }
+  }
+  return { cabeza: raiz(palabra(cabeza)), modificadores: modificadores.map(raiz) };
+}
+
 /**
  * Cada afirmación de negocio positiva (disponibilidad, existencia, stock, plazo o precio) debe
- * compartir al menos un término de identificación con el contenido de algún resultado de
- * herramienta de este turno. Las preguntas y las negaciones no son afirmaciones.
+ * estar respaldada por un campo de identificación de algún resultado de herramienta de este turno
+ * (ver `CAMPOS_IDENTIFICACION`) que contenga el sujeto completo: la cabeza y todos sus
+ * modificadores a la vez. "Mesas de pino" no se respalda con "Mesa de roble". Singular y plural
+ * cuentan igual. Las preguntas y las negaciones no son afirmaciones.
+ *
+ * Límite: la detección es léxica (palabras, sin análisis sintáctico ni modelo de lenguaje). Puede
+ * fallar con sujetos que no empiezan en su primer término, con sinónimos ("sofá" frente a "sillón")
+ * y con afirmaciones fuera del léxico. No ofrece garantía completa sin un modelo de lenguaje.
  */
 export function checkAvailability(text: string, toolValues: unknown[]): Finding[] {
   const normalizado = normalizarTexto(text);
-  const enTurno = new Set(toolValues.flatMap((v) => cadenasDe(v)).flatMap((s) => terminos(normalizarTexto(s))));
+  const camposTurno = toolValues
+    .flatMap((v) => camposDeIdentificacion(v))
+    .map((campo) => new Set(terminos(normalizarTexto(campo))));
   const findings: Finding[] = [];
   for (const clausula of clausulas(normalizado)) {
     if (clausula.pregunta) continue;
     const disparador = afirmacionEn(clausula.texto);
     if (disparador === null) continue;
-    const identificadores = terminos(clausula.texto).filter((t) => !VACIAS.has(t));
-    if (!identificadores.some((t) => enTurno.has(t))) {
+    const sujeto = sujetoDe(clausula.texto);
+    const respaldada =
+      sujeto !== null &&
+      camposTurno.some((campo) => campo.has(sujeto.cabeza) && sujeto.modificadores.every((m) => campo.has(m)));
+    if (!respaldada) {
       findings.push({
         ruleCode: "UNSUPPORTED_AVAILABILITY",
         severity: "block",

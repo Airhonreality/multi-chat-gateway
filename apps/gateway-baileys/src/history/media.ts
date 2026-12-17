@@ -105,9 +105,16 @@ export async function uploadMedia(
   const parts = [...plan.parts].sort((a, b) => a.partNumber - b.partNumber);
   if (parts.length === 0) throw new Error("plan de subida sin partes");
 
+  // Modo local: una sola escritura al endpoint de la app (sin ETag real: se usa el sha256 como etiqueta).
+  // Igual que direct, siempre se cierra con media/complete; si no, el registro queda en 'uploading'.
   if (plan.mode === "local") {
     if (parts.length !== 1) throw new Error("el modo local admite una sola URL");
-    await putWithRetry(deps, parts[0]!.url, input.bytes, input.mimeType);
+    const etag = (await putWithRetry(deps, parts[0]!.url, input.bytes, input.mimeType)) ?? `"${input.sha256}"`;
+    await deps.core.completeMedia({
+      objectKey: plan.objectKey,
+      uploadId: null,
+      parts: [{ partNumber: 1, etag }],
+    });
     return { objectKey: plan.objectKey, uploaded: true };
   }
 

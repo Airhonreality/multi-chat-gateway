@@ -8,7 +8,7 @@ import { createFetchUploader, uploadMedia } from "../src/history/media";
 import { makeHarness, syncBatch, waMessage } from "./helpers";
 
 /** Servidor local real: `hang` no responde nunca; si no, responde 200 con ETag y guarda el cuerpo recibido. */
-async function localServer(mode: "hang" | "ok") {
+async function localServer(mode: "hang" | "ok" | "ok-sin-etag") {
   const received: Buffer[] = [];
   const handler = (req: IncomingMessage, res: ServerResponse) => {
     if (mode === "hang") {
@@ -19,7 +19,7 @@ async function localServer(mode: "hang" | "ok") {
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       received.push(Buffer.concat(chunks));
-      res.writeHead(200, { etag: '"srv-etag"' });
+      res.writeHead(200, mode === "ok" ? { etag: '"srv-etag"' } : {});
       res.end();
     });
   };
@@ -135,6 +135,37 @@ describe("subida de medios: tiempo límite", () => {
 
     expect(result).toEqual({ objectKey: "media/test/obj", uploaded: true });
     expect(core.abortMedia).not.toHaveBeenCalled();
+  });
+
+  it("(d) modo local: tras el PUT se cierra con media/complete (uploadId null) para que el registro pase a stored", async () => {
+    const server = await localServer("ok");
+    servers.push(server);
+    const core = coreWithPlan(server.url);
+    const deps = { core: core as unknown as HistoryCore, uploader: createFetchUploader(), sleep: async () => undefined, partRetries: 0, retryBaseMs: 1 };
+
+    await uploadMedia(deps, { bytes: BYTES, sha256: "abc", mimeType: "image/jpeg" });
+
+    expect(core.completeMedia).toHaveBeenCalledTimes(1);
+    expect(core.completeMedia).toHaveBeenCalledWith({
+      objectKey: "media/test/obj",
+      uploadId: null,
+      parts: [{ partNumber: 1, etag: '"srv-etag"' }],
+    });
+  });
+
+  it("(d) modo local sin ETag en la respuesta: la etiqueta es el sha256 y el cierre sigue ocurriendo", async () => {
+    const server = await localServer("ok-sin-etag");
+    servers.push(server);
+    const core = coreWithPlan(server.url);
+    const deps = { core: core as unknown as HistoryCore, uploader: createFetchUploader(), sleep: async () => undefined, partRetries: 0, retryBaseMs: 1 };
+
+    await uploadMedia(deps, { bytes: BYTES, sha256: "abc123", mimeType: "image/jpeg" });
+
+    expect(core.completeMedia).toHaveBeenCalledWith({
+      objectKey: "media/test/obj",
+      uploadId: null,
+      parts: [{ partNumber: 1, etag: '"abc123"' }],
+    });
   });
 
   it("(c) el valor por defecto es 60 000 ms y la variable de entorno lo sobreescribe", () => {

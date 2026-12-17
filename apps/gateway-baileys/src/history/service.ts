@@ -824,8 +824,13 @@ export class HistoryService {
     } catch {
       pn = null;
     }
-    const withPn = pn && pn.endsWith(PN_SUFFIX) ? { ...event, chatAlternateJid: pn } : event;
-    await this.deps.core.postHistory(withPn);
+    if (!pn || !pn.endsWith(PN_SUFFIX)) {
+      await this.deps.core.postHistory(event);
+      return;
+    }
+    // Un @lid sin nombre propio toma el que el número tiene en el almacén de nombres (agenda o pushName).
+    const chatDisplayName = event.chatDisplayName ?? this.store.getName(pn)?.name ?? null;
+    await this.deps.core.postHistory({ ...event, chatAlternateJid: pn, chatDisplayName });
   }
 
   private async processClaimed(item: QueueItem): Promise<Outcome> {

@@ -89,7 +89,8 @@ export class Gateway {
   }
 
   /** Texto entrante en tiempo real: InboundEventV1 (dispara el flujo normal del núcleo). */
-  private toEvent(message: IncomingMessage): InboundEventV1 {
+  private async toEvent(message: IncomingMessage): Promise<InboundEventV1> {
+    const alternateContactId = await this.phoneJidOfLid(message.jid);
     return {
       schemaVersion: 1,
       organizationId: this.config.organizationId,
@@ -98,6 +99,7 @@ export class Gateway {
       providerEventId: message.id,
       providerMessageId: message.id,
       externalContactId: message.jid,
+      ...(alternateContactId ? { alternateContactId } : {}),
       contactDisplayName: message.pushName ?? null,
       occurredAt: new Date(message.timestamp * 1000).toISOString(),
       direction: "inbound",
@@ -105,8 +107,23 @@ export class Gateway {
     };
   }
 
+  /**
+   * Si el remitente llega como @lid y el almacén de Baileys conoce su número, devuelve ese JID de teléfono.
+   * Sin número conocido (o si la consulta falla) devuelve null y el evento sale como antes.
+   */
+  private async phoneJidOfLid(jid: string): Promise<string | null> {
+    if (!jid.endsWith("@lid")) return null;
+    try {
+      const pn = await this.client.resolvePn(jid);
+      return pn && pn.endsWith("@s.whatsapp.net") ? pn : null;
+    } catch (error) {
+      this.logger.warn({ error: String(error) }, "gateway.lid_resolve_failed");
+      return null;
+    }
+  }
+
   private async handleInbound(message: IncomingMessage): Promise<void> {
-    await this.core.postInbound(this.toEvent(message));
+    await this.core.postInbound(await this.toEvent(message));
   }
 
   async heartbeat(): Promise<void> {

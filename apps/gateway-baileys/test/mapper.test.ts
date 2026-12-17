@@ -288,3 +288,20 @@ describe("mapWAMessage: direcciones, grupos y omisiones", () => {
     expect(mapWAMessage(noId, ctx)).toEqual({ status: "skipped", reason: "sin_clave" });
   });
 });
+
+describe("mapWAMessage: alias del chat (@lid con número)", () => {
+  it("un chat @lid con remoteJidAlt lleva el número como chatAlternateJid", () => {
+    const lid = "280293961420929@lid";
+    const pn = "573126314409@s.whatsapp.net";
+    const r = ok(
+      mapWAMessage(waMessage({ id: "LA1", jid: lid, remoteJidAlt: pn, pushName: "Ana", message: { conversation: "hola" } }), ctx),
+    );
+    expect(r.event.chatJid).toBe(lid);
+    expect(r.event.chatAlternateJid).toBe(pn);
+  });
+
+  it("sin remoteJidAlt el evento sale sin alias", () => {
+    const r = ok(mapWAMessage(waMessage({ id: "LA2", jid: CONTACT, message: { conversation: "hola" } }), ctx));
+    expect(r.event.chatAlternateJid ?? null).toBeNull();
+  });
+});

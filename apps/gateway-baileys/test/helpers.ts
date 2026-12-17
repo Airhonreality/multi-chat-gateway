@@ -168,6 +168,8 @@ export function waMessage(params: {
   message?: Record<string, unknown> | null;
   stubType?: number;
   stubParams?: string[];
+  /** Alias del chat (remoteJidAlt de Baileys): el número cuando el chat es @lid, o viceversa. */
+  remoteJidAlt?: string;
 }): WAMessage {
   const base = {
     key: {
@@ -175,6 +177,7 @@ export function waMessage(params: {
       fromMe: params.fromMe ?? false,
       id: params.id,
       ...(params.participant ? { participant: params.participant } : {}),
+      ...(params.remoteJidAlt ? { remoteJidAlt: params.remoteJidAlt } : {}),
     },
     messageTimestamp: params.seconds ?? 1_700_000_000,
     ...(params.pushName ? { pushName: params.pushName } : {}),

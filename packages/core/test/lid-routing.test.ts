@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ingestInbound, type ContactIdentityRepository } from "../src";
+import type { HistoryEventV2 } from "@agency/contracts";
+import { ingestHistoryEvent, ingestInbound, type ContactIdentityRepository } from "../src";
 import { channelIdentityId } from "../src/identity";
 import { CHANNEL, FixedClock, ORG, SequentialIds, T0, emptyPorts, inboundEvent, newConversation, withUow } from "./fakes";
 
@@ -18,6 +19,9 @@ class FakeContactIdentities implements ContactIdentityRepository {
   }): Promise<void> {
     const key = `${input.channelId}|${input.externalId}`;
     if (!this.rows.has(key)) this.rows.set(key, { ...input });
+  }
+  async findContactIdByExternalId(input: { organizationId: string; channelId: string; externalId: string }): Promise<string | null> {
+    return this.rows.get(`${input.channelId}|${input.externalId}`)?.contactId ?? null;
   }
 }
 
@@ -140,6 +144,66 @@ describe("ingesta de @lid sin mapeo: comportamiento anterior", () => {
     if (!res.ok) return;
     const conv = await ports.conversations.findById(res.value.conversationId!, ORG);
     expect(conv?.identityId).toBe(channelIdentityId(ORG, LID));
+  });
+});
+
+describe("ingesta de @lid con alias ya guardado (sin alternateContactId en el evento)", () => {
+  it("un @lid que ya es alias de un número entra en la conversación del número aunque el evento no traiga el número", async () => {
+    const { ports, deps, contactIdentities } = setup();
+    // 1. Realtime por número: crea el contacto con teléfono y su conversación.
+    const first = await ingest(inboundEvent({ providerEventId: "wamid.PN1", providerMessageId: "wamid.PN1", externalContactId: PN } as Partial<ReturnType<typeof inboundEvent>>), deps);
+    // 2. Un @lid con el número en el evento: guarda el alias @lid -> contacto del número.
+    const second = await ingest(lidEvent("wamid.LID1"), deps);
+    expect(first.ok && second.ok).toBe(true);
+    expect(contactIdentities.rows.size).toBe(1);
+    // 3. Otro @lid del mismo chat sin número en el evento (el gateway no lo resolvió al publicar).
+    const third = await ingest(lidEvent("wamid.LID2", { alternateContactId: null } as Partial<ReturnType<typeof inboundEvent>>), deps);
+    expect(third.ok).toBe(true);
+    if (!first.ok || !third.ok) return;
+
+    expect(ports.conversations.items.size).toBe(1);
+    expect(ports.contacts.items.size).toBe(1);
+    expect(third.value.conversationId).toBe(first.value.conversationId);
+  });
+});
+
+describe("historial de @lid con alias ya guardado (sin chatAlternateJid en el evento)", () => {
+  it("un evento de historial @lid con alias entra en la conversación del número, no abre otra", async () => {
+    const { ports, deps } = setup();
+    await ingest(inboundEvent({ providerEventId: "wamid.PN2", providerMessageId: "wamid.PN2", externalContactId: PN } as Partial<ReturnType<typeof inboundEvent>>), deps);
+    await ingest(lidEvent("wamid.LID3"), deps);
+
+    const res = await ingestHistoryEvent(
+      {
+        event: {
+          schemaVersion: 2,
+          organizationId: ORG,
+          channelId: CHANNEL,
+          provider: "baileys-gateway",
+          providerMessageId: "HIST-LID-SIN-ALT",
+          chatJid: LID,
+          chatAlternateJid: null,
+          chatKind: "individual",
+          chatDisplayName: null,
+          direction: "inbound",
+          senderJid: null,
+          senderDisplayName: null,
+          occurredAt: new Date(T0.getTime() - 3_600_000).toISOString(),
+          quotedProviderMessageId: null,
+          editedAt: null,
+          deletedAt: null,
+          content: { type: "text", text: "Historial sin alias en el evento" },
+          origin: "history",
+        } as unknown as HistoryEventV2,
+        organizationId: ORG,
+        channelId: CHANNEL,
+        signatureVerified: true,
+      },
+      deps,
+    );
+    expect(res.ok).toBe(true);
+    expect(ports.conversations.items.size).toBe(1);
+    expect(ports.contacts.items.size).toBe(1);
   });
 });
 

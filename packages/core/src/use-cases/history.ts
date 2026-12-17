@@ -16,7 +16,8 @@ import type {
 import type { Clock, HistoryImportPort } from "../ports";
 import { err, ok } from "../ports";
 import type { Conversation, Message } from "../domain";
-import { SIN_NOMBRE_CONTACTO, channelIdentityId, phoneE164OfJid, phoneJidOfLid } from "../identity";
+import { SIN_NOMBRE_CONTACTO, channelIdentityId, phoneE164OfJid } from "../identity";
+import { routedPhoneJidOfLid } from "./lid-route";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import type { RuntimeDeps } from "./messaging";
 import { carryTranscription } from "../transcription/state";
@@ -126,7 +127,13 @@ async function planHistoryInTx(
   const history = requireHistory(tx);
   const { organizationId, channelId } = event;
   // Un chat @lid con número conocido cae en la conversación del número (mismo criterio que la ingesta en vivo).
-  const routedJid = phoneJidOfLid(event.chatJid, event.chatAlternateJid) ?? event.chatJid;
+  const routedJid =
+    (await routedPhoneJidOfLid(tx, {
+      organizationId,
+      channelId,
+      externalId: event.chatJid,
+      alternate: event.chatAlternateJid,
+    })) ?? event.chatJid;
   const identityId = channelIdentityId(organizationId, routedJid);
 
   // Duplicado en cualquier conversación de la organización (ver findInOrganizationByProviderMessageId).

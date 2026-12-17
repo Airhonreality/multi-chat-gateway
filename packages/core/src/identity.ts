@@ -40,6 +40,12 @@ export function phoneJidOfLid(externalId: string, alternate: string | null | und
   return alternate && alternate.endsWith("@s.whatsapp.net") ? alternate : null;
 }
 
+/** Inverso de phoneE164OfJid: "+573126314409" -> "573126314409@s.whatsapp.net". Null si no es un E.164 de dígitos. */
+export function phoneJidOfE164(phoneE164: string | null | undefined): string | null {
+  const digits = phoneE164?.startsWith("+") ? phoneE164.slice(1) : "";
+  return /^\d{6,15}$/.test(digits) ? `${digits}@s.whatsapp.net` : null;
+}
+
 /** Nombre que la bandeja muestra cuando no hay ningún nombre conocido para el contacto. */
 export const SIN_NOMBRE_CONTACTO = "(sin nombre)";
 

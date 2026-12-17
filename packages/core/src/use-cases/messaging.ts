@@ -20,8 +20,9 @@ import type {
 } from "../application";
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
-import { channelIdentityId, phoneE164OfJid, phoneJidOfLid } from "../identity";
+import { channelIdentityId, phoneE164OfJid } from "../identity";
 import { completeContactFromInbound } from "./contact-completion";
+import { routedPhoneJidOfLid } from "./lid-route";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
   aiDraftCanTransition,
@@ -308,7 +309,12 @@ async function planIngestInTx(
 
   const now = deps.clock.now();
   const occurredAt = new Date(event.occurredAt);
-  const routedPhone = phoneJidOfLid(event.externalContactId, event.alternateContactId);
+  const routedPhone = await routedPhoneJidOfLid(tx, {
+    organizationId,
+    channelId,
+    externalId: event.externalContactId,
+    alternate: event.alternateContactId,
+  });
   const identityId = channelIdentityId(organizationId, routedPhone ?? event.externalContactId);
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;

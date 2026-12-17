@@ -61,4 +61,14 @@ describe("identidad alternativa de contacto (@lid)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.contactId).toBe(f.contactId);
   });
+
+  it("devuelve el contacto de un @lid guardado y null si no hay alias", async () => {
+    const repo = new DrizzleContactIdentityRepository(client.db);
+    await repo.saveAlias({ organizationId: f.orgId, contactId: f.contactId, channelId: f.channelId, externalId: LID, seenAt: new Date() });
+
+    const found = await repo.findContactIdByExternalId!({ organizationId: f.orgId, channelId: f.channelId, externalId: LID });
+    const missing = await repo.findContactIdByExternalId!({ organizationId: f.orgId, channelId: f.channelId, externalId: "999@lid" });
+    expect(found).toBe(f.contactId);
+    expect(missing).toBeNull();
+  });
 });

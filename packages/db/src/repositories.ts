@@ -660,6 +660,24 @@ export class DrizzleContactIdentityRepository implements ContactIdentityReposito
         .onConflictDoNothing({ target: [schema.contactIdentities.channelId, schema.contactIdentities.externalId] }),
     );
   }
+
+  async findContactIdByExternalId(input: {
+    organizationId: string;
+    channelId: string;
+    externalId: string;
+  }): Promise<string | null> {
+    return withTenant(this.db, input.organizationId, async (tx) => {
+      const [row] = await tx
+        .select({ contactId: schema.contactIdentities.contactId })
+        .from(schema.contactIdentities)
+        .where(and(
+          eq(schema.contactIdentities.channelId, input.channelId),
+          eq(schema.contactIdentities.externalId, input.externalId),
+        ))
+        .limit(1);
+      return row?.contactId ?? null;
+    });
+  }
 }
 
 export class DrizzleContactRepository implements ContactRepository {

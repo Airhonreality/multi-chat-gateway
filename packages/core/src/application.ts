@@ -183,6 +183,16 @@ export interface ContactIdentityRepository {
     externalId: string;
     seenAt: Date;
   }): Promise<void>;
+  /**
+   * Contacto al que ya pertenece un id externo (p. ej. un @lid guardado como alias), o null. Permite
+   * enrutar un @lid sin número en el evento al contacto que ya conoce. Opcional: los adaptadores que no
+   * guardan alias lo omiten y el @lid se enruta por sí mismo.
+   */
+  findContactIdByExternalId?(input: {
+    organizationId: string;
+    channelId: string;
+    externalId: string;
+  }): Promise<string | null>;
 }
 
 export interface AiRunRepository {

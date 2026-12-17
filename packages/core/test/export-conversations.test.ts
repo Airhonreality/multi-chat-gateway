@@ -256,7 +256,7 @@ describe("exportConversations: zona horaria del operador", () => {
 });
 
 describe("exportConversations: tipos y notas de voz", () => {
-  it("nota de voz sin transcripción: tipo nota_de_voz y transcripcion vacía, sin texto inventado", async () => {
+  it("nota de voz sin transcripción: tipo nota_de_voz y transcripción pendiente, sin texto inventado", async () => {
     const fx = fixtureBase();
     fx.messages = [
       msg({
@@ -270,11 +270,11 @@ describe("exportConversations: tipos y notas de voz", () => {
     if (!out.ok) throw new Error(out.error.message);
     const [m] = parseJson(out.value.content).mensajes as Array<Record<string, string>>;
     expect(m.tipo).toBe("nota_de_voz");
-    expect(m.transcripcion).toBe("");
+    expect(m.transcripcion).toBe("[transcripción pendiente]");
     expect(m.texto).toBe("");
   });
 
-  it("nota de voz sin transcripción se ve en el TXT como '(sin transcripción)'", async () => {
+  it("nota de voz sin transcripción se ve en el TXT como '[transcripción pendiente]'", async () => {
     const fx = fixtureBase();
     fx.messages = [
       msg({
@@ -289,7 +289,7 @@ describe("exportConversations: tipos y notas de voz", () => {
     ];
     const out = await exportConversations({ organizationId: ORG, conversationIds: [CONV_A], format: "txt", timeZone: "UTC" }, depsDe(fx));
     if (!out.ok) throw new Error(out.error.message);
-    expect(out.value.content).toContain("[2026-12-15 14:00] Operador · nota de voz: (sin transcripción)");
+    expect(out.value.content).toContain("[2026-12-15 14:00] Operador · nota de voz: [transcripción pendiente]");
   });
 
   it("imagen con leyenda, documento, audio que no es nota de voz y mensaje de IA", async () => {
@@ -316,7 +316,7 @@ describe("exportConversations: tipos y notas de voz", () => {
         conversationId: CONV_A,
         contentType: "audio",
         body: null,
-        content: { type: "media", media: { kind: "audio", voiceNote: true, mimeType: "audio/ogg", fileName: null, fileSize: null, sha256: null, objectKey: null, unavailableReason: null, caption: null, transcripcion: "quiero dos cajas" } },
+        content: { type: "media", media: { kind: "audio", voiceNote: true, mimeType: "audio/ogg", fileName: null, fileSize: null, sha256: null, objectKey: null, unavailableReason: null, caption: null, transcription: { status: "transcrita", text: "quiero dos cajas", model: "whisperx:small", attempts: 1, lastError: null, nextAttemptAt: null, transcribedAt: "2026-12-15T14:05:00.000Z" } } },
       }),
     ];
     const out = await exportConversations({ organizationId: ORG, conversationIds: [CONV_A], format: "json", timeZone: "UTC" }, depsDe(fx));

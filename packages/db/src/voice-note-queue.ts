@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import { VoiceNoteTranscription, type VoiceNoteTranscription as VoiceNoteState } from "@agency/contracts";
 import type { VoiceNoteCandidate, VoiceNoteQueue } from "@agency/core";
 import type { Db } from "./connection";
@@ -35,7 +35,8 @@ export class DrizzleVoiceNoteQueue implements VoiceNoteQueue {
               sql`${state} ->> 'status' = 'pendiente'`,
               or(
                 sql`${state} ->> 'nextAttemptAt' is null`,
-                lte(sql`(${state} ->> 'nextAttemptAt')::timestamptz`, now),
+                // Fecha como texto ISO: postgres.js no serializa un Date como parámetro suelto.
+                sql`(${state} ->> 'nextAttemptAt')::timestamptz <= ${now.toISOString()}::timestamptz`,
               ),
             ),
           ),
@@ -64,7 +65,8 @@ export class DrizzleVoiceNoteQueue implements VoiceNoteQueue {
     await this.db
       .update(schema.messages)
       .set({
-        content: sql`jsonb_set(${schema.messages.content}, '{media,transcription}', ${JSON.stringify(transcription)}::jsonb, true)`,
+        // ::text::jsonb: postgres.js trata un string con tipo jsonb como valor JSON y lo guarda doble codificado.
+        content: sql`jsonb_set(${schema.messages.content}, '{media,transcription}', ${JSON.stringify(transcription)}::text::jsonb, true)`,
       })
       .where(and(eq(schema.messages.id, messageId), eq(schema.messages.organizationId, organizationId)));
   }

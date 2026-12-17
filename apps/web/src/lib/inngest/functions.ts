@@ -9,6 +9,7 @@ import {
 } from "@agency/mock";
 import { aiPipelineConfigFor } from "@/lib/ai-config";
 import { aiBudgetFallbackMicroUsd, getRuntime } from "@/lib/runtime";
+import { runSourceSyncForRuntime } from "@/lib/inngest/source-sync";
 
 /**
  * Funciones de Inngest. Cada una delega en el trabajo compartido de packages/mock (el mismo que
@@ -68,9 +69,13 @@ export const sourceSync = inngest.createFunction(
     const data = event.data as { sourceId?: unknown; forceFull?: unknown };
     const sourceId = String(data.sourceId ?? "");
     const forceFull = data.forceFull === true;
-    const { container } = await getRuntime();
-    // Caso de uso de core (E10): filas inválidas por fila, la pasada continúa; el resumen cuenta ok/inválidas/omitidas.
-    return step.run("sync", () => runMockSourceSync(container, { sourceId, forceFull }));
+    const runtime = await getRuntime();
+    // Caso de uso de core (E10) con fixtures solo en DATA_MODE=mock. En live falla de forma explícita (source-sync.ts).
+    return step.run("sync", () =>
+      runSourceSyncForRuntime(runtime, { sourceId, forceFull }, (container, input) =>
+        runMockSourceSync(container, input),
+      ),
+    );
   },
 );
 

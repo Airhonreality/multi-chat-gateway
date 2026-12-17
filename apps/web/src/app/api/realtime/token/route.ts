@@ -13,8 +13,9 @@ import { tokenScopeFor } from "@/lib/realtime/token-scope";
 export const dynamic = "force-dynamic";
 
 /**
- * REALTIME_MODE=sse (por defecto): POST devuelve el token simulado de siempre, sin cambios, y
- * GET responde 404 (no existe fuera de Ably).
+ * REALTIME_MODE=sse (por defecto): no hay tokens. El SSE propio (/api/realtime/stream) no los usa, así
+ * que POST y GET responden 404 NOT_FOUND. POST exige sesión antes (401 sin cookie). Antes devolvía un
+ * token fijo `mock-realtime-token`; ningún cliente del repo lo usaba.
  *
  * REALTIME_MODE=ably (docs/03-mensajeria.md §6.1): GET y POST devuelven un TokenRequest de Ably
  * firmado con capacidad `subscribe` solo sobre `org:{orgId}:inbox` y las conversaciones pedidas
@@ -27,18 +28,16 @@ export async function POST(request: NextRequest) {
   const guard = await requireSession(request, "inbox:read");
   if (!guard.ok) return guard.response;
 
-  return NextResponse.json({
-    token: "mock-realtime-token",
-    channel: "mock",
-    expiresAt: Date.now() + 3600_000,
-  });
+  return noTokenInSseMode();
 }
 
 export async function GET(request: NextRequest) {
-  if (currentRealtimeMode() !== "ably") {
-    return NextResponse.json({ error: { code: "NOT_FOUND", message: "No encontrado" } }, { status: 404 });
-  }
+  if (currentRealtimeMode() !== "ably") return noTokenInSseMode();
   return issueAblyToken(request);
+}
+
+function noTokenInSseMode() {
+  return NextResponse.json({ error: { code: "NOT_FOUND", message: "No encontrado" } }, { status: 404 });
 }
 
 async function issueAblyToken(request: NextRequest) {

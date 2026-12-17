@@ -70,15 +70,14 @@ describe("HistoryService: captura y cola", () => {
 });
 
 describe("HistoryService: backfill por chat", () => {
-  it("un @lid se pide con su JID por defecto; con GATEWAY_HISTORY_PREFER_PN (preferPn) y mapeo conocido, por número", async () => {
+  it("un @lid se pide por número si el mapeo es conocido (sin flag), y con su JID si no lo es", async () => {
     const LID = "280293961420929@lid";
     const PN = "573126314409@s.whatsapp.net";
-    for (const [preferPn, resolved, expected] of [
-      [false, PN, LID],
-      [true, PN, PN],
-      [true, null, LID],
+    for (const [resolved, expected] of [
+      [PN, PN],
+      [null, LID],
     ] as const) {
-      const h = makeHarness({ config: { preferPn } });
+      const h = makeHarness();
       h.net.resolvePn.mockResolvedValue(resolved);
       h.net.fetchOlder.mockImplementation(async () => {
         setImmediate(() => h.service.captureSync(syncBatch({ messages: [], onDemandSessionId: "sid-lid" })));
@@ -89,8 +88,7 @@ describe("HistoryService: backfill por chat", () => {
       );
       await h.service.drain();
 
-      if (preferPn) expect(h.net.resolvePn).toHaveBeenCalledWith(LID);
-      else expect(h.net.resolvePn).not.toHaveBeenCalled();
+      expect(h.net.resolvePn).toHaveBeenCalledWith(LID);
       expect(h.net.fetchOlder).toHaveBeenCalledTimes(1);
       expect(h.net.fetchOlder.mock.calls[0]?.[0]).toMatchObject({ id: "L1000", remoteJid: expected });
     }

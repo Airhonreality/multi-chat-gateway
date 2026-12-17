@@ -11,7 +11,7 @@ import type {
 import type { HistoryConfig } from "../config";
 import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
 import { SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
-import { maskJid, resolveRequestJid } from "./identity";
+import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, type MapContext } from "./mapper";
 import { RateGuard } from "./rate-guard";
 import { probeCursorKey, type ProbeRequest } from "./probe";
@@ -495,11 +495,9 @@ export class HistoryService {
     }
 
     const before = chat.oldestKey;
-    // Con GATEWAY_HISTORY_PREFER_PN=true, un @lid con número conocido se pide por número. Por defecto se pide
-    // con el JID tal como llegó (comportamiento anterior; la ventaja de pedir por número no está medida).
-    const { requestJid, pnJid } = this.deps.config.preferPn
-      ? await resolveRequestJid(chatJid, (lid) => this.deps.net.resolvePn(lid))
-      : { requestJid: chatJid, pnJid: null };
+    // Un @lid con número conocido en el almacén de mapeos de Baileys se pide por número, siempre (sin
+    // flag). Sin mapeo se pide con el JID tal como llegó.
+    const { requestJid, pnJid } = await resolveRequestJid(chatJid, (lid) => this.deps.net.resolvePn(lid));
     if (pnJid !== null) {
       this.deps.logger.info({ lid: maskJid(chatJid), pn: maskJid(pnJid) }, "history.identity_resolved");
     }
@@ -719,7 +717,7 @@ export class HistoryService {
     }
 
     if (bytes === null) {
-      await this.deps.core.postHistory(withMediaPatch(payload.event, { unavailableReason: unavailableReason ?? "no_disponible" }));
+      await this.postHistory(withMediaPatch(payload.event, { unavailableReason: unavailableReason ?? "no_disponible" }));
       store.complete(item.id);
       store.increment("media_unavailable");
       store.increment("messages_imported");
@@ -744,7 +742,7 @@ export class HistoryService {
       throw error;
     }
     const event = withMediaPatch(payload.event, { sha256, objectKey: upload.objectKey, fileSize: bytes.length, unavailableReason: null });
-    await this.deps.core.postHistory(event);
+    await this.postHistory(event);
     store.complete(item.id);
     store.increment("messages_imported");
     if (upload.uploaded) store.increment("media_uploaded");
@@ -809,12 +807,33 @@ export class HistoryService {
     return outcomes.includes("infra") ? "infra" : "processed";
   }
 
+  /**
+   * Publica un evento al núcleo con el número del chat (chatAlternateJid) cuando es un @lid y el almacén de
+   * mapeos lo conoce. Se resuelve aquí, al publicar, porque el mapeo puede aparecer después de encolar y
+   * la consulta es asíncrona. Un evento que ya trae alias (remoteJidAlt) no se toca. Un fallo de consulta
+   * deja el evento como antes.
+   */
+  private async postHistory(event: HistoryEventV2): Promise<void> {
+    if (!event.chatJid.endsWith(LID_SUFFIX) || event.chatAlternateJid) {
+      await this.deps.core.postHistory(event);
+      return;
+    }
+    let pn: string | null = null;
+    try {
+      pn = await this.deps.net.resolvePn(event.chatJid);
+    } catch {
+      pn = null;
+    }
+    const withPn = pn && pn.endsWith(PN_SUFFIX) ? { ...event, chatAlternateJid: pn } : event;
+    await this.deps.core.postHistory(withPn);
+  }
+
   private async processClaimed(item: QueueItem): Promise<Outcome> {
     try {
       switch (item.kind) {
         case "message": {
           const payload = JSON.parse(item.payload) as MessagePayload;
-          await this.deps.core.postHistory(payload.event);
+          await this.postHistory(payload.event);
           this.store.complete(item.id);
           this.store.increment("messages_imported");
           break;

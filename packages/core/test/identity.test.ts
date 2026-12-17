@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelIdentityId, uuidV5 } from "../src/identity";
+import { channelIdentityId, esNombreProvisional, uuidV5 } from "../src/identity";
 import { ingestInbound } from "../src";
 import { CHANNEL, ORG, OTHER_ORG, inboundEvent, emptyPorts, FixedClock, SequentialIds } from "./fakes";
 
@@ -9,6 +9,23 @@ const DNS_NS = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 describe("uuidV5: implementación según RFC 4122", () => {
   it("reproduce el vector de referencia de la RFC (DNS, www.example.com)", () => {
     expect(uuidV5("www.example.com", DNS_NS)).toBe("2ed6657d-e927-568b-95e1-2665a8aea6a2");
+  });
+});
+
+describe("esNombreProvisional: qué nombre de contacto puede sustituir un nombre real", () => {
+  it("vacío, la marca '(sin nombre)', un JID en bruto y un handle '@usuario' son provisionales", () => {
+    expect(esNombreProvisional("")).toBe(true);
+    expect(esNombreProvisional("  ")).toBe(true);
+    expect(esNombreProvisional("(sin nombre)")).toBe(true);
+    expect(esNombreProvisional("280293961420929@lid")).toBe(true);
+    expect(esNombreProvisional("573126314409@s.whatsapp.net")).toBe(true);
+    expect(esNombreProvisional("@usuario")).toBe(true);
+    expect(esNombreProvisional(" @usuario ")).toBe(true);
+  });
+
+  it("un nombre real no es provisional", () => {
+    expect(esNombreProvisional("Ana Pérez")).toBe(false);
+    expect(esNombreProvisional("Ana (cliente)")).toBe(false);
   });
 });
 

@@ -53,8 +53,16 @@ export function phoneE164OfJid(jid: string | null | undefined): string | null {
   return digits.length >= 6 && digits.length <= 15 ? `+${digits}` : null;
 }
 
-/** Nombre provisional: vacío, la marca "(sin nombre)" o un JID en bruto. Un nombre así se puede sustituir. */
+/**
+ * Nombre provisional: vacío, la marca "(sin nombre)", un JID en bruto o un handle de usuario ("@usuario").
+ * Un nombre así se puede sustituir por un nombre real; un nombre elegido a mano no es provisional.
+ */
 export function esNombreProvisional(name: string | null | undefined): boolean {
   const trimmed = name?.trim() ?? "";
-  return trimmed === "" || trimmed === SIN_NOMBRE_CONTACTO || /@(lid|s\.whatsapp\.net|g\.us)$/.test(trimmed);
+  return (
+    trimmed === "" ||
+    trimmed === SIN_NOMBRE_CONTACTO ||
+    trimmed.startsWith("@") ||
+    /@(lid|s\.whatsapp\.net|g\.us)$/.test(trimmed)
+  );
 }

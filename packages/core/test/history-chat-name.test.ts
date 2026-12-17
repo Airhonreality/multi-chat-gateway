@@ -108,4 +108,34 @@ describe("historial: nombre del chat en la conversación", () => {
     unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Otro nombre", providerMessageId: "HIST-NAME-5" })));
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana Pérez");
   });
+
+  it("un contacto cuyo nombre es un handle '@usuario' recibe el nombre del chat, y un handle entrante no pisa un nombre real", async () => {
+    const { ports, deps } = setup();
+    const conversation = newConversation({
+      id: "b0000000-0000-4000-8000-000000000006",
+      contactId: "c0000000-0000-4000-8000-00000000000c",
+      identityId: channelIdentityId(ORG, PN),
+      chatJid: PN,
+    });
+    await ports.conversations.save(conversation);
+    await ports.contacts.upsert({
+      id: conversation.contactId,
+      organizationId: ORG,
+      displayName: "@usuario",
+      phoneE164: null,
+      email: null,
+      tags: [],
+      stageId: null,
+      projectId: null,
+      segment: "lead",
+      notesPinned: null,
+      createdAt: T0,
+      updatedAt: T0,
+    } as never);
+    unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Ana agenda", providerMessageId: "HIST-NAME-6" })));
+    expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana agenda");
+
+    unwrap(await ingest(deps, historyEvent({ chatDisplayName: "@otro", providerMessageId: "HIST-NAME-7" })));
+    expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana agenda");
+  });
 });

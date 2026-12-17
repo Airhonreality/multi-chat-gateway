@@ -13,6 +13,7 @@ import {
 import { logger } from "./logger";
 import { InfraError } from "./protocol";
 import { resolveSendJid } from "./history/identity";
+import { contactNamesOf, type ContactName } from "./history/contact-names";
 import { SessionVault } from "./vault";
 import { promises as fs } from "node:fs";
 
@@ -31,6 +32,8 @@ export interface HistoryBatch {
   syncType: number | null;
   isLatest: boolean;
   chats: Array<{ id: string; name?: string | null }>;
+  /** Nombres de contacto del lote (PUSH_NAME y contactos de la sincronización). Solo nombres reales. */
+  contacts?: ContactName[];
   messages: WAMessage[];
   peerDataRequestSessionId: string | null;
 }
@@ -45,6 +48,8 @@ export interface BaileysHandlers {
   onRealtime?: (message: WAMessage) => void;
   /** Lotes de historial. */
   onHistorySync?: (batch: HistoryBatch) => void;
+  /** Nombres de contacto en tiempo real (`contacts.upsert`). No crean chats. */
+  onContacts?: (contacts: ContactName[]) => void;
 }
 
 /** ON_DEMAND en proto.HistorySync.HistorySyncType. */
@@ -242,11 +247,16 @@ export class BaileysClient {
         }
       }
     });
+    sock.ev.on("contacts.upsert", (contacts) => {
+      const names = contactNamesOf(contacts);
+      if (names.length > 0) this.handlers.onContacts?.(names);
+    });
     sock.ev.on("messaging-history.set", (set) => {
       this.handlers.onHistorySync?.({
         syncType: set.syncType ?? null,
         isLatest: set.isLatest ?? false,
         chats: (set.chats ?? []).flatMap((chat) => (chat.id ? [{ id: chat.id, name: chat.name ?? null }] : [])),
+        contacts: contactNamesOf(set.contacts ?? []),
         messages: set.messages ?? [],
         peerDataRequestSessionId: set.peerDataRequestSessionId ?? null,
       });

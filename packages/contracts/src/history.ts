@@ -141,6 +141,22 @@ export const HistoryProgress = z.object({
 export type HistoryProgress = z.infer<typeof HistoryProgress>;
 
 /**
+ * Estado de importación de un chat, que el gateway informa al completarlo o parcializarlo. Se identifica
+ * por JID (la conversación se localiza por canal + chatJid). Respuesta: `{ updated }`; false si el chat aún
+ * no tiene conversación en la base.
+ */
+export const HistoryChatStateRequest = z.object({
+  chatJid: z.string().min(1),
+  state: z.enum(["pending", "importing", "complete", "partial"]),
+});
+export type HistoryChatStateRequest = z.infer<typeof HistoryChatStateRequest>;
+
+export const HistoryChatStateResponse = z.object({
+  updated: z.boolean(),
+});
+export type HistoryChatStateResponse = z.infer<typeof HistoryChatStateResponse>;
+
+/**
  * Reconciliación cola ↔ base (docs/ux-review, pieza C). El gateway pregunta por cada chat completo:
  * ¿existen en la base sus dos anclas (el mensaje más antiguo y el más reciente que importó) y cuántos
  * mensajes tiene la conversación? Solo lectura. `expectedMessages` = mensajes de ese chat que el gateway

@@ -141,6 +141,12 @@ async function planHistoryInTx(
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
   if (!conversation) conversation = await createHistoryConversation(tx, event, routedJid, deps);
+  // El nombre del chat llega en cada evento: si la conversación aún no lo tiene (o cambió), se guarda. Sin nombre, no se toca.
+  const chatName = event.chatDisplayName?.trim() || null;
+  if (chatName && conversation.chatDisplayName !== chatName) {
+    conversation = { ...conversation, chatDisplayName: chatName };
+    await tx.conversations.save(conversation);
+  }
   await saveHistoryAlias(tx, event, routedJid, conversation.contactId, deps);
   await completeContactFromInbound(tx, organizationId, conversation.contactId, {
     phoneE164: phoneE164OfJid(routedJid),
@@ -268,6 +274,7 @@ async function createHistoryConversation(
     unreadCount: 0,
     chatKind: event.chatKind,
     chatJid: routedJid,
+    chatDisplayName: event.chatDisplayName?.trim() || null,
     createdAt: now,
     updatedAt: now,
   };

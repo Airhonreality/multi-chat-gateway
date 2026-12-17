@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import type { ContactName, ContactNameSource } from "./contact-names";
 
 /**
  * Cola persistente de la importación de historial (plan §3.1). Usa `node:sqlite` (sin dependencias
@@ -85,6 +86,14 @@ CREATE TABLE IF NOT EXISTS history_chats (
 CREATE TABLE IF NOT EXISTS history_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- Nombres por JID que llegan por contactos (no son chats: no disparan backfill).
+CREATE TABLE IF NOT EXISTS history_names (
+  jid TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('address_book', 'push_name')),
+  updated_at INTEGER NOT NULL
 );
 `;
 
@@ -329,6 +338,28 @@ export class HistoryStore {
          ON CONFLICT(jid) DO UPDATE SET display_name = COALESCE(excluded.display_name, history_chats.display_name)`,
       )
       .run(jid, kind, displayName);
+  }
+
+  /**
+   * Guarda nombres por JID. La agenda sustituye a un pushName; un pushName nunca sustituye a la agenda.
+   * Los nombres vacíos se ignoran.
+   */
+  upsertNames(entries: readonly ContactName[], now: number): void {
+    const stmt = this.db.prepare(
+      `INSERT INTO history_names (jid, name, source, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(jid) DO UPDATE SET name = excluded.name, source = excluded.source, updated_at = excluded.updated_at
+       WHERE excluded.source = 'address_book' OR history_names.source = 'push_name'`,
+    );
+    for (const entry of entries) {
+      const name = entry.name.trim();
+      if (name === "") continue;
+      stmt.run(entry.jid, name, entry.source, now);
+    }
+  }
+
+  getName(jid: string): { name: string; source: ContactNameSource } | null {
+    const row = this.db.prepare("SELECT name, source FROM history_names WHERE jid = ?").get(jid) as Row | undefined;
+    return row ? { name: String(row.name), source: row.source as ContactNameSource } : null;
   }
 
   getChat(jid: string): ChatRow | null {

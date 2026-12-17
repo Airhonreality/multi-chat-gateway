@@ -6,6 +6,7 @@ import type {
   GatewayHealthType,
 } from "@agency/channel-baileys-client";
 import type {
+  HistoryChatStateRequest,
   HistoryEventV2,
   HistoryProgress,
   HistoryVerifyChat,
@@ -32,6 +33,8 @@ export const CORE_PATHS = {
   historyProgress: "/api/gateway/history/progress",
   /** Comprobación de solo lectura cola ↔ base (reconciliación). */
   historyVerify: "/api/gateway/history/verify",
+  /** Estado de importación de un chat (complete / partial) identificado por JID. */
+  historyChatState: "/api/gateway/history/chat-state",
   /** Lote de eventos de historial (HistoryEventV2). Ver apps/web/src/app/api/gateway/events. */
   historyEvents: "/api/gateway/events",
 } as const;
@@ -69,6 +72,8 @@ export interface HistoryCore {
   postProgress(progress: HistoryProgress): Promise<{ control?: "pause" | "resume" | "retry_failed" | null } | undefined>;
   /** Comprobación de solo lectura de la base de la app para la reconciliación. Lanza si la base no responde. */
   verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]>;
+  /** Informa del estado de importación de un chat al completarlo o parcializarlo. */
+  postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<void>;
 }
 
 /**
@@ -155,6 +160,11 @@ export class CoreClient implements HistoryCore {
 
   async abortMedia(body: { objectKey: string; uploadId: string }): Promise<void> {
     await this.fetchJson(CORE_PATHS.mediaAbort, { method: "POST", body });
+  }
+
+  async postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<void> {
+    const body: HistoryChatStateRequest = { chatJid, state };
+    await this.fetchJson(CORE_PATHS.historyChatState, { method: "POST", body });
   }
 
   async verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]> {

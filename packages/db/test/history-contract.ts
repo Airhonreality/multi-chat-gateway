@@ -263,6 +263,34 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
       }
     });
 
+    it("estado de importación por chat (JID): actualiza solo ese chat del canal y devuelve false si no existe", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        const conv = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "estado@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "Estado",
+        });
+        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "estado@s.whatsapp.net", "complete")).toBe(true);
+        const [row] = await withTenant(db, f.orgId, (tx) =>
+          tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
+        );
+        expect(row?.state).toBe("complete");
+        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "ausente@s.whatsapp.net", "partial")).toBe(false);
+        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "estado@s.whatsapp.net", "partial")).toBe(true);
+        const [after] = await withTenant(db, f.orgId, (tx) =>
+          tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
+        );
+        expect(after?.state).toBe("partial");
+      } finally {
+        await env.dispose();
+      }
+    });
+
     it("progreso: contadores derivados de la base y estado por conversación", async () => {
       const { env, f, repo } = await setup();
       try {

@@ -79,6 +79,13 @@ export class Gateway {
         this.logger.warn({ error: String(error) }, "gateway.realtime_capture_failed");
       }
     };
+    this.client.handlers.onContacts = (names) => {
+      try {
+        this.history.captureContacts(names);
+      } catch (error) {
+        this.logger.warn({ error: String(error) }, "gateway.contacts_capture_failed");
+      }
+    };
     this.client.handlers.onHistorySync = (batch: HistoryBatch) => {
       try {
         this.history.captureSync(batch);

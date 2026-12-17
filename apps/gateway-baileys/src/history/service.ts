@@ -18,7 +18,8 @@ import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
-import { HistoryStore, type ChatKind, type QueueItem, type QueueKind } from "./store";
+import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
+import type { ContactName } from "./contact-names";
 
 /**
  * Servicio de historial del gateway (plan §3.1, §5, §6, §13.4). Es el único camino de historial:
@@ -149,6 +150,8 @@ export class HistoryService {
   private readonly probeSessions = new Set<string>();
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
+  /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. */
+  private readonly chatStateOutbox = new Map<string, ChatState>();
   private syncIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileRunning = false;
@@ -283,9 +286,16 @@ export class HistoryService {
   /*  Captura                                                            */
   /* ------------------------------------------------------------------ */
 
+  /** Nombres de contacto (agenda o pushName). Guardan el nombre por JID; no crean chats ni disparan backfill. */
+  captureContacts(names: readonly ContactName[]): void {
+    if (names.length === 0) return;
+    this.store.upsertNames(names, this.now());
+  }
+
   /** Lote de `messaging-history.set`. */
   captureSync(batch: HistoryBatch): void {
     const isOnDemand = batch.syncType === SYNC_TYPE_ON_DEMAND;
+    this.captureContacts(batch.contacts ?? []);
     // Diagnóstico: qué trae cada lote (tipo, cobertura de chats, mensajes y si es el último).
     this.deps.logger.info(
       {
@@ -370,7 +380,7 @@ export class HistoryService {
       organizationId: this.deps.organizationId,
       channelId: this.deps.channelId,
       origin,
-      chatName: (jid) => this.store.getChat(jid)?.displayName ?? null,
+      chatName: (jid) => this.chatNameOf(jid),
       maxMediaBytes: this.deps.config.maxMediaBytes,
     };
     const result = mapWAMessage(message, ctx);
@@ -439,7 +449,7 @@ export class HistoryService {
     for (const chat of pending) {
       if (chat.oldestKey === null) {
         // Sin mensajes conocidos no hay cursor: no hay nada que pedir.
-        this.store.setChatState(chat.jid, "complete");
+        this.markChatState(chat.jid, "complete");
         continue;
       }
       this.store.enqueue("backfill_chat", `backfill|${chat.jid}`, { chatJid: chat.jid } satisfies BackfillPayload, this.now());
@@ -473,13 +483,13 @@ export class HistoryService {
     }
     const limit = this.deps.config.maxMessagesPerChat;
     if (limit > 0 && chat.messagesImported >= limit) {
-      store.setChatState(chatJid, "partial");
+      this.markChatState(chatJid, "partial");
       store.complete(item.id);
       this.schedulePush();
       return;
     }
     if (chat.oldestKey === null || chat.oldestTs === null) {
-      store.setChatState(chatJid, "complete");
+      this.markChatState(chatJid, "complete");
       store.complete(item.id);
       return;
     }
@@ -530,7 +540,7 @@ export class HistoryService {
     }
     const after = store.getChat(chatJid);
     if (own.length === 0 || after === null || after.oldestKey === before) {
-      store.setChatState(chatJid, "complete");
+      this.markChatState(chatJid, "complete");
       store.complete(item.id);
       this.deps.logger.info({ chatJid }, "history.chat_complete");
       this.schedulePush();
@@ -540,6 +550,35 @@ export class HistoryService {
     store.setChatState(chatJid, "importing");
     store.requeue(item.id, this.now() + this.pauseDelay());
     this.schedulePush();
+  }
+
+  /**
+   * Nombre del chat para los eventos: el de agenda manda; después el nombre del chat de WhatsApp y, por último,
+   * el pushName. Sin ninguno devuelve null (no se inventa).
+   */
+  private chatNameOf(jid: string): string | null {
+    const known = this.store.getName(jid);
+    if (known?.source === "address_book") return known.name;
+    return this.store.getChat(jid)?.displayName ?? known?.name ?? null;
+  }
+
+  /** Cambia el estado de un chat y lo deja pendiente de comunicar al núcleo (ver flushChatStates). */
+  private markChatState(jid: string, state: "complete" | "partial"): void {
+    this.store.setChatState(jid, state);
+    this.chatStateOutbox.set(jid, state);
+  }
+
+  /** Envía al núcleo los estados pendientes. Si falla, se conservan y se reintenta en la siguiente publicación. */
+  private async flushChatStates(): Promise<void> {
+    for (const [jid, state] of [...this.chatStateOutbox]) {
+      try {
+        await this.deps.core.postChatState(jid, state);
+        if (this.chatStateOutbox.get(jid) === state) this.chatStateOutbox.delete(jid);
+      } catch (error) {
+        this.deps.logger.warn({ error: errorMessage(error) }, "history.chat_state_post_failed");
+        return;
+      }
+    }
   }
 
   /** Encola una sonda controlada (probe.ts). Devuelve false si ya existía una con ese id. */
@@ -824,7 +863,7 @@ export class HistoryService {
       this.store.dead(item.id, message);
       if (item.kind === "backfill_chat") {
         const { chatJid } = JSON.parse(item.payload) as BackfillPayload;
-        this.store.setChatState(chatJid, "partial");
+        this.markChatState(chatJid, "partial");
       }
       this.deps.logger.error({ kind: item.kind, id: item.id, attempts: item.attempts, error: message }, "history.dead");
     } else {
@@ -935,6 +974,7 @@ export class HistoryService {
     } catch (error) {
       this.deps.logger.warn({ error: errorMessage(error) }, "history.progress_post_failed");
     }
+    await this.flushChatStates();
   }
 
   /** Publicación de progreso con retraso corto para agrupar cambios seguidos. */

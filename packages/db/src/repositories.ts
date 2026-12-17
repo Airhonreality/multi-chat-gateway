@@ -157,6 +157,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
           unreadCount: conversation.unreadCount,
           chatJid: conversation.chatJid ?? null,
           chatKind: conversation.chatKind ?? null,
+          chatDisplayName: conversation.chatDisplayName ?? null,
           // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
           createdAt: conversation.createdAt,
           updatedAt: conversation.updatedAt,
@@ -174,6 +175,8 @@ export class DrizzleConversationRepository implements ConversationRepository {
             assigneeMembershipId: conversation.assigneeMembershipId,
             status: conversation.status,
             unreadCount: conversation.unreadCount,
+            // Un nombre nuevo sustituye al guardado; un objeto sin nombre no borra el que ya hay.
+            chatDisplayName: sql`coalesce(${conversation.chatDisplayName ?? null}, ${schema.conversations.chatDisplayName})`,
             updatedAt: new Date(),
           },
         });
@@ -293,6 +296,7 @@ function mapConversation(row: ConversationRow): Conversation {
   return {
     chatJid: row.chatJid ?? null,
     ...(row.chatKind ? { chatKind: row.chatKind } : {}),
+    chatDisplayName: row.chatDisplayName ?? null,
     id: row.id,
     organizationId: row.organizationId,
     channelId: row.channelId,

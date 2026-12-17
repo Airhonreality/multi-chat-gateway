@@ -32,6 +32,8 @@ export interface Conversation {
   chatKind?: "individual" | "group";
   /** Jid del chat del proveedor (historial). Opcional: las conversaciones en vivo lo tienen en la identidad. */
   chatJid?: string | null;
+  /** Nombre del chat que trae el proveedor (historial). Se rellena cuando llega; nunca se borra con un evento sin nombre. */
+  chatDisplayName?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

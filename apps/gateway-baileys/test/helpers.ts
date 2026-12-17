@@ -50,6 +50,7 @@ export interface FakeCore extends HistoryCore {
   completeMedia: M;
   abortMedia: M;
   postProgress: M;
+  postChatState: M;
   verifyChats: M;
 }
 
@@ -75,6 +76,7 @@ export function fakeCore(): FakeCore {
     postProgress: vi.fn(async (p: HistoryProgress) => {
       progress.push(p);
     }),
+    postChatState: vi.fn(async () => undefined),
     // Por defecto la base da por buenos todos los chats (anclas presentes y mensajes suficientes).
     verifyChats: vi.fn(async (chats: Array<{ chatJid: string; expectedMessages: number }>) =>
       chats.map((chat) => ({

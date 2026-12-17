@@ -60,3 +60,6 @@ apps/*/.backup-*/
 scripts/launcher/.backup-*/
 *.sqlite-wal
 *.sqlite-shm
+
+# Entorno del motor de transcripción (se crea con scripts/transcription/install.sh)
+scripts/transcription/.venv/

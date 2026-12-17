@@ -1,0 +1,31 @@
+# Motor de transcripción local (WhisperX) del proyecto. Versiones pinadas para instalación reproducible.
+# Se instala con scripts/transcription/install.sh en scripts/transcription/.venv (ignorado por git).
+[project]
+name = "mcg-transcription"
+version = "1.0.0"
+description = "Motor de transcripción de notas de voz (WhisperX, CPU) para multi_chat_gateway"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "whisperx==3.4.5",
+    "torch==2.5.1",
+    "torchaudio==2.5.1",
+    "transformers==4.57.6",
+    "setuptools>=70,<81",
+    "speechbrain>=1.0,<1.1",
+    "pytorch-lightning==2.1.4",
+    "lightning==2.1.4",
+    "requests",
+]
+
+[tool.uv]
+package = false
+
+# PyTorch CPU: el índice oficial aporta los wheels "+cpu" (sin CUDA, sin gigas de librerías NVIDIA).
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }

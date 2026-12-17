@@ -15,7 +15,12 @@ export async function completeContactFromInbound(
   if (!contactId) return;
   const contact = await tx.contacts.findById(contactId, organizationId);
   if (!contact) return;
-  const phoneE164 = contact.phoneE164 ?? known.phoneE164;
+  let phoneE164 = contact.phoneE164;
+  if (phoneE164 === null && known.phoneE164 !== null) {
+    // contacts_org_phone_unique: si otro contacto ya tiene ese número, este no lo recibe (la ingesta sigue).
+    const holder = await tx.contacts.findByPhoneE164(known.phoneE164, organizationId);
+    if (!holder || holder.id === contact.id) phoneE164 = known.phoneE164;
+  }
   const incomingName = known.displayName?.trim() ?? "";
   const displayName =
     esNombreProvisional(contact.displayName) && incomingName !== "" && !esNombreProvisional(incomingName)

@@ -316,6 +316,12 @@ export class FakeContacts {
     const c = this.items.get(id);
     return c && c.organizationId === organizationId ? { ...c } : null;
   }
+  async findByPhoneE164(phoneE164: string, organizationId: string): Promise<Contact | null> {
+    for (const c of this.items.values()) {
+      if (c.organizationId === organizationId && c.phoneE164 === phoneE164) return { ...c };
+    }
+    return null;
+  }
   async upsert(contact: Contact): Promise<void> {
     this.items.set(contact.id, { ...contact });
   }

@@ -161,3 +161,19 @@ describe("nombre del contacto con el pushName del tiempo real", () => {
     expect(ports.contacts.items.get(NUMBER_CONTACT)?.displayName).toBe("(sin nombre)");
   });
 });
+
+describe("teléfono único por organización (contacts_org_phone_unique)", () => {
+  it("si otro contacto ya tiene ese teléfono, la ingesta no escribe el teléfono y no falla", async () => {
+    const { ports, deps } = setup();
+    const other = "c0000000-0000-4000-8000-0000000000aa";
+    await ports.contacts.upsert(contact({ id: other, displayName: "Otro", phoneE164: PHONE }));
+
+    const res = await ingest(lidEvent("wamid.U001"), deps);
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const conv = await ports.conversations.findById(res.value.conversationId!, ORG);
+    expect(ports.contacts.items.get(conv!.contactId)?.phoneE164).toBeNull();
+    expect(ports.contacts.items.get(other)?.phoneE164).toBe(PHONE);
+  });
+});

@@ -337,7 +337,8 @@ async function planIngestInTx(
       id: contactId,
       organizationId,
       displayName: event.contactDisplayName ?? event.externalContactId,
-      phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
+      // El teléfono lo fija completeContactFromInbound, que comprueba que no lo tenga otro contacto.
+      phoneE164: null,
       email: null,
       tags: [],
       stageId: null,

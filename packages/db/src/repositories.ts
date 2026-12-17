@@ -668,6 +668,16 @@ export class DrizzleContactRepository implements ContactRepository {
     });
   }
 
+  async findByPhoneE164(phoneE164: string, organizationId: string): Promise<Contact | null> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(schema.contacts)
+        .where(and(eq(schema.contacts.organizationId, organizationId), eq(schema.contacts.phoneE164, phoneE164)));
+      return row ? mapContact(row) : null;
+    });
+  }
+
   async upsert(contact: Contact): Promise<void> {
     const values = {
       id: contact.id,

@@ -165,6 +165,8 @@ export interface InboundEventRepository {
 
 export interface ContactRepository {
   findById(id: string, organizationId: string): Promise<Contact | null>;
+  /** Contacto de la organización con ese teléfono E.164. La base lo guarda único (contacts_org_phone_unique). */
+  findByPhoneE164(phoneE164: string, organizationId: string): Promise<Contact | null>;
   upsert(contact: Contact): Promise<void>;
 }
 

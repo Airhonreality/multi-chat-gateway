@@ -238,7 +238,8 @@ async function createHistoryConversation(
     id: contactId,
     organizationId: event.organizationId,
     displayName: historyContactName(event),
-    phoneE164: phoneE164OfJid(routedJid),
+    // El teléfono lo fija completeContactFromInbound (comprueba unicidad), igual que en vivo.
+    phoneE164: null,
     email: null,
     tags: [],
     stageId: null,

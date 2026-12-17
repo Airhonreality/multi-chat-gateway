@@ -1,18 +1,20 @@
-# Postgres 17 local para E5 (modo live). Solo desarrollo: en producción la base es Neon
-# y se configura cambiando DATABASE_URL. Las credenciales de abajo son de desarrollo local.
-# Uso: pnpm db:up  (espera a que esté listo)  ·  pnpm db:down
+# Postgres 16 local para pruebas reales del motor de base (D1 del plan de cierre).
+# Solo desarrollo: en producción la base es Neon y se configura cambiando DATABASE_URL.
+# La clave real va en .env (ignorado por git), nunca aquí. El valor por defecto es el
+# placeholder de .env.example. Si el puerto 5432 ya está ocupado, usar POSTGRES_PORT=5433.
+# Uso: docker compose up -d --wait postgres  ·  docker compose down (conserva el volumen)
 services:
   postgres:
-    image: postgres:17
+    image: postgres:16
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-agency}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agency_dev_local}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CAMBIAR_CONTRASENA}
       POSTGRES_DB: ${POSTGRES_DB:-agency}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - agency_pgdata:/var/lib/postgresql/data
+      - mcg_pg:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agency} -d ${POSTGRES_DB:-agency}"]
       interval: 2s
@@ -20,4 +22,5 @@ services:
       retries: 30
 
 volumes:
-  agency_pgdata:
+  mcg_pg:
+    name: mcg_pg

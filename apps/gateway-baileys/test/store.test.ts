@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HistoryStore } from "../src/history/store";
 
@@ -128,6 +129,32 @@ describe("HistoryStore (cola persistente)", () => {
     store.advanceCursor("c", '{"id":"new"}', 200);
     store.advanceCursor("c", '{"id":"older"}', 50);
     expect(store.getChat("c")).toMatchObject({ oldestKey: '{"id":"older"}', oldestTs: 50 });
+  });
+
+  it("guarda el último mensaje del chat (solo sube) y lo migra en bases anteriores sin la columna", () => {
+    store.ensureChat("c", "group", null);
+    store.advanceNewest("c", 300);
+    store.advanceNewest("c", 100);
+    expect(store.getChat("c")).toMatchObject({ newestTs: 300 });
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "history-store-"));
+    const file = path.join(dir, "history.sqlite");
+    try {
+      const first = new HistoryStore(file);
+      first.ensureChat("c", "individual", null);
+      first.close();
+      // Base de una versión anterior: sin la columna newest_ts.
+      const raw = new DatabaseSync(file);
+      raw.exec("ALTER TABLE history_chats DROP COLUMN newest_ts");
+      raw.close();
+      const second = new HistoryStore(file);
+      expect(second.getChat("c")).toMatchObject({ newestTs: null });
+      second.advanceNewest("c", 42);
+      expect(second.getChat("c")).toMatchObject({ newestTs: 42 });
+      second.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("contadores persistentes y conteo de chats por estado", () => {

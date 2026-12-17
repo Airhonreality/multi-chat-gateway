@@ -36,6 +36,8 @@ export interface ChatRow {
   oldestKey: string | null;
   /** Timestamp del mensaje más antiguo, en segundos (como lo entrega WhatsApp). */
   oldestTs: number | null;
+  /** Timestamp del mensaje más reciente conocido, en segundos. Null en chats anteriores a la columna. */
+  newestTs: number | null;
   state: ChatState;
   messagesImported: number;
 }
@@ -79,6 +81,7 @@ CREATE TABLE IF NOT EXISTS history_chats (
   display_name TEXT,
   oldest_key TEXT,
   oldest_ts INTEGER,
+  newest_ts INTEGER,
   state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'importing', 'complete', 'partial')),
   messages_imported INTEGER NOT NULL DEFAULT 0
 );
@@ -120,6 +123,7 @@ function toChat(row: Row): ChatRow {
     displayName: row.display_name === null ? null : String(row.display_name),
     oldestKey: row.oldest_key === null ? null : String(row.oldest_key),
     oldestTs: row.oldest_ts === null ? null : Number(row.oldest_ts),
+    newestTs: row.newest_ts === null ? null : Number(row.newest_ts),
     state: row.state as ChatState,
     messagesImported: Number(row.messages_imported),
   };
@@ -134,6 +138,9 @@ export class HistoryStore {
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
     this.db.exec(SCHEMA);
+    // Migración aditiva: las bases creadas antes de newest_ts no la tienen (CREATE TABLE IF NOT EXISTS no la añade).
+    const chatColumns = this.db.prepare("PRAGMA table_info(history_chats)").all() as Row[];
+    if (!chatColumns.some((c) => c.name === "newest_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN newest_ts INTEGER");
   }
 
   close(): void {
@@ -370,6 +377,17 @@ export class HistoryStore {
   chatsInState(state: ChatState): ChatRow[] {
     const rows = this.db.prepare("SELECT * FROM history_chats WHERE state = ? ORDER BY jid").all(state) as Row[];
     return rows.map(toChat);
+  }
+
+  /** Guarda el timestamp del mensaje más reciente del chat. Solo sube: un mensaje antiguo no lo baja. */
+  advanceNewest(jid: string, ts: number): void {
+    this.db
+      .prepare(
+        `UPDATE history_chats
+         SET newest_ts = CASE WHEN newest_ts IS NULL OR ? > newest_ts THEN ? ELSE newest_ts END
+         WHERE jid = ?`,
+      )
+      .run(ts, ts, jid);
   }
 
   /** Mueve el cursor solo si el mensaje es más antiguo que el cursor actual (o no hay cursor). */

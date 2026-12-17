@@ -32,6 +32,7 @@ export const TEST_CONFIG: HistoryConfig = {
   backoffMaxMs: 60_000,
   responseTimeoutMs: 40,
   maxMediaBytes: 1024 * 1024,
+  mediaRetentionMs: 30 * 86_400_000,
   uploadTimeoutMs: 60_000,
   disconnectLimit: 3,
   disconnectWindowMs: 60_000,

@@ -7,7 +7,10 @@ import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type S
  * Variables de entorno (todas opcionales):
  * - GATEWAY_HISTORY_SYNC                  "false" desactiva la sincronización de historial y el backfill. Por defecto: activo.
  * - GATEWAY_HISTORY_CHAT_CONCURRENCY      Chats en backfill a la vez. Por defecto 1.
- * - GATEWAY_HISTORY_MEDIA_CONCURRENCY     Descargas/subidas de medios simultáneas. Por defecto 3.
+ * - GATEWAY_HISTORY_MEDIA_CONCURRENCY     Descargas/subidas de medios simultáneas. Por defecto 6 (antes 3; ver abajo).
+ * - GATEWAY_HISTORY_MEDIA_RETENTION_DAYS  Ventana de retención de medios en WhatsApp. Un medio caducado de un mensaje más
+ *                                         antiguo que esto se marca no disponible (motivo fuera_de_retencion) sin pedir
+ *                                         reenvío ni esperar el timeout. 0 desactiva la regla. Por defecto 30.
  * - GATEWAY_HISTORY_BLOCK_SIZE            Mensajes por llamada a fetchMessageHistory (1–50). Por defecto 50.
  * - GATEWAY_HISTORY_PAUSE_MIN_MS          Pausa mínima entre bloques de backfill. Por defecto 1000.
  * - GATEWAY_HISTORY_PAUSE_MAX_MS          Pausa máxima entre bloques de backfill. Por defecto 3000.
@@ -50,6 +53,8 @@ export interface HistoryConfig {
   /** Experimento H1: unidad del cursor de ON_DEMAND. "ms" (actual) o "s". */
   cursorUnit: "ms" | "s";
   maxMediaBytes: number;
+  /** Ventana de retención de medios en WhatsApp, en ms. 0 = regla desactivada. */
+  mediaRetentionMs: number;
   /** Tiempo máximo de cada PUT de subida de medio, en ms. */
   uploadTimeoutMs: number;
   disconnectLimit: number;
@@ -114,7 +119,9 @@ export function loadHistoryConfig(): HistoryConfig {
   return {
     enabled: process.env.GATEWAY_HISTORY_SYNC !== "false",
     chatConcurrency: parseIntEnv("GATEWAY_HISTORY_CHAT_CONCURRENCY", 1, 1, 10),
-    mediaConcurrency: parseIntEnv("GATEWAY_HISTORY_MEDIA_CONCURRENCY", 3, 1, 20),
+    // 6 y no 3: tras la regla de retención, el cuello de botella de los medios recientes caducados es la espera de
+    // reenvío (120 s por medio). Con 3 el ritmo es ~1,5 medios/min; con 6, ~3/min. Techo de memoria: 6 x 100 MB.
+    mediaConcurrency: parseIntEnv("GATEWAY_HISTORY_MEDIA_CONCURRENCY", 6, 1, 20),
     blockSize: parseIntEnv("GATEWAY_HISTORY_BLOCK_SIZE", 50, 1, 50),
     pauseMinMs,
     pauseMaxMs,
@@ -125,6 +132,7 @@ export function loadHistoryConfig(): HistoryConfig {
     responseTimeoutMs: parseIntEnv("GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS", 120_000, 1_000),
     cursorUnit: process.env.GATEWAY_HISTORY_CURSOR_UNIT === "s" ? "s" : "ms",
     maxMediaBytes: parseIntEnv("GATEWAY_HISTORY_MAX_MEDIA_MB", 100, 1) * 1024 * 1024,
+    mediaRetentionMs: parseIntEnv("GATEWAY_HISTORY_MEDIA_RETENTION_DAYS", 30, 0) * 86_400_000,
     uploadTimeoutMs: parseIntEnv("GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS", 60_000, 1_000),
     disconnectLimit: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_LIMIT", 3, 1),
     disconnectWindowMs: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_WINDOW_MS", 600_000, 1_000),

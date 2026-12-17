@@ -127,8 +127,6 @@ const LANE_INFRA_BACKOFF_MAX_MS = 30_000;
 
 const DEFAULT_PROGRESS_INTERVAL_MS = 15_000;
 const DEFAULT_SYNC_IDLE_MS = 30_000;
-/** Chats que se piden automáticamente (los más recientes). El resto se pide bajo demanda. */
-export const BACKFILL_AUTO_CHAT_LIMIT = 30;
 const EARLY_ON_DEMAND_TTL_MS = 10 * 60_000;
 
 export class HistoryService {
@@ -404,6 +402,7 @@ export class HistoryService {
       this.store.advanceCursor(jid, keyJson, seconds);
       this.enqueueBackfillIfPending(jid);
     }
+    if (variant === "msg" && seconds > 0) this.store.advanceNewest(jid, seconds);
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
     const now = this.now();
@@ -439,16 +438,16 @@ export class HistoryService {
     this.enqueueBackfillForPending();
   }
 
-  /** Encola el backfill de todos los chats pendientes (idempotente por clave natural). */
+  /**
+   * Encola el backfill de todos los chats pendientes con cursor (idempotente por clave natural). Sin límite: la cola
+   * es persistente y un lane (GATEWAY_HISTORY_CHAT_CONCURRENCY) atiende un chat a la vez. El orden de encolado es el
+   * orden de atención (claim ordena por next_attempt_at, id): primero los chats con mensaje más reciente.
+   * Los chats sin cursor no tienen nada que pedir: se completan aquí, sin límite.
+   */
   private enqueueBackfillForPending(): void {
-    // Más reciente primero: el historial de los chats con actividad reciente llega antes que el de los antiguos.
-    // Límite: solo los N más recientes se piden automáticamente. El resto se pide al abrir el chat (enqueueBackfillIfPending).
-    const pending = [...this.store.chatsInState("pending")]
-      .sort((x, y) => (y.oldestTs ?? 0) - (x.oldestTs ?? 0))
-      .slice(0, BACKFILL_AUTO_CHAT_LIMIT);
+    const pending = [...this.store.chatsInState("pending")].sort((x, y) => (y.newestTs ?? y.oldestTs ?? 0) - (x.newestTs ?? x.oldestTs ?? 0));
     for (const chat of pending) {
       if (chat.oldestKey === null) {
-        // Sin mensajes conocidos no hay cursor: no hay nada que pedir.
         this.markChatState(chat.jid, "complete");
         continue;
       }
@@ -699,16 +698,22 @@ export class HistoryService {
       // Errores sin código HTTP son de red: se reintentan en lugar de dar el medio por perdido.
       if (status === undefined || !MEDIA_EXPIRED_STATUSES.has(status)) throw error;
 
-      const resent = await this.requestResend(raw);
-      if (resent) {
-        try {
-          bytes = await this.deps.net.downloadMedia(resent);
-        } catch (retryError) {
-          if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
-          this.deps.logger.warn({ id: raw.key.id, error: errorMessage(retryError) }, "history.media_unavailable_after_resend");
+      // Fuera de la ventana de retención WhatsApp ya no sirve la URL y el teléfono puede no tenerlo: no hay reenvío
+      // que esperar. Se da por no disponible al instante, en lugar de pagar GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS.
+      if (this.beyondMediaRetention(raw)) {
+        unavailableReason = "fuera_de_retencion";
+      } else {
+        const resent = await this.requestResend(raw);
+        if (resent) {
+          try {
+            bytes = await this.deps.net.downloadMedia(resent);
+          } catch (retryError) {
+            if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
+            this.deps.logger.warn({ id: raw.key.id, error: errorMessage(retryError) }, "history.media_unavailable_after_resend");
+          }
         }
+        if (bytes === null) unavailableReason = resent ? "expirado_en_whatsapp" : "telefono_sin_medio";
       }
-      if (bytes === null) unavailableReason = resent ? "expirado_en_whatsapp" : "telefono_sin_medio";
     }
 
     if (bytes !== null && bytes.length > this.deps.config.maxMediaBytes) {
@@ -746,6 +751,14 @@ export class HistoryService {
     store.complete(item.id);
     store.increment("messages_imported");
     if (upload.uploaded) store.increment("media_uploaded");
+  }
+
+  /** True si el mensaje es más antiguo que la ventana de retención (0 = regla desactivada o timestamp desconocido). */
+  private beyondMediaRetention(raw: WAMessage): boolean {
+    const retentionMs = this.deps.config.mediaRetentionMs;
+    const seconds = messageSeconds(raw);
+    if (retentionMs <= 0 || seconds <= 0) return false;
+    return this.now() - seconds * 1000 > retentionMs;
   }
 
   /** Pide el reenvío del mensaje al teléfono y espera la versión completa (o null si no llega a tiempo). */

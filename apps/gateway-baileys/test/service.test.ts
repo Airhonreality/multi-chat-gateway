@@ -225,6 +225,46 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
     expect(h.service.progress().queueDead).toBe(0);
   });
 
+  it("encola todos los chats pendientes con cursor, no solo los 30 más recientes (40 chats -> 40 elementos)", () => {
+    const h = makeHarness();
+    const jids = Array.from({ length: 40 }, (_, i) => `5215500010${String(i).padStart(3, "0")}@s.whatsapp.net`);
+    seedChats(h, jids);
+    let claimed = 0;
+    while (h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER) !== null) claimed += 1;
+    expect(claimed).toBe(40);
+  });
+
+  it("el orden de backfill sigue al último mensaje (más reciente primero), no al mensaje más antiguo", () => {
+    const h = makeHarness();
+    const X = "5215500020001@s.whatsapp.net";
+    const Y = "5215500020002@s.whatsapp.net";
+    h.service.captureSync(
+      syncBatch({
+        messages: [
+          waMessage({ id: "X1", jid: X, seconds: 5000, message: { conversation: "x" } }),
+          waMessage({ id: "Y1", jid: Y, seconds: 1000, message: { conversation: "y1" } }),
+          waMessage({ id: "Y2", jid: Y, seconds: 9000, message: { conversation: "y2" } }),
+        ],
+        chats: [
+          { id: X, name: null },
+          { id: Y, name: null },
+        ],
+        isLatest: true,
+      }),
+    );
+    const first = h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER);
+    expect(JSON.parse(first!.payload)).toEqual({ chatJid: Y });
+  });
+
+  it("chats pendientes sin mensajes conocidos fuera del límite también se completan (no quedan pendientes para siempre)", () => {
+    const h = makeHarness();
+    const jids = Array.from({ length: 40 }, (_, i) => `5215500030${String(i).padStart(3, "0")}@s.whatsapp.net`);
+    h.service.captureSync(syncBatch({ messages: [], chats: jids.map((id) => ({ id, name: null })), isLatest: true }));
+    expect(h.store.chatsInState("pending")).toHaveLength(0);
+    expect(h.store.chatsInState("complete")).toHaveLength(40);
+    expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).toBeNull();
+  });
+
   it("un ciclo de mensajes reclama y envía varios elementos a la vez, no uno por ciclo", async () => {
     const h = makeHarness();
     for (let i = 0; i < 5; i += 1) {
@@ -237,8 +277,10 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
 });
 
 describe("HistoryService: medios", () => {
+  /** Reloj de pruebas (helpers.ts) en segundos, menos una hora: un mensaje reciente, dentro de la retención. */
+  const CLOCK_SECONDS = 1_750_000_000;
   const imageMessage = () =>
-    waMessage({ id: "IMG", message: { imageMessage: { mimetype: "image/jpeg", caption: "foto", fileLength: 18 } } });
+    waMessage({ id: "IMG", seconds: CLOCK_SECONDS - 3600, message: { imageMessage: { mimetype: "image/jpeg", caption: "foto", fileLength: 18 } } });
 
   it("descarga, calcula sha256, sube en modo direct de una parte y cierra con complete", async () => {
     const h = makeHarness();
@@ -357,6 +399,27 @@ describe("HistoryService: medios", () => {
     expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     expect(h.core.posted).toHaveLength(1);
     expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { unavailableReason: null, objectKey: expect.any(String) } });
+  });
+
+  it("medio caducado fuera de la ventana de retención: no disponible al instante, sin pedir reenvío ni esperar el timeout", async () => {
+    const h = makeHarness({ config: { responseTimeoutMs: 60_000 } });
+    h.net.downloadMedia.mockImplementation(async () => {
+      throw httpError(410);
+    });
+    const old = waMessage({
+      id: "OLD",
+      seconds: CLOCK_SECONDS - 90 * 86_400,
+      message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } },
+    });
+
+    h.service.captureSync(syncBatch({ messages: [old] }));
+    const started = Date.now();
+    await h.service.drain();
+
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "fuera_de_retencion" } });
+    expect(h.service.progress().mediaUnavailable).toBe(1);
   });
 
   it("medio no recuperable: queda como no disponible con motivo, sin error", async () => {

@@ -138,4 +138,44 @@ describe("historial: nombre del chat en la conversación", () => {
     unwrap(await ingest(deps, historyEvent({ chatDisplayName: "@otro", providerMessageId: "HIST-NAME-7" })));
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana agenda");
   });
+
+  it("un duplicado con nombre provisional recibe el nombre real del evento; un nombre elegido no se pisa", async () => {
+    const { ports, deps } = setup();
+    const conversation = newConversation({
+      id: "b0000000-0000-4000-8000-000000000007",
+      contactId: "c0000000-0000-4000-8000-00000000000d",
+      identityId: channelIdentityId(ORG, PN),
+      chatJid: PN,
+    });
+    await ports.conversations.save(conversation);
+    const contact = (displayName: string) =>
+      ({
+        id: conversation.contactId,
+        organizationId: ORG,
+        displayName,
+        phoneE164: null,
+        email: null,
+        tags: [],
+        stageId: null,
+        projectId: null,
+        segment: "lead",
+        notesPinned: null,
+        createdAt: T0,
+        updatedAt: T0,
+      }) as never;
+    await ports.contacts.upsert(contact("@usuario"));
+    // Primera llegada: el mensaje se crea. El nombre "(sin nombre)" no sustituye al handle.
+    unwrap(await ingest(deps, historyEvent({ providerMessageId: "HIST-DUP-1" })));
+    expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("@usuario");
+
+    // Reimportación del mismo mensaje (duplicado) que ya trae el nombre del chat.
+    const dup = unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Ana agenda", providerMessageId: "HIST-DUP-1" })));
+    expect(dup.isDuplicate).toBe(true);
+    expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana agenda");
+
+    // Un nombre elegido a mano no se sustituye por un duplicado posterior.
+    await ports.contacts.upsert(contact("Ana Pérez"));
+    unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Otro nombre", providerMessageId: "HIST-DUP-1" })));
+    expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana Pérez");
+  });
 });

@@ -135,6 +135,13 @@ async function planHistoryInTx(
     const patch = mergeHistoryPatch(anywhere, event);
     const patched = Object.keys(patch).length > 0;
     if (patched) await history.patch(anywhere.id, organizationId, patch);
+    // Un duplicado también completa el nombre del contacto si era provisional (mismo criterio que la rama nueva).
+    // El teléfono no se toca: el duplicado puede venir de otro chat (p. ej. el @lid de la conversación del número).
+    const owner = await tx.conversations.findById(anywhere.conversationId, organizationId);
+    await completeContactFromInbound(tx, organizationId, owner?.contactId ?? null, {
+      phoneE164: null,
+      displayName: historyContactName(event),
+    }, deps.clock.now());
     return { conversationId: anywhere.conversationId, messageId: anywhere.id, isDuplicate: true, patched };
   }
 

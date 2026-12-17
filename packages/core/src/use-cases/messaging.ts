@@ -20,7 +20,8 @@ import type {
 } from "../application";
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
-import { channelIdentityId, phoneJidOfLid } from "../identity";
+import { channelIdentityId, phoneE164OfJid, phoneJidOfLid } from "../identity";
+import { completeContactFromInbound } from "./contact-completion";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
   aiDraftCanTransition,
@@ -336,7 +337,7 @@ async function planIngestInTx(
       id: contactId,
       organizationId,
       displayName: event.contactDisplayName ?? event.externalContactId,
-      phoneE164: null,
+      phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
       email: null,
       tags: [],
       stageId: null,
@@ -367,6 +368,11 @@ async function planIngestInTx(
     await tx.conversations.save(conversation);
     if (routedPhone) await saveLidAlias(tx, event, contactId, now);
   }
+  // Conversación existente (p. ej. la que creó el historial): el teléfono y el pushName completan el contacto.
+  await completeContactFromInbound(tx, organizationId, conversation.contactId, {
+    phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
+    displayName: event.contactDisplayName ?? null,
+  }, now);
 
   let reserved: { lastSeq: number; version: number } | null = null;
   for (let attempt = 0; attempt < SEQ_RETRIES && !reserved; attempt++) {

@@ -173,3 +173,73 @@ describe("historial: nombre del contacto", () => {
     expect(name).toBe("(sin nombre)");
   });
 });
+
+describe("historial: teléfono y nombre del contacto de una conversación existente", () => {
+  it("un chat por número existente con contacto '(sin nombre)' recibe el nombre del chat y el teléfono", async () => {
+    const { ports, deps } = setup();
+    const contactId = "c0000000-0000-4000-8000-000000000021";
+    await ports.conversations.save(
+      newConversation({
+        id: "b0000000-0000-4000-8000-000000000021",
+        contactId,
+        identityId: channelIdentityId(ORG, PN),
+        chatJid: PN,
+        lastSeq: 5,
+        version: 5,
+      }),
+    );
+    await ports.contacts.upsert({
+      id: contactId,
+      organizationId: ORG,
+      displayName: "(sin nombre)",
+      phoneE164: null,
+      email: null,
+      tags: [],
+      stageId: null,
+      projectId: null,
+      segment: "lead",
+      notesPinned: null,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+
+    unwrap(await ingest(deps, historyEvent({ chatJid: PN, chatDisplayName: "Lucía Martínez" })));
+
+    const saved = ports.contacts.items.get(contactId);
+    expect(saved?.displayName).toBe("Lucía Martínez");
+    expect(saved?.phoneE164).toBe("+573126314409");
+  });
+
+  it("un chat sin nombre conocido deja el contacto como estaba", async () => {
+    const { ports, deps } = setup();
+    const contactId = "c0000000-0000-4000-8000-000000000022";
+    await ports.conversations.save(
+      newConversation({
+        id: "b0000000-0000-4000-8000-000000000022",
+        contactId,
+        identityId: channelIdentityId(ORG, PN),
+        chatJid: PN,
+        lastSeq: 5,
+        version: 5,
+      }),
+    );
+    await ports.contacts.upsert({
+      id: contactId,
+      organizationId: ORG,
+      displayName: "(sin nombre)",
+      phoneE164: null,
+      email: null,
+      tags: [],
+      stageId: null,
+      projectId: null,
+      segment: "lead",
+      notesPinned: null,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+
+    unwrap(await ingest(deps, historyEvent({ chatJid: PN, chatDisplayName: null, direction: "outbound" })));
+
+    expect(ports.contacts.items.get(contactId)?.displayName).toBe("(sin nombre)");
+  });
+});

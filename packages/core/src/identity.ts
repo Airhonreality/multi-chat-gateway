@@ -39,3 +39,22 @@ export function phoneJidOfLid(externalId: string, alternate: string | null | und
   if (!externalId.endsWith("@lid")) return null;
   return alternate && alternate.endsWith("@s.whatsapp.net") ? alternate : null;
 }
+
+/** Nombre que la bandeja muestra cuando no hay ningún nombre conocido para el contacto. */
+export const SIN_NOMBRE_CONTACTO = "(sin nombre)";
+
+/**
+ * Teléfono E.164 de un JID de número ("573126314409@s.whatsapp.net" -> "+573126314409").
+ * Devuelve null para cualquier otra cosa (@lid, grupos, ids de proveedor que no son JID).
+ */
+export function phoneE164OfJid(jid: string | null | undefined): string | null {
+  if (!jid || !jid.endsWith("@s.whatsapp.net")) return null;
+  const digits = jid.slice(0, jid.indexOf("@")).replace(/\D/g, "");
+  return digits.length >= 6 && digits.length <= 15 ? `+${digits}` : null;
+}
+
+/** Nombre provisional: vacío, la marca "(sin nombre)" o un JID en bruto. Un nombre así se puede sustituir. */
+export function esNombreProvisional(name: string | null | undefined): boolean {
+  const trimmed = name?.trim() ?? "";
+  return trimmed === "" || trimmed === SIN_NOMBRE_CONTACTO || /@(lid|s\.whatsapp\.net|g\.us)$/.test(trimmed);
+}

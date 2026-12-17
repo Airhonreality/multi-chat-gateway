@@ -16,10 +16,11 @@ import type {
 import type { Clock, HistoryImportPort } from "../ports";
 import { err, ok } from "../ports";
 import type { Conversation, Message } from "../domain";
-import { channelIdentityId, phoneJidOfLid } from "../identity";
+import { SIN_NOMBRE_CONTACTO, channelIdentityId, phoneE164OfJid, phoneJidOfLid } from "../identity";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import type { RuntimeDeps } from "./messaging";
 import { carryTranscription } from "../transcription/state";
+import { completeContactFromInbound } from "./contact-completion";
 
 /* ------------------------------------------------------------------ */
 /*  Historial de WhatsApp (docs/08-plan-historial-completo.md)        */
@@ -141,6 +142,10 @@ async function planHistoryInTx(
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
   if (!conversation) conversation = await createHistoryConversation(tx, event, routedJid, deps);
   await saveHistoryAlias(tx, event, routedJid, conversation.contactId, deps);
+  await completeContactFromInbound(tx, organizationId, conversation.contactId, {
+    phoneE164: phoneE164OfJid(routedJid),
+    displayName: historyContactName(event),
+  }, deps.clock.now());
 
   const existing = await history.findByProviderMessageId(conversation.id, organizationId, event.providerMessageId);
   if (existing) {
@@ -191,7 +196,7 @@ async function planHistoryInTx(
 }
 
 /** Nombre que aparece en la bandeja. Sin nombre de chat, el pushName del remitente solo vale en chats individuales entrantes (en grupos es el del participante). */
-export const SIN_NOMBRE_CONTACTO = "(sin nombre)";
+export { SIN_NOMBRE_CONTACTO };
 
 export function historyContactName(event: Pick<HistoryEventV2, "chatDisplayName" | "chatKind" | "direction" | "senderDisplayName">): string {
   const chatName = event.chatDisplayName?.trim();
@@ -233,7 +238,7 @@ async function createHistoryConversation(
     id: contactId,
     organizationId: event.organizationId,
     displayName: historyContactName(event),
-    phoneE164: null,
+    phoneE164: phoneE164OfJid(routedJid),
     email: null,
     tags: [],
     stageId: null,

@@ -20,7 +20,7 @@ import type {
 } from "../application";
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
-import { channelIdentityId } from "../identity";
+import { channelIdentityId, phoneJidOfLid } from "../identity";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
   aiDraftCanTransition,
@@ -262,17 +262,6 @@ async function ingestInboundOnce(
   }
 }
 
-/**
- * Número (@s.whatsapp.net) del contacto cuando el evento llega con un @lid y el proveedor conoce su
- * mapeo. Con número, el hilo es el del número (el mismo que crea el historial); sin mapeo, null y se
- * mantiene el comportamiento anterior (hilo del @lid).
- */
-function phoneJidOfLid(event: { externalContactId: string; alternateContactId?: string | null | undefined }): string | null {
-  if (!event.externalContactId.endsWith("@lid")) return null;
-  const alt = event.alternateContactId;
-  return alt && alt.endsWith("@s.whatsapp.net") ? alt : null;
-}
-
 /** Guarda el @lid del evento como identidad alternativa del contacto (si el repositorio lo soporta). */
 async function saveLidAlias(
   tx: TxRepos,
@@ -318,7 +307,7 @@ async function planIngestInTx(
 
   const now = deps.clock.now();
   const occurredAt = new Date(event.occurredAt);
-  const routedPhone = phoneJidOfLid(event);
+  const routedPhone = phoneJidOfLid(event.externalContactId, event.alternateContactId);
   const identityId = channelIdentityId(organizationId, routedPhone ?? event.externalContactId);
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;

@@ -16,7 +16,7 @@ import type {
 import type { Clock, HistoryImportPort } from "../ports";
 import { err, ok } from "../ports";
 import type { Conversation, Message } from "../domain";
-import { channelIdentityId } from "../identity";
+import { channelIdentityId, phoneJidOfLid } from "../identity";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import type { RuntimeDeps } from "./messaging";
 import { carryTranscription } from "../transcription/state";
@@ -124,7 +124,9 @@ async function planHistoryInTx(
 ): Promise<IngestHistoryEventOutput> {
   const history = requireHistory(tx);
   const { organizationId, channelId } = event;
-  const identityId = channelIdentityId(organizationId, event.chatJid);
+  // Un chat @lid con número conocido cae en la conversación del número (mismo criterio que la ingesta en vivo).
+  const routedJid = phoneJidOfLid(event.chatJid, event.chatAlternateJid) ?? event.chatJid;
+  const identityId = channelIdentityId(organizationId, routedJid);
 
   // Duplicado en cualquier conversación de la organización (ver findInOrganizationByProviderMessageId).
   const anywhere = await history.findInOrganizationByProviderMessageId(organizationId, event.providerMessageId);
@@ -137,21 +139,15 @@ async function planHistoryInTx(
 
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
+  if (!conversation) conversation = await createHistoryConversation(tx, event, routedJid, deps);
+  await saveHistoryAlias(tx, event, routedJid, conversation.contactId, deps);
 
-  if (conversation) {
-    const existing = await history.findByProviderMessageId(
-      conversation.id,
-      organizationId,
-      event.providerMessageId,
-    );
-    if (existing) {
-      const patch = mergeHistoryPatch(existing, event);
-      const patched = Object.keys(patch).length > 0;
-      if (patched) await history.patch(existing.id, organizationId, patch);
-      return { conversationId: conversation.id, messageId: existing.id, isDuplicate: true, patched };
-    }
-  } else {
-    conversation = await createHistoryConversation(tx, event, deps);
+  const existing = await history.findByProviderMessageId(conversation.id, organizationId, event.providerMessageId);
+  if (existing) {
+    const patch = mergeHistoryPatch(existing, event);
+    const patched = Object.keys(patch).length > 0;
+    if (patched) await history.patch(existing.id, organizationId, patch);
+    return { conversationId: conversation.id, messageId: existing.id, isDuplicate: true, patched };
   }
 
   const messageId = deps.ids.next();
@@ -194,10 +190,40 @@ async function planHistoryInTx(
   return { conversationId: conversation.id, messageId, isDuplicate: false, patched: false };
 }
 
+/** Nombre que aparece en la bandeja. Sin nombre de chat, el pushName del remitente solo vale en chats individuales entrantes (en grupos es el del participante). */
+export const SIN_NOMBRE_CONTACTO = "(sin nombre)";
+
+export function historyContactName(event: Pick<HistoryEventV2, "chatDisplayName" | "chatKind" | "direction" | "senderDisplayName">): string {
+  const chatName = event.chatDisplayName?.trim();
+  if (chatName) return chatName;
+  const senderName = event.senderDisplayName?.trim();
+  if (event.chatKind === "individual" && event.direction === "inbound" && senderName) return senderName;
+  return SIN_NOMBRE_CONTACTO;
+}
+
+/** Guarda el @lid como identidad alternativa del contacto cuando el chat se enrutó al número. */
+async function saveHistoryAlias(
+  tx: TxRepos,
+  event: HistoryEventV2,
+  routedJid: string,
+  contactId: string | null,
+  deps: RuntimeDeps,
+): Promise<void> {
+  if (!contactId || routedJid === event.chatJid || !tx.contactIdentities) return;
+  await tx.contactIdentities.saveAlias({
+    organizationId: event.organizationId,
+    contactId,
+    channelId: event.channelId,
+    externalId: event.chatJid,
+    seenAt: deps.clock.now(),
+  });
+}
+
 /** Crea el contacto y la conversación de un chat que aún no existe. Los grupos usan el chat como contacto. */
 async function createHistoryConversation(
   tx: TxRepos,
   event: HistoryEventV2,
+  routedJid: string,
   deps: RuntimeDeps,
 ): Promise<Conversation> {
   const now = deps.clock.now();
@@ -206,7 +232,7 @@ async function createHistoryConversation(
   await tx.contacts.upsert({
     id: contactId,
     organizationId: event.organizationId,
-    displayName: event.chatDisplayName ?? event.chatJid,
+    displayName: historyContactName(event),
     phoneE164: null,
     email: null,
     tags: [],
@@ -224,7 +250,7 @@ async function createHistoryConversation(
     organizationId: event.organizationId,
     channelId: event.channelId,
     contactId,
-    identityId: channelIdentityId(event.organizationId, event.chatJid),
+    identityId: channelIdentityId(event.organizationId, routedJid),
     automode: "HUMAN",
     automodeReason: null,
     version: 0,
@@ -235,7 +261,7 @@ async function createHistoryConversation(
     status: "open",
     unreadCount: 0,
     chatKind: event.chatKind,
-    chatJid: event.chatJid,
+    chatJid: routedJid,
     createdAt: now,
     updatedAt: now,
   };

@@ -226,6 +226,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
     chatJid: jid,
     chatKind: kind,
     chatDisplayName: ctx.chatName(jid),
+    chatAlternateJid: key.remoteJidAlt ?? null,
     origin: ctx.origin,
   };
 
@@ -275,6 +276,8 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
       ...base,
       chatJid: targetJid,
       chatKind: chatKindOf(targetJid),
+      // El alias pertenece al chat de la clave exterior: si el protocolo apunta a otro chat, no se aplica.
+      chatAlternateJid: targetJid === jid ? base.chatAlternateJid : null,
       providerMessageId: targetId,
       direction: targetDirection as "inbound" | "outbound",
       senderJid: null,

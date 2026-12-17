@@ -30,3 +30,12 @@ export function channelIdentityId(organizationId: string, externalId: string): s
   // JSON evita ambigüedades entre organización e id externo.
   return uuidV5(JSON.stringify([organizationId, externalId]), CHANNEL_IDENTITY_NAMESPACE);
 }
+
+/**
+ * Número (@s.whatsapp.net) del chat cuando llega con un @lid y el proveedor conoce su mapeo. El
+ * número es el canónico: el hilo del contacto es el del número. Sin alias válido, null.
+ */
+export function phoneJidOfLid(externalId: string, alternate: string | null | undefined): string | null {
+  if (!externalId.endsWith("@lid")) return null;
+  return alternate && alternate.endsWith("@s.whatsapp.net") ? alternate : null;
+}

@@ -54,6 +54,12 @@ export const HistoryEventV2 = z.object({
   chatJid: z.string().min(1),
   chatKind: z.enum(["individual", "group"]),
   chatDisplayName: z.string().nullable(),
+  /**
+   * Alias del chat (remoteJidAlt de Baileys): si `chatJid` es un @lid y el proveedor conoce su número,
+   * el @s.whatsapp.net del mismo contacto. El núcleo enruta a la conversación del número. Ausente o null:
+   * comportamiento anterior.
+   */
+  chatAlternateJid: z.string().min(1).nullable().optional(),
   direction: z.enum(["inbound", "outbound"]),
   /** Remitente en grupos y en mensajes entrantes; null en salientes propios. */
   senderJid: z.string().nullable(),

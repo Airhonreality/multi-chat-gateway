@@ -20,7 +20,8 @@ import type {
  */
 
 export type HistoryIngestResult =
-  | { ok: true; duplicate: boolean }
+  /** `skipped` indica que el evento se aceptó sin crear nada (p. ej. un estado de WhatsApp). */
+  | { ok: true; duplicate: boolean; skipped?: "estado" }
   /** `code` es un código de UseCaseError de core (INVALID_INPUT, SCOPE_MISMATCH, ...). */
   | { ok: false; code: string };
 

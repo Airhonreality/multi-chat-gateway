@@ -13,7 +13,8 @@ const HistoryEventBatch = z.object({
 /**
  * POST /api/gateway/events — lote de eventos de historial (HistoryEventV2, schemaVersion 2).
  * Autenticación HMAC del gateway. Cada evento debe ser de la organización y canal del gateway; si
- * alguno no lo es, se rechaza el lote entero (403). Respuesta por evento: `ok`, `duplicate` o `code`.
+ * alguno no lo es, se rechaza el lote entero (403). Respuesta por evento: `ok`, `duplicate`, `skipped` (estado
+ * de WhatsApp aceptado sin crear nada) o `code`.
  * El tiempo real sigue usando `/api/webhooks/baileys-gateway` (InboundEventV1).
  */
 export async function POST(request: Request): Promise<Response> {
@@ -24,12 +25,12 @@ export async function POST(request: Request): Promise<Response> {
     const outOfScope = parsed.events.some((e) => e.organizationId !== organizationId || e.channelId !== channelId);
     if (outOfScope) return historyError(403, "SCOPE_MISMATCH", "Eventos fuera del alcance del gateway.");
 
-    const results: Array<{ providerMessageId: string; ok: boolean; duplicate?: boolean; code?: string }> = [];
+    const results: Array<{ providerMessageId: string; ok: boolean; duplicate?: boolean; skipped?: "estado"; code?: string }> = [];
     for (const event of parsed.events) {
       const result = await ports.ingestHistoryEvent({ organizationId, channelId, event });
       results.push(
         result.ok
-          ? { providerMessageId: event.providerMessageId, ok: true, duplicate: result.duplicate }
+          ? { providerMessageId: event.providerMessageId, ok: true, duplicate: result.duplicate, ...(result.skipped ? { skipped: result.skipped } : {}) }
           : { providerMessageId: event.providerMessageId, ok: false, code: result.code },
       );
     }

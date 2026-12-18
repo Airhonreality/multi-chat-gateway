@@ -9,6 +9,7 @@ import {
 } from "@agency/core";
 import type { HistoryProgress } from "@agency/contracts";
 import type { LiveContainer } from "@agency/db";
+import { esEstadoWhatsapp } from "@/lib/estados-whatsapp";
 import type { MediaStorageAdapter } from "@agency/media-storage";
 import type { HistoryPorts, HistoryIngestResult } from "./ports";
 
@@ -92,6 +93,8 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
     },
 
     async ingestHistoryEvent({ organizationId, channelId, event }): Promise<HistoryIngestResult> {
+      // Un estado (status@broadcast) no es un chat: se acepta sin crear conversación, contacto ni mensaje.
+      if (esEstadoWhatsapp(event.chatJid)) return { ok: true, duplicate: false, skipped: "estado" };
       const result = await ingestHistoryEvent(
         // La firma HMAC del gateway ya la verificó la ruta antes de llegar aquí.
         { event, organizationId, channelId, signatureVerified: true },

@@ -15,6 +15,7 @@ import { InfraError } from "./protocol";
 import { resolveSendJid } from "./history/identity";
 import { contactNamesOf, type ContactName } from "./history/contact-names";
 import { SessionVault } from "./vault";
+import { resolveSyncMarker } from "./sync-marker";
 import { promises as fs } from "node:fs";
 
 export interface IncomingMessage {
@@ -132,6 +133,8 @@ export class BaileysClient {
     private readonly vault: SessionVault,
     public handlers: BaileysHandlers = {},
     private readonly syncFullHistory = true,
+    /** true si el almacén de historial del gateway está vacío: fuerza la sincronización completa al reconectar. */
+    private readonly historyEmpty: () => boolean = () => false,
   ) {}
 
   get qrCode(): string {
@@ -183,6 +186,8 @@ export class BaileysClient {
 
   private openSocket(state: AuthenticationState): void {
     this.stopSocket();
+    // Solo la marca de sincronización (en memoria): ver sync-marker.ts. Las claves y la identidad no se tocan.
+    state.creds.accountSyncCounter = resolveSyncMarker(state.creds.accountSyncCounter, this.historyEmpty());
     const sock = makeWASocket({
       auth: state,
       printQRInTerminal: false,

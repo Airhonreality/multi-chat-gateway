@@ -427,6 +427,13 @@ export class HistoryStore {
     return Number(result.changes);
   }
 
+  /** true si el almacén no tiene ni chats ni elementos en cola (base recién creada o borrada). */
+  isEmpty(): boolean {
+    const chats = this.db.prepare("SELECT 1 AS x FROM history_chats LIMIT 1").get();
+    if (chats) return false;
+    return this.db.prepare("SELECT 1 AS x FROM history_queue LIMIT 1").get() === undefined;
+  }
+
   chatCounts(): ChatCounts {
     const rows = this.db.prepare("SELECT state, COUNT(*) AS n FROM history_chats GROUP BY state").all() as Row[];
     const counts: ChatCounts = { total: 0, complete: 0, importing: 0, pending: 0, partial: 0 };

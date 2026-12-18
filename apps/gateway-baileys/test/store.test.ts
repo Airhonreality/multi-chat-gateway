@@ -168,4 +168,15 @@ describe("HistoryStore (cola persistente)", () => {
     store.setChatState("b", "complete");
     expect(store.chatCounts()).toEqual({ total: 2, complete: 1, importing: 0, pending: 1, partial: 0 });
   });
+
+  it("isEmpty es true sin filas en history_chats ni history_queue y false en cuanto hay una", () => {
+    expect(store.isEmpty()).toBe(true);
+    store.enqueue("message", "chat|A1|msg", { n: 1 }, 1000);
+    expect(store.isEmpty()).toBe(false);
+    store.ensureChat("c", "group", null);
+    store.close();
+    store = new HistoryStore(":memory:");
+    store.ensureChat("c", "group", null);
+    expect(store.isEmpty()).toBe(false);
+  });
 });

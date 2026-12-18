@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   if (paired === "paired") logger.info({}, "gateway.paired");
   const config = loadConfig();
   const vault = new SessionVault(config.sessionDir, config.sessionFile, config.encryptionKey);
-  const client = new BaileysClient(config.sessionDir, vault, {}, config.history.enabled);
+  const client = new BaileysClient(config.sessionDir, vault, {}, config.history.enabled, () => store.isEmpty());
   const core = new CoreClient(config.appUrl, config.gatewayId, config.sharedSecret);
   const historyFile = path.join(config.dataDir, "history.sqlite");
   const store = new HistoryStore(historyFile);

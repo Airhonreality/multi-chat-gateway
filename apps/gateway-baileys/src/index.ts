@@ -11,6 +11,7 @@ import { HistoryService } from "./history/service";
 import { createFetchUploader } from "./history/media";
 import { takeProbeCommand } from "./history/probe";
 import { ensurePaired } from "./pairing";
+import { RawCaptureSession } from "./raw-capture-session";
 
 async function main(): Promise<void> {
   const paired = await ensurePaired(process.env, process.env.GATEWAY_DATA_DIR ?? "./data");
@@ -18,6 +19,9 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const vault = new SessionVault(config.sessionDir, config.sessionFile, config.encryptionKey);
   const client = new BaileysClient(config.sessionDir, vault, {}, config.history.enabled, () => store.isEmpty());
+  // Captura cruda de la primera conexión (solo mientras la sesión no esté vinculada). Ver docs/gateway-captura-primera-conexion.md.
+  const rawCapture = new RawCaptureSession({ sessionId: config.gatewayId, env: process.env, logger });
+  client.handlers.onSocket = (source, creds) => rawCapture.onSocket(source, creds);
   const core = new CoreClient(config.appUrl, config.gatewayId, config.sharedSecret);
   const historyFile = path.join(config.dataDir, "history.sqlite");
   const store = new HistoryStore(historyFile);
@@ -66,6 +70,7 @@ async function main(): Promise<void> {
     clearInterval(probeTimer);
     history.stop();
     await client.stop();
+    await rawCapture.close();
     store.close();
     server.close(() => process.exit(0));
   };

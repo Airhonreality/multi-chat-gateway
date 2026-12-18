@@ -1,0 +1,335 @@
+import { EventEmitter } from "node:events";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import * as path from "node:path";
+import { spawnSync } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BaileysEvent } from "@whiskeysockets/baileys";
+import {
+  CAPTURE_FILE_NAME,
+  MANIFEST_FILE_NAME,
+  assertCaptureLocation,
+  decodeRecordLine,
+  isLinked,
+  readCaptureManifest,
+  resolveCaptureRoot,
+  resolveColdRoot,
+  sha256File,
+} from "../src/raw-capture";
+import { RawCaptureSession } from "../src/raw-capture-session";
+
+const WORK = path.join(homedir(), ".cache", "mcg-work");
+const JID = "34600111222@s.whatsapp.net";
+const SIN_VINCULO = {};
+const VINCULADO = { me: { id: `${JID.split("@")[0]}:1@s.whatsapp.net` } };
+/** Fecha local fija: el nombre de la carpeta es 2026-12-18-primera-conexion. */
+const AHORA = () => new Date(2026, 11, 18, 12, 0, 0);
+const NOMBRE = "2026-12-18-primera-conexion";
+
+/** Todos los nombres del mapa de eventos de Baileys (si cambia la librería, el typecheck avisa). */
+const EVENTOS_BAILEYS: Record<BaileysEvent, true> = {
+  "connection.update": true,
+  "creds.update": true,
+  "messaging-history.set": true,
+  "messaging-history.status": true,
+  "chats.upsert": true,
+  "chats.update": true,
+  "lid-mapping.update": true,
+  "chats.delete": true,
+  "presence.update": true,
+  "contacts.upsert": true,
+  "contacts.update": true,
+  "messages.delete": true,
+  "messages.update": true,
+  "messages.media-update": true,
+  "messages.upsert": true,
+  "messages.reaction": true,
+  "message-receipt.update": true,
+  "groups.upsert": true,
+  "groups.update": true,
+  "group-participants.update": true,
+  "group.join-request": true,
+  "group.member-tag.update": true,
+  "blocklist.set": true,
+  "blocklist.update": true,
+  call: true,
+  "labels.edit": true,
+  "labels.association": true,
+  "newsletter.reaction": true,
+  "newsletter.view": true,
+  "newsletter-participants.update": true,
+  "newsletter-settings.update": true,
+  "message-capping.update": true,
+  "chats.lock": true,
+  "settings.update": true,
+};
+
+const roots: string[] = [];
+beforeEach(() => {
+  mkdirSync(WORK, { recursive: true });
+});
+afterEach(() => {
+  for (const root of roots.splice(0)) rmTree(root);
+});
+
+function rmTree(target: string): void {
+  if (!existsSync(target)) return;
+  if (lstatSync(target).isDirectory()) {
+    chmodSync(target, 0o755);
+    for (const name of readdirSync(target)) rmTree(path.join(target, name));
+  }
+  rmSync(target, { recursive: true, force: true });
+}
+
+function makeRoot(): string {
+  const root = mkdtempSync(path.join(WORK, "raw-session-"));
+  roots.push(root);
+  return root;
+}
+
+function makeLogger() {
+  return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+}
+
+function sesion(root: string, logger = makeLogger(), extra: Partial<ConstructorParameters<typeof RawCaptureSession>[0]> = {}) {
+  return new RawCaptureSession({
+    sessionId: "gw-test",
+    env: { MCG_CAPTURE_DIR: path.join(root, "captures"), MCG_CAPTURE_COLD_DIR: path.join(root, "cold") },
+    logger,
+    quietMs: 80,
+    now: AHORA,
+    ...extra,
+  });
+}
+
+function lineas(dir: string) {
+  return readFileSync(path.join(dir, CAPTURE_FILE_NAME), "utf8")
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((l) => decodeRecordLine(l));
+}
+
+describe("criterio de vínculo y rutas", () => {
+  it("vinculada = creds.me presente (criterio de Baileys) o registered = true", () => {
+    expect(isLinked(SIN_VINCULO)).toBe(false);
+    expect(isLinked({ registered: false })).toBe(false);
+    expect(isLinked({ me: undefined })).toBe(false);
+    expect(isLinked(VINCULADO)).toBe(true);
+    expect(isLinked({ registered: true })).toBe(true);
+  });
+
+  it("por defecto la captura va fuera del repo y de /tmp; la copia fría, en ~/.cache/mcg-backups/captures", () => {
+    const home = "/home/prueba";
+    expect(resolveCaptureRoot({}, home)).toBe(path.join(home, ".local", "share", "multi_chat_gateway", "captures"));
+    expect(resolveColdRoot({}, home)).toBe(path.join(home, ".cache", "mcg-backups", "captures"));
+    expect(resolveCaptureRoot({ MCG_CAPTURE_DIR: "/srv/caps" }, home)).toBe("/srv/caps");
+    expect(resolveColdRoot({ MCG_CAPTURE_COLD_DIR: "/srv/cold" }, home)).toBe("/srv/cold");
+    expect(resolveCaptureRoot({}, home).startsWith("/tmp")).toBe(false);
+  });
+});
+
+describe("ubicación de la captura frente al repo", () => {
+  function repoTemporal(ignorar: string | null) {
+    const repo = path.join(makeRoot(), "repo");
+    mkdirSync(repo, { recursive: true });
+    const init = spawnSync("git", ["init", "-q", repo]);
+    expect(init.status).toBe(0);
+    if (ignorar !== null) writeFileSync(path.join(repo, ".gitignore"), `${ignorar}\n`);
+    return repo;
+  }
+
+  it("fuera del repo no exige nada", () => {
+    const repo = repoTemporal(null);
+    expect(() => assertCaptureLocation(path.join(makeRoot(), "captures", NOMBRE), repo)).not.toThrow();
+  });
+
+  it("dentro del repo y sin .gitignore que lo cubra, se rechaza", () => {
+    const repo = repoTemporal(null);
+    expect(() => assertCaptureLocation(path.join(repo, "captures", NOMBRE), repo)).toThrow(/gitignore/i);
+  });
+
+  it("dentro del repo con .gitignore que lo cubre, se permite", () => {
+    const repo = repoTemporal("captures/");
+    expect(() => assertCaptureLocation(path.join(repo, "captures", NOMBRE), repo)).not.toThrow();
+  });
+});
+
+describe("RawCaptureSession: activación y ciclo de vida", () => {
+  it("sin vínculo abre la captura del día y graba los eventos del socket, también los anteriores a abrirla", async () => {
+    const root = makeRoot();
+    const logger = makeLogger();
+    const session = sesion(root, logger);
+    const socket = new EventEmitter();
+
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { connection: "connecting" });
+    socket.emit("creds.update", { registrationId: 1 });
+    await session.close();
+
+    const dir = path.join(root, "captures", NOMBRE);
+    const manifest = await readCaptureManifest(dir);
+    expect(manifest).toMatchObject({ status: "in_progress", totalRecords: 2, sessionId: "gw-test" });
+    expect(lineas(dir).map((r) => r.event)).toEqual(["connection.update", "creds.update"]);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("con sesión ya vinculada y sin captura en curso no crea nada", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    const socket = new EventEmitter();
+    session.onSocket(socket, VINCULADO);
+    socket.emit("chats.upsert", [{ id: JID }]);
+    await vi.waitFor(() => expect(session.state).toBe("idle"));
+    await session.close();
+    expect(existsSync(path.join(root, "captures"))).toBe(false);
+  });
+
+  it("al vincularse, sigue grabando la sincronización posterior y completa tras el silencio con copia fría", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { qr: "x" });
+    socket.emit("creds.update", VINCULADO);
+    socket.emit("messaging-history.set", { chats: [{ id: JID }], messages: [], isLatest: true });
+    await session.finished;
+
+    const dir = path.join(root, "captures", NOMBRE);
+    const manifest = await readCaptureManifest(dir);
+    expect(manifest).toMatchObject({ status: "complete", totalRecords: 3 });
+    expect(lineas(dir).map((r) => r.event)).toEqual(["connection.update", "creds.update", "messaging-history.set"]);
+
+    const destino = path.join(root, "cold", NOMBRE);
+    expect(readdirSync(destino).sort()).toEqual([CAPTURE_FILE_NAME, MANIFEST_FILE_NAME].sort());
+    expect(await sha256File(path.join(destino, CAPTURE_FILE_NAME))).toBe(manifest?.sha256);
+    expect(statSync(path.join(destino, CAPTURE_FILE_NAME)).mode & 0o777).toBe(0o444);
+    expect(session.state).toBe("done");
+  });
+
+  it("reinicio durante el primer vínculo: reanuda la misma carpeta, no crea otra", async () => {
+    const root = makeRoot();
+    const primera = sesion(root);
+    const socket1 = new EventEmitter();
+    primera.onSocket(socket1, SIN_VINCULO);
+    socket1.emit("connection.update", { qr: "1" });
+    socket1.emit("connection.update", { qr: "2" });
+    await primera.close();
+
+    const segunda = sesion(root);
+    const socket2 = new EventEmitter();
+    segunda.onSocket(socket2, SIN_VINCULO);
+    socket2.emit("connection.update", { qr: "3" });
+    await segunda.close();
+
+    expect(readdirSync(path.join(root, "captures"))).toEqual([NOMBRE]);
+    const dir = path.join(root, "captures", NOMBRE);
+    expect(lineas(dir).map((r) => r.seq)).toEqual([1, 2, 3]);
+    expect(await readCaptureManifest(dir)).toMatchObject({ status: "in_progress", totalRecords: 3 });
+  });
+
+  it("reinicio tras vincularse: retoma la captura en curso y la completa por silencio", async () => {
+    const root = makeRoot();
+    const primera = sesion(root);
+    const socket1 = new EventEmitter();
+    primera.onSocket(socket1, SIN_VINCULO);
+    socket1.emit("connection.update", { qr: "1" });
+    await primera.close();
+
+    const segunda = sesion(root);
+    const socket2 = new EventEmitter();
+    segunda.onSocket(socket2, VINCULADO);
+    socket2.emit("messaging-history.set", { chats: [], messages: [], isLatest: false });
+    await segunda.finished;
+
+    const dir = path.join(root, "captures", NOMBRE);
+    expect(readdirSync(path.join(root, "captures"))).toEqual([NOMBRE]);
+    expect(lineas(dir).map((r) => r.seq)).toEqual([1, 2]);
+    expect(await readCaptureManifest(dir)).toMatchObject({ status: "complete", totalRecords: 2 });
+    expect(existsSync(path.join(root, "cold", NOMBRE, MANIFEST_FILE_NAME))).toBe(true);
+  });
+
+  it("una reconexión (socket nuevo) sigue escribiendo en la misma captura", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    const socketA = new EventEmitter();
+    session.onSocket(socketA, SIN_VINCULO);
+    socketA.emit("connection.update", { qr: "1" });
+    const socketB = new EventEmitter();
+    session.onSocket(socketB, SIN_VINCULO);
+    socketB.emit("connection.update", { qr: "2" });
+    await session.close();
+
+    const dir = path.join(root, "captures", NOMBRE);
+    expect(readdirSync(path.join(root, "captures"))).toEqual([NOMBRE]);
+    expect(lineas(dir).map((r) => r.seq)).toEqual([1, 2]);
+  });
+
+  it("si ya existe una captura completa de ese día, usa un nombre nuevo y no toca la anterior", async () => {
+    const root = makeRoot();
+    const primera = sesion(root);
+    const socket1 = new EventEmitter();
+    primera.onSocket(socket1, SIN_VINCULO);
+    socket1.emit("creds.update", VINCULADO);
+    await primera.finished;
+    const manifestPrimera = await readCaptureManifest(path.join(root, "captures", NOMBRE));
+
+    const segunda = sesion(root);
+    const socket2 = new EventEmitter();
+    segunda.onSocket(socket2, SIN_VINCULO);
+    socket2.emit("connection.update", { qr: "nueva" });
+    await segunda.close();
+
+    expect(readdirSync(path.join(root, "captures")).sort()).toEqual([NOMBRE, `${NOMBRE}-2`].sort());
+    expect(await readCaptureManifest(path.join(root, "captures", NOMBRE))).toEqual(manifestPrimera);
+  });
+
+  it("un fallo de la captura no tumba el gateway: onSocket y close no lanzan y se registra", async () => {
+    const root = makeRoot();
+    const bloqueo = path.join(root, "no-es-carpeta");
+    writeFileSync(bloqueo, "x");
+    const logger = makeLogger();
+    const session = sesion(root, logger, { env: { MCG_CAPTURE_DIR: bloqueo, MCG_CAPTURE_COLD_DIR: path.join(root, "cold") } });
+    const socket = new EventEmitter();
+
+    expect(() => session.onSocket(socket, SIN_VINCULO)).not.toThrow();
+    expect(() => socket.emit("connection.update", { qr: "1" })).not.toThrow();
+    await expect(session.close()).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it("captura dentro del repo sin .gitignore: no arranca y lo registra", async () => {
+    const root = makeRoot();
+    const repo = path.join(root, "repo");
+    mkdirSync(repo, { recursive: true });
+    expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
+    const logger = makeLogger();
+    const session = sesion(root, logger, {
+      env: { MCG_CAPTURE_DIR: path.join(repo, "captures"), MCG_CAPTURE_COLD_DIR: path.join(root, "cold") },
+      repoRoot: repo,
+    });
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { qr: "1" });
+    await session.close();
+    expect(existsSync(path.join(repo, "captures"))).toBe(false);
+    expect(logger.error).toHaveBeenCalled();
+  });
+});
+
+describe("cobertura de eventos", () => {
+  it("graba los 34 eventos de BaileysEventMap más un nombre desconocido (suscripción genérica)", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    const nombres = Object.keys(EVENTOS_BAILEYS);
+    for (const nombre of nombres) socket.emit(nombre, { nombre });
+    socket.emit("evento.nuevo.de.baileys", { futuro: true });
+    await session.close();
+
+    const dir = path.join(root, "captures", NOMBRE);
+    const grabados = lineas(dir).map((r) => r.event);
+    expect(grabados).toEqual([...nombres, "evento.nuevo.de.baileys"]);
+    expect(nombres).toHaveLength(34);
+  });
+});

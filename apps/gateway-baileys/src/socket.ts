@@ -11,6 +11,7 @@ import {
   type WAMessageKey,
 } from "@whiskeysockets/baileys";
 import { logger } from "./logger";
+import type { CaptureSource, CredsLike } from "./raw-capture";
 import { InfraError } from "./protocol";
 import { resolveSendJid } from "./history/identity";
 import { contactNamesOf, type ContactName } from "./history/contact-names";
@@ -53,6 +54,11 @@ export interface BaileysHandlers {
   onHistorySync?: (batch: HistoryBatch) => void;
   /** Nombres de contacto en tiempo real (`contacts.upsert`). No crean chats. */
   onContacts?: (contacts: ContactName[]) => void;
+  /**
+   * Cada socket nuevo (también en las reconexiones), con sus credenciales de apertura. La captura cruda de la primera
+   * conexión se engancha aquí (src/raw-capture-session.ts). Un fallo en este hook no impide abrir el socket.
+   */
+  onSocket?: (source: CaptureSource, creds: CredsLike) => void;
 }
 
 /** ON_DEMAND en proto.HistorySync.HistorySyncType. */
@@ -199,6 +205,11 @@ export class BaileysClient {
       ...(this.waVersion !== undefined ? { version: this.waVersion } : {}),
     });
     this.socket = sock;
+    try {
+      this.handlers.onSocket?.(sock.ev as unknown as CaptureSource, state.creds);
+    } catch (error) {
+      logger.warn({ error: String(error) }, "gateway.socket_hook_failed");
+    }
     this.backoffMs = 1_000;
 
     // Tras escanear el QR, Baileys actualiza las credenciales (identidad del dispositivo vinculado). Si no se

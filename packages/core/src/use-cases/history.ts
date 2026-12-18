@@ -300,6 +300,8 @@ async function createHistoryConversation(
  * Cambios que aplica un historial sobre un mensaje ya existente. Reglas:
  * - La eliminación es terminal: una copia posterior sin `deletedAt` no la deshace.
  * - Una edición reemplaza el contenido solo si es más reciente que la última edición guardada.
+ * - Un medio pendiente (sin objeto ni motivo) se completa con la versión resuelta del mismo mensaje. Un medio
+ *   resuelto no vuelve a pendiente con una copia posterior.
  * - Una copia idéntica no produce cambios (reimportar es un no-op).
  */
 function mergeHistoryPatch(existing: Message, event: HistoryEventV2): HistoryMessagePatch {
@@ -317,7 +319,32 @@ function mergeHistoryPatch(existing: Message, event: HistoryEventV2): HistoryMes
   if (!existing.deletedAt && event.deletedAt) {
     patch.deletedAt = new Date(event.deletedAt);
   }
+  // El gateway publica primero el medio sin descargar y después la versión resuelta (misma clave del proveedor).
+  if (patch.content === undefined && medioPendiente(existing.content) && medioResuelto(event.content)) {
+    const mapped = mapContent(event.content);
+    patch.content = event.content;
+    patch.contentType = mapped.contentType;
+    patch.body = mapped.body;
+  }
   return patch;
+}
+
+type MedioDeHistorial = Extract<HistoryContent, { type: "media" }>;
+
+function esMedio(content: unknown): content is MedioDeHistorial {
+  return typeof content === "object" && content !== null && (content as { type?: unknown }).type === "media";
+}
+
+/** Medio guardado sin objeto y sin motivo: el gateway lo publicó antes de descargarlo. */
+function medioPendiente(stored: unknown): boolean {
+  if (!esMedio(stored)) return false;
+  return (stored.media.objectKey ?? null) === null && (stored.media.unavailableReason ?? null) === null;
+}
+
+/** Medio con objeto guardado o con el motivo por el que no se pudo obtener. */
+function medioResuelto(content: HistoryContent): boolean {
+  if (content.type !== "media") return false;
+  return content.media.objectKey !== null || content.media.unavailableReason !== null;
 }
 
 /** Tipo de contenido guardado y texto de búsqueda/previsualización para cada variante del historial. */

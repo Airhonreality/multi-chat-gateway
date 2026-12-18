@@ -391,3 +391,69 @@ describe("ingestHistoryEvent: medios", () => {
     expect((await ports.messages.findById(out.messageId, ORG))?.contentType).toBe("image");
   });
 });
+
+/** Medio tal como lo publica el gateway: primero pendiente (sin objeto ni motivo) y después resuelto con la misma clave. */
+function medio(over: Partial<{ objectKey: string | null; unavailableReason: string | null; caption: string | null }>) {
+  return {
+    type: "media" as const,
+    media: {
+      kind: "image" as const,
+      mimeType: "image/jpeg",
+      fileName: null,
+      fileSize: 1234,
+      sha256: "c".repeat(64),
+      objectKey: null,
+      voiceNote: false,
+      unavailableReason: null,
+      caption: null,
+      ...over,
+    },
+  };
+}
+
+describe("ingestHistoryEvent: un medio pendiente se completa con su versión resuelta", () => {
+  const objectKey = `media/${ORG}/${"c".repeat(64)}`;
+
+  it("el duplicado con el objeto ya guardado completa el medio del mensaje pendiente", async () => {
+    const { ports, deps } = setup();
+    const pendiente = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "IMG-P1", content: medio({ caption: "Plano" }) })),
+    );
+    const resuelto = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "IMG-P1", content: medio({ objectKey, caption: "Plano" }) })),
+    );
+
+    expect(resuelto).toMatchObject({ messageId: pendiente.messageId, isDuplicate: true, patched: true });
+    const msg = await ports.messages.findById(pendiente.messageId, ORG);
+    expect((msg?.content as { media: { objectKey: string | null } }).media.objectKey).toBe(objectKey);
+    expect(msg?.contentType).toBe("image");
+    expect(msg?.body).toBe("Plano");
+  });
+
+  it("el duplicado con el motivo de no disponible también completa el medio pendiente", async () => {
+    const { ports, deps } = setup();
+    const pendiente = unwrap(await ingest(deps, historyEvent({ providerMessageId: "IMG-P2", content: medio({}) })));
+    const sinMedio = "Telefono sin el medio";
+    const res = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "IMG-P2", content: medio({ unavailableReason: sinMedio }) })),
+    );
+
+    expect(res).toMatchObject({ messageId: pendiente.messageId, patched: true });
+    const media = (await ports.messages.findById(pendiente.messageId, ORG))?.content as {
+      media: { unavailableReason: string | null };
+    };
+    expect(media.media.unavailableReason).toBe(sinMedio);
+  });
+
+  it("un duplicado pendiente no deshace un medio ya resuelto", async () => {
+    const { ports, deps } = setup();
+    const resuelto = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "IMG-P3", content: medio({ objectKey }) })),
+    );
+    const repetido = unwrap(await ingest(deps, historyEvent({ providerMessageId: "IMG-P3", content: medio({}) })));
+
+    expect(repetido).toMatchObject({ messageId: resuelto.messageId, isDuplicate: true, patched: false });
+    const media = (await ports.messages.findById(resuelto.messageId, ORG))?.content as { media: { objectKey: string | null } };
+    expect(media.media.objectKey).toBe(objectKey);
+  });
+});

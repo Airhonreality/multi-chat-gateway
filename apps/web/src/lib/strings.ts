@@ -22,6 +22,13 @@ export const strings = {
     menuLabel: "Cuenta",
     signOutSoon: "Cerrar sesión (próximamente)",
   },
+  cuentaActiva: {
+    titulo: "Cuenta activa",
+    sinCorreo: "Sin correo en la sesión",
+    organizacion: "Organización",
+    rol: "Rol",
+    roles: { admin: "Administrador", operador: "Operador" },
+  },
   common: {
     comingSoon: "Próximamente",
     menu: "Menú",

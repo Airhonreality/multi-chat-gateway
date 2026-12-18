@@ -18,6 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { AutoSyncOnOpen } from "@/components/sync/auto-sync-on-open";
 import { Sheet, SheetClose, SheetContent, SheetOverlay, SheetTitle } from "@/components/ui/sheet";
+import type { CuentaActiva } from "@/lib/auth/cuenta-activa";
+import { CuentaActivaBloque } from "./cuenta-activa";
 import { can, type Permission, type Role } from "@/lib/auth/policy";
 import {
   Activity,
@@ -174,10 +176,13 @@ function Navbar({ setSidebarOpen, hasNav }: { setSidebarOpen: (open: boolean) =>
 export function LayoutShell({
   children,
   role,
+  cuenta,
 }: Readonly<{
   children: React.ReactNode;
   /** Rol de la sesión (resuelto en el servidor). `null` sin sesión: no hay navegación. */
   role: Role | null;
+  /** Correo, organización y rol de la sesión (resueltos en el servidor). `null` sin sesión: no hay bloque. */
+  cuenta: CuentaActiva | null;
 }>) {
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const pathname = usePathname();
@@ -201,6 +206,7 @@ export function LayoutShell({
               </SheetClose>
             </div>
             <NavList pathname={pathname} groups={groups} />
+            <CuentaActivaBloque cuenta={cuenta} />
           </SheetContent>
         </Sheet>
       ) : null}
@@ -208,6 +214,7 @@ export function LayoutShell({
         {hasNav ? (
           <aside className="fixed inset-y-0 left-0 z-20 hidden w-64 flex-col border-r border-border bg-background lg:flex">
             <NavList pathname={pathname} groups={groups} />
+            <CuentaActivaBloque cuenta={cuenta} />
           </aside>
         ) : null}
         <main className={cn("overflow-y-auto p-4 lg:p-6 min-h-full", hasNav ? "lg:pl-64" : "")}>{children}</main>

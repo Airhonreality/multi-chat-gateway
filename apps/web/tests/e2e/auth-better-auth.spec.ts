@@ -104,6 +104,7 @@ test.describe("E12 · Better Auth: esquema, alta y sesión", () => {
       organizationId: acc.organizationIds[0],
       membershipId: expect.any(String),
       role: "admin",
+      email: acc.email,
       source: "better-auth",
     });
   });

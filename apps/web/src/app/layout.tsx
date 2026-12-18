@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 import { headers } from "next/headers";
 import { resolveSession } from "@/lib/auth/session";
+import { cuentaActiva, type CuentaActiva } from "@/lib/auth/cuenta-activa";
 import { LayoutShell } from "./layout-shell";
 
 export const metadata: Metadata = {
@@ -11,15 +12,17 @@ export const metadata: Metadata = {
 };
 
 /**
- * Solo el rol llega al cliente, para ocultar los ítems de navegación que la sesión no puede usar. La
- * autorización real sigue en cada página y en cada acción. Sin sesión (o si la lectura falla): sin nav.
+ * Solo el rol y la cuenta activa (correo, organización y rol) llegan al cliente: el rol oculta los ítems de
+ * navegación que la sesión no puede usar, y la cuenta activa alimenta el bloque fijo del pie. Se lee la
+ * sesión UNA vez por petición. La autorización real sigue en cada página y en cada acción. Sin sesión (o
+ * si la lectura falla): sin nav ni bloque.
  */
-async function readNavRole() {
+async function readSesionVisible() {
   try {
     const session = await resolveSession(process.env, await headers());
-    return session?.role ?? null;
+    return { role: session?.role ?? null, cuenta: cuentaActiva(session) };
   } catch {
-    return null;
+    return { role: null, cuenta: null };
   }
 }
 
@@ -28,11 +31,11 @@ export default async function RootLayout({
 }: Readonly<{
   children: ReactNode;
 }>) {
-  const role = await readNavRole();
+  const { role, cuenta } = await readSesionVisible();
   return (
     <html lang="es">
       <body>
-        <LayoutShell role={role}>{children}</LayoutShell>
+        <LayoutShell role={role} cuenta={cuenta}>{children}</LayoutShell>
       </body>
     </html>
   );

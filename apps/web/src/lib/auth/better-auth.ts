@@ -89,7 +89,11 @@ export function authStoreFor(db: AuthDb): AuthStore {
  * una membresía activa con un rol de aplicación. Varias membresías se rechazan hasta que exista un
  * selector de organización.
  */
-export async function toAppSession(userId: string, lookup: MembershipLookup): Promise<Session | null> {
+export async function toAppSession(
+  userId: string,
+  lookup: MembershipLookup,
+  email: string | null = null,
+): Promise<Session | null> {
   const rows = await lookup(userId);
   if (rows.length > 1) logger.warn("auth.membership_not_unique", { memberships: rows.length });
   if (rows.length !== 1) return null;
@@ -101,6 +105,7 @@ export async function toAppSession(userId: string, lookup: MembershipLookup): Pr
     organizationId: row.organizationId,
     membershipId: row.membershipId,
     role,
+    email,
     source: "better-auth",
   };
 }
@@ -108,7 +113,7 @@ export async function toAppSession(userId: string, lookup: MembershipLookup): Pr
 /** Lee la sesión de Better Auth de las cabeceras y la traduce a sesión de aplicación. */
 export async function readSession(auth: AppAuth, headers: Headers, lookup: MembershipLookup): Promise<Session | null> {
   const result = await auth.api.getSession({ headers });
-  return result ? toAppSession(result.user.id, lookup) : null;
+  return result ? toAppSession(result.user.id, lookup, result.user.email) : null;
 }
 
 /** Better Auth y búsqueda de membresías de una instancia live, ligados a su contenedor (una vez). */

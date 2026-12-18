@@ -17,7 +17,11 @@ const SIN_MEDIOS = {} as MediaStorageAdapter;
 const SHA = "d".repeat(64);
 
 /** Medio como lo publica el gateway: primero pendiente (sin objeto ni motivo) y después resuelto con la misma clave. */
-function evento(orgId: string, channelId: string, media: { objectKey?: string | null }): HistoryEventV2 {
+function evento(
+  orgId: string,
+  channelId: string,
+  media: { objectKey?: string | null; unavailableReason?: string | null },
+): HistoryEventV2 {
   return {
     schemaVersion: 2,
     organizationId: orgId,
@@ -99,6 +103,23 @@ describe("ingesta de historial: el medio resuelto llega a la base en el duplicad
 
     expect(res).toMatchObject({ ok: true, duplicate: true });
     expect((await contenidoGuardado()).objectKey).toBe(objectKey);
+    expect((await container.client.db.select().from(messages)).length).toBe(1);
+  });
+
+  it("el mensaje pendiente se completa con el motivo cuando llega la versión no disponible (sin objeto)", async () => {
+    const ports = createHistoryPorts({ container, storage: SIN_MEDIOS });
+
+    await ports.ingestHistoryEvent({ organizationId: orgId, channelId, event: evento(orgId, channelId, {}) });
+    expect(await contenidoGuardado()).toMatchObject({ objectKey: null, unavailableReason: null });
+
+    const res = await ports.ingestHistoryEvent({
+      organizationId: orgId,
+      channelId,
+      event: evento(orgId, channelId, { unavailableReason: "telefono_sin_medio" }),
+    });
+
+    expect(res).toMatchObject({ ok: true, duplicate: true });
+    expect(await contenidoGuardado()).toMatchObject({ objectKey: null, unavailableReason: "telefono_sin_medio" });
     expect((await container.client.db.select().from(messages)).length).toBe(1);
   });
 });

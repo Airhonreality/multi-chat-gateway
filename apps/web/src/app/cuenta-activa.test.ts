@@ -11,22 +11,29 @@ function render(cuenta: Parameters<typeof CuentaActivaBloque>[0]["cuenta"]): str
 }
 
 describe("CuentaActivaBloque", () => {
-  it("sin sesión no renderiza nada (no revela cuenta ni organización)", () => {
+  it("sin sesión no renderiza nada (no revela cuenta, organización ni nombre)", () => {
     expect(render(null)).toBe("");
   });
 
-  it("con sesión muestra correo, organización activa y rol", () => {
-    const html = render({ correo: "ana@example.com", organizacionId: ORG, rol: "admin" });
+  it("con sesión muestra correo, nombre de la organización activa, su id y el rol", () => {
+    const html = render({
+      correo: "ana@example.com",
+      organizacion: { id: ORG, nombre: "Carpintería Robles" },
+      rol: "admin",
+    });
     expect(html).toContain("ana@example.com");
+    expect(html).toContain("Carpintería Robles");
     expect(html).toContain(ORG);
-    expect(html).toContain(strings.cuentaActiva.roles.admin);
+    expect(html).toContain(strings.account.roles.admin);
     expect(html).toContain(strings.cuentaActiva.organizacion);
     expect(html).toContain(strings.cuentaActiva.rol);
   });
 
-  it("sin correo en la sesión muestra el texto de ausencia, no un hueco", () => {
-    const html = render({ correo: null, organizacionId: ORG, rol: "operador" });
+  it("si no se pudo leer el nombre, cae al id de la organización (no a un hueco)", () => {
+    const html = render({ correo: null, organizacion: { id: ORG, nombre: null }, rol: "operador" });
+    expect(html).toContain(ORG);
     expect(html).toContain(strings.cuentaActiva.sinCorreo);
-    expect(html).toContain(strings.cuentaActiva.roles.operador);
+    expect(html).toContain(strings.account.roles.operador);
+    expect(html).not.toContain("null");
   });
 });

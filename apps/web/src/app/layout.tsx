@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import "./globals.css";
 import { headers } from "next/headers";
 import { resolveSession } from "@/lib/auth/session";
-import { cuentaActiva, type CuentaActiva } from "@/lib/auth/cuenta-activa";
+import { cuentaActiva, leerNombreSeguro, type CuentaActiva } from "@/lib/auth/cuenta-activa";
+import { nombreOrganizacionActiva } from "@/lib/auth/organizacion-activa";
 import { LayoutShell } from "./layout-shell";
 
 export const metadata: Metadata = {
@@ -20,7 +21,9 @@ export const metadata: Metadata = {
 async function readSesionVisible() {
   try {
     const session = await resolveSession(process.env, await headers());
-    return { role: session?.role ?? null, cuenta: cuentaActiva(session) };
+    // Nombre de la organización de esa misma sesión. Si la lectura falla, el bloque muestra el id.
+    const nombre = session ? await leerNombreSeguro(() => nombreOrganizacionActiva(session.organizationId)) : null;
+    return { role: session?.role ?? null, cuenta: cuentaActiva(session, nombre) };
   } catch {
     return { role: null, cuenta: null };
   }

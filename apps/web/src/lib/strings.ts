@@ -21,13 +21,14 @@ export const strings = {
     button: "Cuenta de usuario",
     menuLabel: "Cuenta",
     signOutSoon: "Cerrar sesión (próximamente)",
+    roles: { admin: "Administrador", operador: "Operador" },
   },
   cuentaActiva: {
     titulo: "Cuenta activa",
     sinCorreo: "Sin correo en la sesión",
     organizacion: "Organización",
+    idOrganizacion: "ID de organización",
     rol: "Rol",
-    roles: { admin: "Administrador", operador: "Operador" },
   },
   common: {
     comingSoon: "Próximamente",

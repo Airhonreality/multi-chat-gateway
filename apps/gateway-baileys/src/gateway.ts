@@ -72,6 +72,13 @@ export class Gateway {
         this.logger.warn({ error: String(error) }, "gateway.inbound_post_failed");
       });
     };
+    this.client.handlers.onAnchor = (message) => {
+      try {
+        this.history.anchorRealtime(message);
+      } catch (error) {
+        this.logger.warn({ error: String(error) }, "gateway.anchor_failed");
+      }
+    };
     this.client.handlers.onRealtime = (message) => {
       try {
         this.history.captureRealtime(message);

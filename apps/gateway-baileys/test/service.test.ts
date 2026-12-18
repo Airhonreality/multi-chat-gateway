@@ -178,6 +178,24 @@ describe("HistoryService: backfill por chat", () => {
     expect(JSON.parse(chat?.oldestKey ?? "{}")).toMatchObject({ id: "R1", fromMe: false });
     expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).not.toBeNull();
   });
+
+  it("texto entrante en tiempo real ancla el chat y encola su backfill, sin publicar evento (el núcleo ya lo recibe)", async () => {
+    const h = makeHarness();
+    h.service.anchorRealtime(waMessage({ id: "T1", seconds: 1000, message: { conversation: "hola" } }));
+    await h.service.drain();
+
+    expect(h.store.getChat(CONTACT)).toMatchObject({ oldestTs: 1000, newestTs: 1000 });
+    expect(JSON.parse(h.store.getChat(CONTACT)?.oldestKey ?? "{}")).toMatchObject({ id: "T1", fromMe: false });
+    expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).not.toBeNull();
+    expect(h.core.posted).toHaveLength(0);
+  });
+
+  it("anchorRealtime ignora mensajes propios: un ancla fromMe da respuestas vacías", () => {
+    const h = makeHarness();
+    h.service.anchorRealtime(waMessage({ id: "S1", seconds: 1000, fromMe: true, message: { conversation: "yo" } }));
+    expect(h.store.getChat(CONTACT)?.oldestKey ?? null).toBeNull();
+    expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).toBeNull();
+  });
 });
 
 describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {

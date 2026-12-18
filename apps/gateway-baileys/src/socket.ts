@@ -47,6 +47,8 @@ export interface BaileysHandlers {
   onMessage?: (message: IncomingMessage) => void;
   /** Resto de mensajes en tiempo real (medios entrantes, todo lo saliente): van al servicio de historial. */
   onRealtime?: (message: WAMessage) => void;
+  /** Clave de cada texto entrante en tiempo real: ancla el chat para el backfill del historial (no encola evento). */
+  onAnchor?: (message: WAMessage) => void;
   /** Lotes de historial. */
   onHistorySync?: (batch: HistoryBatch) => void;
   /** Nombres de contacto en tiempo real (`contacts.upsert`). No crean chats. */
@@ -246,6 +248,7 @@ export class BaileysClient {
       for (const message of event.messages) {
         const incoming = toIncomingText(message);
         if (incoming) {
+          this.handlers.onAnchor?.(message);
           this.handlers.onMessage?.(incoming);
         } else {
           this.handlers.onRealtime?.(message);

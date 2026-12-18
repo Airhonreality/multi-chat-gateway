@@ -370,28 +370,35 @@ export class HistoryService {
   }
 
   /**
-   * Mapea y encola un mensaje. La clave natural es (chat, id, variante): encolar dos veces lo mismo
-   * no crea otro elemento. Devuelve true si el elemento es nuevo.
+   * Texto entrante en tiempo real. Su evento lo publica el núcleo por el flujo normal, así que aquí no se encola nada
+   * de mensaje: solo su clave ancla el chat (cursor del backfill) y arranca su backfill si no tiene historial.
    */
-  private enqueueMessage(message: WAMessage, origin: "history" | "realtime"): boolean {
-    const ctx: MapContext = {
+  anchorRealtime(message: WAMessage): void {
+    if (!this.deps.config.enabled) return;
+    const result = mapWAMessage(message, this.mapContext("realtime"));
+    if (result.status === "skipped") return;
+    const { event, variant } = result;
+    this.store.ensureChat(event.chatJid, event.chatKind as ChatKind, event.chatDisplayName);
+    this.anchorCursor(message, event.chatJid, variant);
+  }
+
+  private mapContext(origin: "history" | "realtime"): MapContext {
+    return {
       organizationId: this.deps.organizationId,
       channelId: this.deps.channelId,
       origin,
       chatName: (jid) => this.chatNameOf(jid),
       maxMediaBytes: this.deps.config.maxMediaBytes,
     };
-    const result = mapWAMessage(message, ctx);
-    if (result.status === "skipped") return false;
+  }
 
-    const { event, variant, needsMedia } = result;
-    const jid = event.chatJid;
-    this.store.ensureChat(jid, event.chatKind as ChatKind, event.chatDisplayName);
-
+  /**
+   * Cursor y backfill de un mensaje de texto o medio del chat. El cursor solo avanza con mensajes RECIBIDOS con
+   * timestamp válido: un ancla de mensaje propio (fromMe) da respuestas vacías.
+   */
+  private anchorCursor(message: WAMessage, jid: string, variant: string): void {
     const seconds = messageSeconds(message);
-    // El cursor solo avanza con mensajes RECIBIDOS: un ancla de mensaje propio (fromMe) da respuestas vacías.
     if (variant === "msg" && seconds > 0 && !message.key.fromMe) {
-      // Solo mensajes recibidos con timestamp válido mueven el cursor de backfill.
       const key = message.key;
       const keyJson = JSON.stringify({
         remoteJid: key.remoteJid,
@@ -403,6 +410,20 @@ export class HistoryService {
       this.enqueueBackfillIfPending(jid);
     }
     if (variant === "msg" && seconds > 0) this.store.advanceNewest(jid, seconds);
+  }
+
+  /**
+   * Mapea y encola un mensaje. La clave natural es (chat, id, variante): encolar dos veces lo mismo
+   * no crea otro elemento. Devuelve true si el elemento es nuevo.
+   */
+  private enqueueMessage(message: WAMessage, origin: "history" | "realtime"): boolean {
+    const result = mapWAMessage(message, this.mapContext(origin));
+    if (result.status === "skipped") return false;
+
+    const { event, variant, needsMedia } = result;
+    const jid = event.chatJid;
+    this.store.ensureChat(jid, event.chatKind as ChatKind, event.chatDisplayName);
+    this.anchorCursor(message, jid, variant);
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
     const now = this.now();

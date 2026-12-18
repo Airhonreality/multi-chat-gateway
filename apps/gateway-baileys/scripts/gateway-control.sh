@@ -76,6 +76,18 @@ pid_vivo() {
   [[ "$estado" != "Z" ]]
 }
 
+# Procesos src/index.ts de este repo que no tienen lock (lanzados antes de existir este script, p. ej. por la app web).
+# Solo lectura. Se identifica por el directorio de trabajo del gateway, así que no toca procesos de otros repos.
+procesos_sin_lock() {
+  local pid cwd gw="$ROOT/apps/gateway-baileys" out=""
+  for pid in $(pgrep -f 'src/index.ts' 2>/dev/null || true); do
+    [[ "$pid" == "$$" ]] && continue
+    cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+    [[ "$cwd" == "$gw" ]] && out="$out $pid"
+  done
+  echo "${out# }"
+}
+
 # Proceso del gateway en primer plano. Lo lanza start con setsid, o la app web directamente.
 cmd_run() {
   requerir_operador run || return 2
@@ -84,6 +96,13 @@ cmd_run() {
   if ! flock -n 9; then
     registrar run "$MCG_OPERATOR" rechazado "lock ocupado: ya hay un gateway en marcha"
     echo "Ya hay un gateway en marcha (lock ocupado)." >&2
+    return "$EX_TEMPFAIL"
+  fi
+  local externos
+  externos="$(procesos_sin_lock)"
+  if [[ -n "$externos" ]]; then
+    registrar run "$MCG_OPERATOR" rechazado "proceso sin lock: $externos"
+    echo "Hay un gateway de este repo sin lock (pid $externos). Páralo antes." >&2
     return "$EX_TEMPFAIL"
   fi
   printf '%s\n' "$$" >"$PIDFILE"
@@ -100,6 +119,13 @@ cmd_start() {
   if lock_tomado; then
     registrar start "$MCG_OPERATOR" rechazado "ya en marcha"
     echo "Ya hay un gateway en marcha (pid $(pid_archivo || echo desconocido))." >&2
+    return 1
+  fi
+  local externos
+  externos="$(procesos_sin_lock)"
+  if [[ -n "$externos" ]]; then
+    registrar start "$MCG_OPERATOR" fallo "proceso sin lock: $externos"
+    echo "No arranco: hay un gateway de este repo sin lock (pid $externos). Páralo antes; start no duplica el proceso." >&2
     return 1
   fi
   mkdir -p "$STATE_DIR"
@@ -170,11 +196,10 @@ cmd_status() {
   else
     echo "Gateway parado (lock libre)."
   fi
-  # Solo lectura: procesos src/index.ts que no tienen lock (lanzados fuera de este script).
   local externos
-  externos="$(pgrep -f 'src/index.ts' 2>/dev/null | tr '\n' ' ' || true)"
-  if ! lock_tomado && [[ -n "${externos// /}" ]]; then
-    echo "Aviso: hay procesos src/index.ts sin lock (lanzados fuera de gateway-control.sh): $externos"
+  externos="$(procesos_sin_lock)"
+  if ! lock_tomado && [[ -n "$externos" ]]; then
+    echo "Aviso: gateway de este repo sin lock (lanzado fuera de gateway-control.sh): pid $externos"
   fi
 }
 

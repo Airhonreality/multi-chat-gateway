@@ -170,3 +170,51 @@ describe("gateway-control.sh", () => {
     expect(r.stdout).toMatch(/parado/);
   });
 });
+
+describe("gateway-control.sh: no duplica un gateway que corre sin lock", () => {
+  it("start se niega si hay un src/index.ts de este repo sin lock (p. ej. lanzado por la app web antes del lock)", () => {
+    const gw = path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys");
+    mkdirSync(gw, { recursive: true });
+    const externo = spawn("bash", ["-c", 'exec -a "node src/index.ts" sleep 60'], { cwd: gw, stdio: "ignore" });
+    if (externo.pid !== undefined) pidsExternos.push(externo.pid);
+    spawnSync("sleep", ["0.5"]);
+
+    const r = ctl(["start"]);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/sin lock/);
+    expect(pidArchivo()).toBeNull();
+    expect(logCtl().some((l) => l.includes("accion=start") && l.includes("resultado=fallo"))).toBe(true);
+  });
+});
+
+describe("gateway-control.sh: el gateway se desacopla de quien lo lanza", () => {
+  const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("stdout y stderr van a gateway.log, y matar al proceso que lo lanzó no corta el log", async () => {
+    const cmd = "echo salida-stdout; echo salida-stderr 1>&2; while true; do echo tick; sleep 0.1; done";
+    // El padre hace de la app web: lanza start en su propio grupo y sigue vivo hasta que lo matamos.
+    const padre = spawn("bash", ["-c", `bash "${SCRIPT}" start; sleep 60`], {
+      env: { ...entorno, MCG_GATEWAY_START_CMD: cmd },
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const log = path.join(entorno.MCG_STATE_DIR!, "gateway.log");
+    for (let i = 0; i < 100; i++) {
+      if (pidArchivo() !== null && existsSync(log) && readFileSync(log, "utf8").includes("tick")) break;
+      await esperar(100);
+    }
+    const gateway = pidArchivo();
+    expect(gateway).not.toBeNull();
+    expect(readFileSync(log, "utf8")).toContain("salida-stdout");
+    expect(readFileSync(log, "utf8")).toContain("salida-stderr");
+
+    // Matar al proceso que lo lanzó (y su grupo). El gateway no debe morir ni dejar de escribir.
+    process.kill(-padre.pid!, "SIGKILL");
+    await esperar(300);
+    const antes = readFileSync(log, "utf8").length;
+    await esperar(600);
+    expect(ctl(["status"]).stdout).toMatch(/en marcha/);
+    expect(readFileSync(log, "utf8").length).toBeGreaterThan(antes);
+    expect(vivo(gateway!)).toBe(true);
+  });
+});

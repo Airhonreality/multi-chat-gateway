@@ -404,3 +404,42 @@ describe("gateway-control.sh: capture-close", () => {
     expect(r.stderr).toMatch(/no respondió/);
   });
 });
+
+describe("gateway-control.sh: takeover de un gateway gestionado (lock tomado)", () => {
+  it("con el lock tomado, takeover señaliza el grupo del gateway (incluido su hijo), espera y arranca de nuevo", async () => {
+    const hijoFile = path.join(base, "hijo.pid");
+    // El gateway real es un envoltorio con un hijo (pnpm -> node): aquí, un bash con un sleep hijo en su mismo grupo.
+    const cmd = `sleep 300 & echo $! > '${hijoFile}'; wait`;
+    expect(ctl(["start"], { MCG_GATEWAY_START_CMD: cmd }).status).toBe(0);
+    await esperarHasta(() => existsSync(hijoFile) && readFileSync(hijoFile, "utf8").trim() !== "", 5000);
+    const gestorViejo = pidArchivo()!;
+    const hijoViejo = Number(readFileSync(hijoFile, "utf8").trim());
+    expect(vivoNoZombi(hijoViejo)).toBe(true);
+
+    // Se pasa el hijo, no el pidfile: el gateway se reconoce por su grupo de procesos.
+    const r = ctl(["takeover", String(hijoViejo)], { MCG_OPERATOR: "operador-grupo", MCG_GATEWAY_START_CMD: cmd });
+    expect(r.status).toBe(0);
+    expect(vivoNoZombi(hijoViejo)).toBe(false);
+    expect(vivoNoZombi(gestorViejo)).toBe(false);
+    expect(pidArchivo()).not.toBe(gestorViejo);
+    expect(vivoNoZombi(pidArchivo()!)).toBe(true);
+    expect(ctl(["status"]).stdout).toMatch(/en marcha/);
+    const lineas = logCtl();
+    expect(lineas.some((l) => l.includes("accion=takeover") && l.includes("operador=operador-grupo") && l.includes("resultado=ok"))).toBe(true);
+    expect(lineas.some((l) => l.includes("accion=start") && l.includes("resultado=ok"))).toBe(true);
+  });
+
+  it("con el lock tomado, takeover rechaza un proceso que no es del grupo del gateway y no toca nada", async () => {
+    expect(ctl(["start"]).status).toBe(0);
+    const gestor = pidArchivo()!;
+    const ajeno = procesoFalso(path.join(base, "otro-repo"), 'exec -a "node src/index.ts" sleep 60');
+    await pausa(300);
+
+    const r = ctl(["takeover", String(ajeno)], { MCG_OPERATOR: "operador-ajeno" });
+    expect(r.status).toBe(1);
+    expect(vivoNoZombi(ajeno)).toBe(true);
+    expect(vivoNoZombi(gestor)).toBe(true);
+    expect(pidArchivo()).toBe(gestor);
+    expect(logCtl().some((l) => l.includes("accion=takeover") && l.includes("resultado=rechazado"))).toBe(true);
+  });
+});

@@ -10,10 +10,11 @@
 #            y ejecuta el comando de arranque con exec (el pid no cambia). Lo usan start y la app web.
 #   capture-close  Pide al gateway vivo que selle la captura de la primera conexión (cierre explícito con operador).
 #            Deja una petición en la raíz de capturas y espera la respuesta del gateway. Nunca cierra por silencio.
-#   takeover <pid>  Toma el control de un gateway lanzado fuera de este script (p. ej. por la app web antigua):
-#            verifica que el pid es el gateway de este repo (cmdline y cwd), le manda SIGTERM para que cierre la
-#            captura, espera a que salga (como máximo MCG_TAKEOVER_TIMEOUT s) y solo entonces ejecuta start. Nunca
-#            manda SIGKILL: si no sale a tiempo, se detiene y no arranca otro.
+#   takeover <pid>  Toma el control del gateway. Con el lock tomado (gestionado por este script), el pid debe estar en
+#            el grupo de procesos del gateway y se manda SIGTERM al grupo entero (pnpm y su node hijo). Sin lock
+#            (legado, lanzado fuera de este script), el pid debe ser el gateway de este repo (cwd y línea de comando)
+#            y se manda SIGTERM solo a ese pid. En ambos casos espera como máximo MCG_TAKEOVER_TIMEOUT s y después
+#            ejecuta start bajo lock. Nunca manda SIGKILL.
 #
 # Lock: flock sobre $MCG_RUN_DIR/gateway.lock (por defecto ~/.cache/mcg-run). Lo tiene el proceso "run" durante toda
 # su vida (el descriptor se hereda por exec). Así, dos arranques simultáneos no pueden tener dos gateways.
@@ -259,7 +260,48 @@ cmd_capture_close() {
   return 1
 }
 
-# Toma el control de un gateway antiguo (lanzado sin lock) y lo sustituye por uno con lock.
+# Grupo de procesos (pgid) de un pid, leído de /proc/<pid>/stat. Tras el ")" van: estado, ppid, pgrp.
+pgid_de() {
+  sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $3}'
+}
+
+# Takeover de un gateway gestionado (lock tomado). El pid del pidfile es la cabeza de su grupo (lo crea setsid), y el
+# node real cuelga de un envoltorio (pnpm) dentro de ese mismo grupo. Por eso se señaliza el grupo entero, no un pid.
+takeover_gestionado() {
+  local pid="$1" gestor pgid timeout="${MCG_TAKEOVER_TIMEOUT:-30}" i
+  gestor="$(pid_archivo || true)"
+  if [[ -z "$gestor" ]] || ! pid_vivo "$gestor"; then
+    registrar takeover "$MCG_OPERATOR" fallo "lock tomado sin pid vivo en el pidfile"
+    echo "Lock tomado pero sin pid vivo en $PIDFILE. No mato nada." >&2
+    return 1
+  fi
+  pgid="$(pgid_de "$pid")"
+  if [[ "$pgid" != "$gestor" ]]; then
+    registrar takeover "$MCG_OPERATOR" rechazado "pid=$pid no está en el grupo del gateway (grupo $gestor)"
+    echo "El pid $pid no es del gateway en marcha (grupo $gestor). No lo toco." >&2
+    return 1
+  fi
+  if ! kill -TERM -- "-$gestor" 2>/dev/null; then
+    registrar takeover "$MCG_OPERATOR" fallo "grupo=$gestor: no se pudo enviar SIGTERM"
+    echo "No pude enviar SIGTERM al grupo $gestor." >&2
+    return 1
+  fi
+  for ((i = 0; i < timeout * 10; i++)); do
+    if ! lock_tomado; then
+      registrar takeover "$MCG_OPERATOR" ok "grupo=$gestor pid=$pid terminó tras SIGTERM"
+      echo "Grupo $gestor terminado. Arranco el gateway bajo control."
+      cmd_start
+      return $?
+    fi
+    sleep 0.1
+  done
+  registrar takeover "$MCG_OPERATOR" fallo "grupo=$gestor no terminó en ${timeout} s tras SIGTERM; no se fuerza"
+  echo "El grupo $gestor no terminó en ${timeout} s tras SIGTERM. No lo fuerzo ni arranco otro." >&2
+  return 1
+}
+
+# Toma el control de un gateway: gestionado (lock tomado, se señaliza su grupo) o legado (sin lock, se verifica el
+# proceso y se señala solo ese pid), y en ambos casos arranca de nuevo bajo lock al terminar.
 cmd_takeover() {
   local pid="${1:-}"
   requerir_operador takeover || return 2
@@ -267,22 +309,21 @@ cmd_takeover() {
     echo "Uso: $(basename "$0") takeover <pid>" >&2
     return 2
   fi
-  local gw="$ROOT/apps/gateway-baileys" cwd cmdline
   if ! pid_vivo "$pid"; then
     registrar takeover "$MCG_OPERATOR" fallo "pid=$pid no existe"
     echo "El pid $pid no existe." >&2
     return 1
   fi
+  if lock_tomado; then
+    takeover_gestionado "$pid"
+    return $?
+  fi
+  local gw="$ROOT/apps/gateway-baileys" cwd cmdline
   cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
   cmdline="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
   if [[ "$cwd" != "$gw" ]] || [[ ! "$cmdline" =~ (node|tsx).*src/index\.ts ]]; then
     registrar takeover "$MCG_OPERATOR" rechazado "pid=$pid no es el gateway de este repo (cwd=$cwd)"
     echo "No tomo el pid $pid: su cwd no es $gw o su línea de comando no es la del gateway." >&2
-    return 1
-  fi
-  if lock_tomado; then
-    registrar takeover "$MCG_OPERATOR" rechazado "ya hay un gateway con lock; pid=$pid no se toca"
-    echo "Ya hay un gateway con lock. No tomo el pid $pid." >&2
     return 1
   fi
   local timeout="${MCG_TAKEOVER_TIMEOUT:-30}" i

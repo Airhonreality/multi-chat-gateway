@@ -92,22 +92,34 @@ queda con la captura `in_progress` y sus checkpoints.
 
 ## Cambio de proceso: `takeover`
 
-Un gateway lanzado fuera de `gateway-control.sh` (p. ej. por una app web antigua) no tiene lock ni controla su arranque.
-`takeover` lo sustituye sin dejar dos gateways:
+`takeover` toma el control de un gateway y lo vuelve a arrancar bajo lock, sin dejar dos gateways. Hay dos casos, y
+se elige según si el lock está tomado:
 
 ```
 gateway-control.sh takeover <pid>     # con MCG_OPERATOR=<quien>
 ```
 
+**Gateway gestionado (lock tomado).** El pid del pidfile es la cabeza del grupo de procesos (lo crea `setsid`). El node
+real cuelga de un envoltorio `pnpm` dentro de ese mismo grupo. Por eso:
+
+1. Comprueba que el pid pasado está en el grupo del gateway (su pgid es el pid del pidfile). Si no, no toca nada.
+2. Manda **SIGTERM al grupo entero** (`kill -- -<pid del gateway>`). El gateway hace su apagado limpio y la captura se
+   cierra (checkpoint, sin completar).
+3. Espera a que se libere el lock, como máximo `MCG_TAKEOVER_TIMEOUT` segundos (por defecto 30).
+4. Solo entonces ejecuta `start`, bajo lock.
+
+**Gateway legado (sin lock, lanzado fuera de este script, p. ej. por la app web antigua).**
+
 1. Comprueba que el pid existe, que su directorio de trabajo es `<repo>/apps/gateway-baileys` y que su línea de comando
    es la del gateway (`node ... src/index.ts`). Si algo no cuadra, no toca el proceso.
-2. Comprueba que nadie tiene el lock.
-3. Manda **SIGTERM** a ese pid. El gateway hace su apagado limpio y la captura se cierra (checkpoint, sin completar).
-4. Espera a que salga, como máximo `MCG_TAKEOVER_TIMEOUT` segundos (por defecto 30).
-5. Solo entonces ejecuta `start`, bajo lock. Si el proceso no sale a tiempo, se detiene: no manda SIGKILL y no arranca otro.
+2. Manda **SIGTERM solo a ese pid**. El gateway hace su apagado limpio y la captura se cierra.
+3. Espera a que salga, como máximo `MCG_TAKEOVER_TIMEOUT` segundos.
+4. Solo entonces ejecuta `start`, bajo lock.
 
-Probado con un proceso inocuo con la misma línea de comando y directorio (sleep). No se ha ejecutado contra ningún gateway
-real. El pid del gateway actual lo decide el operador.
+En ambos casos, si el proceso no sale a tiempo, `takeover` se detiene: no manda SIGKILL y no arranca otro.
+
+Probado con procesos de prueba: un grupo con hijo (gestionado) y un proceso con la misma línea de comando y directorio
+que el gateway (legado). No se ha ejecutado contra ningún gateway real.
 
 ## Copia fría
 
@@ -143,7 +155,7 @@ El script es el dueño del arranque. Subcomandos:
 - `stop` manda SIGTERM al grupo de procesos y espera a que el lock quede libre. No mata nada si el lock no está tomado.
 - `status` informa de si está en marcha y avisa de procesos `src/index.ts` que no tienen lock.
 - `capture-close` sella la captura en curso con el operador (ver arriba).
-- `takeover <pid>` toma el control de un gateway antiguo sin lock (ver arriba).
+- `takeover <pid>` toma el control de un gateway: con lock, señaliza su grupo de procesos; sin lock (legado), solo ese pid (ver arriba).
 
 Variables: `MCG_RUN_DIR` (lock y pidfile, por defecto `~/.cache/mcg-run`), `MCG_STATE_DIR` (logs, por defecto
 `~/.local/state/multichatgateway`), `MCG_GATEWAY_START_CMD` (comando; por defecto

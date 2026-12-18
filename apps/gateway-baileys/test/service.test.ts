@@ -12,7 +12,7 @@ function httpError(statusCode: number): Error {
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe("HistoryService: captura y cola", () => {
-  it("encola texto, saliente, grupo y medio; cada mensaje se publica una sola vez aunque llegue dos veces", async () => {
+  it("encola texto, saliente, grupo y medio; un mensaje no se encola dos veces aunque llegue dos veces (el medio se publica pendiente y luego resuelto)", async () => {
     const h = makeHarness();
     const batch = [
       waMessage({ id: "A", seconds: 1000, message: { conversation: "hola" } }),
@@ -31,7 +31,8 @@ describe("HistoryService: captura y cola", () => {
     await h.service.drain();
 
     const posted = h.core.posted.map((e) => `${e.providerMessageId}:${e.direction}:${e.content.type}`).sort();
-    expect(posted).toEqual(["A:inbound:text", "B:outbound:text", "C:inbound:media"]);
+    // El medio se publica dos veces: primero pendiente (antes de descargar) y después resuelto.
+    expect(posted).toEqual(["A:inbound:text", "B:outbound:text", "C:inbound:media", "C:inbound:media"]);
     const groupEvent = h.core.posted.find((e) => e.providerMessageId === "C");
     expect(groupEvent).toMatchObject({ chatKind: "group", senderDisplayName: "Pedro", chatDisplayName: "Familia" });
     expect(h.store.counter("messages_imported")).toBe(3);
@@ -324,7 +325,8 @@ describe("HistoryService: medios", () => {
       uploadId: null,
       parts: [{ partNumber: 1, etag: '"etag-1"' }],
     });
-    const event = h.core.posted[0]!;
+    const event = h.core.posted[h.core.posted.length - 1]!;
+    expect(h.core.posted.map((e) => (e.content.type === "media" ? e.content.media.objectKey : null))).toEqual([null, `media/${ORG}/${digest}`]);
     expect(event.content).toMatchObject({ type: "media", media: { sha256: digest, fileSize: 19, objectKey: `media/${ORG}/${digest}`, unavailableReason: null } });
     expect(h.service.progress()).toMatchObject({ mediaUploaded: 1, messagesImported: 1 });
   });
@@ -344,7 +346,7 @@ describe("HistoryService: medios", () => {
     await h.service.drain();
     expect(h.uploader.put).not.toHaveBeenCalled();
     expect(h.core.completeMedia).not.toHaveBeenCalled();
-    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: `media/${ORG}/${digest}` } });
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: `media/${ORG}/${digest}` } });
     expect(h.service.progress().mediaUploaded).toBe(0);
   });
 
@@ -407,7 +409,8 @@ describe("HistoryService: medios", () => {
     expect(h.core.abortMedia).toHaveBeenCalledWith({ objectKey: `media/${ORG}/x`, uploadId: "up-2" });
     expect(h.core.completeMedia).not.toHaveBeenCalled();
     expect(h.store.queueCounts().pending).toBe(1);
-    expect(h.core.posted).toHaveLength(0);
+    // Solo se publicó la versión pendiente (sin objeto): la resuelta no llega si la subida falla.
+    expect(h.core.posted.map((e) => (e.content.type === "media" ? e.content.media.objectKey : null))).toEqual([null]);
   });
 
   it("medio caducado: pide reenvío al teléfono y lo descarga cuando llega la versión completa", async () => {
@@ -426,8 +429,8 @@ describe("HistoryService: medios", () => {
     await h.service.drain();
 
     expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
-    expect(h.core.posted).toHaveLength(1);
-    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { unavailableReason: null, objectKey: expect.any(String) } });
+    expect(h.core.posted).toHaveLength(2);
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { unavailableReason: null, objectKey: expect.any(String) } });
   });
 
   it("medio caducado fuera de la ventana de retención: no disponible al instante, sin pedir reenvío ni esperar el timeout", async () => {
@@ -447,7 +450,7 @@ describe("HistoryService: medios", () => {
 
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
-    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "fuera_de_retencion" } });
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "fuera_de_retencion" } });
     expect(h.service.progress().mediaUnavailable).toBe(1);
   });
 
@@ -460,7 +463,7 @@ describe("HistoryService: medios", () => {
     h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
     await h.service.drain();
 
-    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_sin_medio" } });
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_sin_medio" } });
     expect(h.service.progress().mediaUnavailable).toBe(1);
     expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0 });
   });
@@ -472,12 +475,13 @@ describe("HistoryService: medios", () => {
     });
     h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
     await h.service.drain();
-    expect(h.core.posted).toHaveLength(0);
+    // Solo la versión pendiente (el mensaje ya aparece en la bandeja); el medio queda para reintentar.
+    expect(h.core.posted.map((e) => (e.content.type === "media" ? e.content.media.objectKey : null))).toEqual([null]);
     expect(h.store.queueCounts().pending).toBe(1);
 
     h.advance(60_000);
     await h.service.drain();
-    expect(h.core.posted[0]!.content).toMatchObject({ type: "media", media: { objectKey: expect.any(String) } });
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: expect.any(String) } });
   });
 });
 

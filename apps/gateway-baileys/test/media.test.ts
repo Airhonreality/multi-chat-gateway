@@ -227,6 +227,33 @@ describe("descarga de medios: tiempo límite", () => {
   });
 });
 
+describe("medio antes de conversación", () => {
+  it("un chat cuyo único mensaje es un medio pendiente publica el mensaje antes de descargar el medio", async () => {
+    const h = makeHarness();
+    h.service.captureSync(
+      syncBatch({ messages: [waMessage({ id: "SOLO", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } })] }),
+    );
+    let publicadosAntesDeDescargar = -1;
+    let medioAntesDeDescargar: unknown = "sin-evento";
+    h.net.downloadMedia.mockImplementationOnce(async () => {
+      publicadosAntesDeDescargar = h.core.posted.length;
+      const primero = h.core.posted[0];
+      medioAntesDeDescargar = primero?.content.type === "media" ? primero.content.media.objectKey : "no-es-medio";
+      return Buffer.from("contenido de prueba");
+    });
+
+    await h.service.drain();
+
+    // El evento del mensaje existe antes de la descarga, con el medio todavía sin objeto (pendiente).
+    expect(publicadosAntesDeDescargar).toBe(1);
+    expect(medioAntesDeDescargar).toBeNull();
+    // Al terminar, el medio completo se publica con la misma clave del proveedor.
+    const ultimo = h.core.posted[h.core.posted.length - 1];
+    expect(ultimo?.providerMessageId).toBe("SOLO");
+    expect(ultimo?.content.type === "media" && ultimo.content.media.objectKey).toBeTruthy();
+  });
+});
+
 beforeEach(() => {
   delete process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS;
 });

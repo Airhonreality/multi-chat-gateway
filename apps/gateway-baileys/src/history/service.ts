@@ -739,6 +739,11 @@ export class HistoryService {
     const raw = JSON.parse(payload.rawJson, BufferJSON.reviver) as WAMessage;
     const store = this.store;
 
+    // El mensaje se publica antes de descargar el medio, con el medio todavía pendiente (sin objeto ni motivo). Así el
+    // chat existe en la bandeja aunque la descarga tarde o falle: un chat cuyo único mensaje es un medio no tendría
+    // conversación. La versión con el medio resuelto se publica al final, con la misma clave del proveedor.
+    await this.postHistory(payload.event);
+
     let bytes: Buffer | null = null;
     let unavailableReason: string | null = null;
     try {

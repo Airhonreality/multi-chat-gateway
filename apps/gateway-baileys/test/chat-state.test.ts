@@ -2,9 +2,49 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreClient } from "../src/protocol";
 import { CONTACT, makeHarness, syncBatch } from "./helpers";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("estado de importación por chat hacia el núcleo", () => {
+  it("como máximo una petición en vuelo aunque lleguen 10 pushProgress concurrentes, y cada estado se envía una vez", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    // 50 chats sin historial que quedan completos: 50 estados pendientes de comunicar.
+    const chats = Array.from({ length: 50 }, (_, i) => ({ id: `5215510${String(i).padStart(5, "0")}@s.whatsapp.net`, name: null }));
+    h.service.captureSync(syncBatch({ messages: [], chats, isLatest: true }));
+
+    // Servidor simulado: cada petición tarda 4 s y se cuentan las que están en vuelo a la vez.
+    let enVuelo = 0;
+    let maxEnVuelo = 0;
+    let progresos = 0;
+    const estadosEnviados: string[] = [];
+    const tardar = async () => {
+      enVuelo += 1;
+      maxEnVuelo = Math.max(maxEnVuelo, enVuelo);
+      await new Promise((resolve) => setTimeout(resolve, 4_000));
+      enVuelo -= 1;
+    };
+    h.core.postProgress.mockImplementation(async () => {
+      progresos += 1;
+      await tardar();
+    });
+    h.core.postChatState.mockImplementation(async (jid: string) => {
+      await tardar();
+      estadosEnviados.push(jid);
+    });
+
+    const llamadas = Array.from({ length: 10 }, () => h.service.pushProgress());
+    await vi.advanceTimersByTimeAsync(600_000);
+    await Promise.all(llamadas);
+
+    expect(maxEnVuelo).toBe(1);
+    expect(estadosEnviados).toHaveLength(50);
+    expect(new Set(estadosEnviados).size).toBe(50);
+    expect(progresos).toBeLessThanOrEqual(2);
+  });
+
   it("un chat sin mensajes conocidos que se completa se informa al núcleo con su JID", async () => {
     const h = makeHarness();
     h.service.captureSync(syncBatch({ messages: [], chats: [{ id: CONTACT, name: "Vacío" }], isLatest: true }));

@@ -150,6 +150,9 @@ export class HistoryService {
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
   /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. */
   private readonly chatStateOutbox = new Map<string, ChatState>();
+  /** Publicación de progreso en curso (una como máximo) y si hay cambios pendientes de publicar (ver pushProgress). */
+  private pushInFlight: Promise<void> | null = null;
+  private pushPending = false;
   private syncIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileRunning = false;
@@ -1028,7 +1031,31 @@ export class HistoryService {
     return { ...this.progress(), ...this.pause };
   }
 
-  async pushProgress(): Promise<void> {
+  /**
+   * Publica progreso y estados de chat al núcleo. Hay una sola publicación en vuelo: una llamada que llega mientras
+   * otra está en curso no lanza peticiones en paralelo, marca un cambio pendiente y la publicación se repite una vez
+   * al terminar. Así todas las llamadas de ese intervalo se agrupan en una sola repetición. Sin esto, el intervalo de
+   * 15 s y cada elemento procesado lanzaban publicaciones solapadas que reenviaban la misma lista de estados.
+   * Devuelve la promesa de la publicación en curso (incluida su repetición, si la hay).
+   */
+  pushProgress(): Promise<void> {
+    this.pushPending = true;
+    this.pushInFlight ??= this.runPushes();
+    return this.pushInFlight;
+  }
+
+  private async runPushes(): Promise<void> {
+    try {
+      while (this.pushPending) {
+        this.pushPending = false;
+        await this.publishOnce();
+      }
+    } finally {
+      this.pushInFlight = null;
+    }
+  }
+
+  private async publishOnce(): Promise<void> {
     try {
       const response = await this.deps.core.postProgress(this.progress());
       // Sin esto, "Reanudar" llegaba a la app pero nunca se aplicaba en el gateway.

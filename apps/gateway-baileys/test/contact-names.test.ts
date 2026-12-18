@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { contactNamesOf } from "../src/history/contact-names";
+import { Gateway } from "../src/gateway";
+import type { BaileysClient, IncomingMessage } from "../src/socket";
 import { HistoryStore } from "../src/history/store";
 import { CONTACT, makeHarness, syncBatch, waMessage } from "./helpers";
 
@@ -118,5 +120,38 @@ describe("HistoryService: handles y JID nunca son nombre en los eventos", () => 
     const h2 = h.core.posted.find((e) => e.providerMessageId === "H2");
     expect(h2).toMatchObject({ chatDisplayName: null, senderDisplayName: null });
     expect(JSON.stringify(h.core.posted)).not.toContain('"chatDisplayName":"999@lid"');
+  });
+});
+
+describe("entrada en vivo: el nombre del contacto no es un handle", () => {
+  it("un pushName que es handle no llega como contactDisplayName; un pushName real sí", async () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const core = { postInbound: vi.fn().mockResolvedValue(undefined), postHealth: vi.fn().mockResolvedValue(undefined) };
+    const client = { handlers: {} as Record<string, unknown>, isConnected: false, qrCode: "", isStopping: false };
+    new Gateway(
+      { organizationId: "org-1", channelId: "ch-1" } as never,
+      logger as never,
+      client as unknown as BaileysClient,
+      core as never,
+      {} as never,
+      {} as never,
+    );
+    const onMessage = client.handlers.onMessage as (m: IncomingMessage) => void;
+    const mensaje = (id: string, pushName: string): IncomingMessage => ({
+      jid: "5215512345678@s.whatsapp.net",
+      text: "hola",
+      id,
+      timestamp: 1_800_000_000,
+      pushName,
+      fromMe: false,
+    });
+
+    onMessage(mensaje("W1", "@ana"));
+    onMessage(mensaje("W2", "Ana wa"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const porId = (id: string) => core.postInbound.mock.calls.map((c) => c[0] as { providerMessageId: string; contactDisplayName: string | null }).find((e) => e.providerMessageId === id);
+    expect(porId("W1")?.contactDisplayName).toBeNull();
+    expect(porId("W2")?.contactDisplayName).toBe("Ana wa");
   });
 });

@@ -1,4 +1,5 @@
 import { ORG_CARPINTERIA } from "@agency/mock";
+import { nombreVisibleContacto } from "@/lib/contacto-nombre";
 import type { AppContainer } from "@/lib/runtime";
 import { isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
 import type { HistoryImportState, HistoryMedia } from "@agency/contracts";
@@ -125,7 +126,8 @@ export async function buildInboxView(
     versions[conv.id] = conv.version;
     items.push({
       id: conv.id,
-      contactName: contact?.displayName ?? conv.identityId ?? "",
+      // Sin contacto, la bandeja no muestra nada: nunca el identificador interno de la conversación.
+      contactName: contact ? nombreVisibleContacto(contact) : "",
       contactSegment: contact?.segment ?? "other",
       preview: previewOf(msgs),
       time: timeLabel(conv.lastMessageAt),
@@ -182,7 +184,7 @@ async function contactContext(
     : undefined;
   return {
     id: contact.id,
-    name: contact.displayName,
+    name: nombreVisibleContacto(contact),
     phone: contact.phoneE164,
     email: contact.email,
     segment: segmentLabel(contact.segment),

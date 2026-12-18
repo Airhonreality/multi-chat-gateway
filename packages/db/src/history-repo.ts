@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
+import { nombreRealWhatsapp } from "./nombre-whatsapp";
 
 /*
  * Repositorio de historial (docs/08-plan-historial-completo.md, §3.3, §3.4, §13.3).
@@ -150,7 +151,7 @@ export class DrizzleHistoryRepository {
           contactId: input.contactId,
           chatJid: input.chatJid,
           chatKind: input.chatKind,
-          chatDisplayName: input.chatDisplayName,
+          chatDisplayName: nombreRealWhatsapp(input.chatDisplayName),
         })
         .onConflictDoNothing()
         .returning({ id: schema.conversations.id });
@@ -173,7 +174,7 @@ export class DrizzleHistoryRepository {
           .set({
             chatJid: input.chatJid,
             chatKind: input.chatKind,
-            chatDisplayName: sql`coalesce(${input.chatDisplayName}, ${schema.conversations.chatDisplayName})`,
+            chatDisplayName: sql`coalesce(${nombreRealWhatsapp(input.chatDisplayName)}, ${schema.conversations.chatDisplayName})`,
           })
           .where(eq(schema.conversations.id, id));
       }

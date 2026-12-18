@@ -39,6 +39,7 @@ import type { MessageStatus } from "@agency/contracts";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 import { createCrmRepositories } from "./crm-repositories";
+import { nombreRealWhatsapp } from "./nombre-whatsapp";
 
 /*
  * Convención de acceso:
@@ -157,7 +158,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
           unreadCount: conversation.unreadCount,
           chatJid: conversation.chatJid ?? null,
           chatKind: conversation.chatKind ?? null,
-          chatDisplayName: conversation.chatDisplayName ?? null,
+          chatDisplayName: nombreRealWhatsapp(conversation.chatDisplayName),
           // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
           createdAt: conversation.createdAt,
           updatedAt: conversation.updatedAt,
@@ -176,7 +177,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
             status: conversation.status,
             unreadCount: conversation.unreadCount,
             // Un nombre nuevo sustituye al guardado; un objeto sin nombre no borra el que ya hay.
-            chatDisplayName: sql`coalesce(${conversation.chatDisplayName ?? null}, ${schema.conversations.chatDisplayName})`,
+            chatDisplayName: sql`coalesce(${nombreRealWhatsapp(conversation.chatDisplayName)}, ${schema.conversations.chatDisplayName})`,
             updatedAt: new Date(),
           },
         });
@@ -704,7 +705,8 @@ export class DrizzleContactRepository implements ContactRepository {
     const values = {
       id: contact.id,
       organizationId: contact.organizationId,
-      displayName: contact.displayName,
+      // Sin nombre real el campo queda vacío (la UI muestra el teléfono); nunca un handle ni un número.
+      displayName: nombreRealWhatsapp(contact.displayName) ?? "",
       phoneE164: contact.phoneE164,
       email: contact.email,
       tags: contact.tags,

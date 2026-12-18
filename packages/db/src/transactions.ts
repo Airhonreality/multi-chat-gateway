@@ -3,6 +3,7 @@ import { channelIdentityId } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import { casAdvanceConversation, setAutomodeIfVersionInTx } from "./repositories";
 import * as schema from "./schema";
+import { nombreRealWhatsapp } from "./nombre-whatsapp";
 
 /*
  * Transacciones de E5 (docs/02-datos.md §10, docs/03-mensajeria.md §3 y §4.2).
@@ -208,7 +209,7 @@ export async function ingestInboundText(db: Db, input: IngestTextInput): Promise
     if (!identity) {
       const [contact] = await tx
         .insert(schema.contacts)
-        .values({ organizationId: input.organizationId, displayName: input.contactDisplayName })
+        .values({ organizationId: input.organizationId, displayName: nombreRealWhatsapp(input.contactDisplayName) ?? "" })
         .returning({ id: schema.contacts.id });
       [identity] = await tx
         .insert(schema.contactIdentities)

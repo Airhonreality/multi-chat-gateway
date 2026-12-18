@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import type { HistoryVerifyChat, HistoryVerifyResult } from "@agency/contracts";
 import type { HistoryCore } from "../protocol";
-import { maskJid } from "./identity";
+import { LID_SUFFIX, maskJid, PN_SUFFIX } from "./identity";
 import type { ChatRow, HistoryStore, MessageIndexEntry } from "./store";
 
 /**
@@ -59,6 +59,17 @@ export interface ReconcileDeps {
   core: Pick<HistoryCore, "verifyChats">;
   logger: Logger;
   now: () => number;
+  /**
+   * Número (@s.whatsapp.net) de un @lid según el almacén de Baileys, o null. Un chat @lid enrutado a su número tiene
+   * su conversación guardada con el JID del número: sin esto la base no lo encuentra y la pasada lo reabre sin motivo.
+   */
+  pnDeLid?: (lid: string) => Promise<string | null>;
+}
+
+/** Un chat a comprobar: su JID en la cola y las preguntas a la base (primero por el número si está enrutado, luego por el LID). */
+interface ChatProbe {
+  jid: string;
+  queries: HistoryVerifyChat[];
 }
 
 /** Criterio de un chat. Función pura: decide con lo que devolvió la base y lo que dice la cola. */
@@ -77,6 +88,17 @@ function oldestIdOf(chat: ChatRow): string | null {
   try {
     const parsed = JSON.parse(chat.oldestKey) as { id?: unknown };
     return typeof parsed.id === "string" && parsed.id.length > 0 ? parsed.id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Número del @lid según el almacén de Baileys, o null. Un fallo de consulta no bloquea la pasada. */
+async function numeroDelLid(deps: ReconcileDeps, jid: string): Promise<string | null> {
+  if (!jid.endsWith(LID_SUFFIX) || !deps.pnDeLid) return null;
+  try {
+    const pn = await deps.pnDeLid(jid);
+    return pn !== null && pn.endsWith(PN_SUFFIX) ? pn : null;
   } catch {
     return null;
   }
@@ -106,7 +128,7 @@ export async function reconcileChats(deps: ReconcileDeps, mode: ReconcileMode): 
   };
 
   const index = deps.store.messageIndex();
-  const probes: HistoryVerifyChat[] = [];
+  const probes: ChatProbe[] = [];
   for (const chat of deps.store.chatsInState("complete")) {
     const entry: MessageIndexEntry | undefined = index.get(chat.jid);
     if (entry && entry.unsettled > 0) {
@@ -118,21 +140,30 @@ export async function reconcileChats(deps: ReconcileDeps, mode: ReconcileMode): 
       summary.skippedNoCursor += 1;
       continue;
     }
-    probes.push({
+    const criterio: HistoryVerifyChat = {
       chatJid: chat.jid,
       oldestProviderId: oldestId,
       newestProviderId: entry?.newestId ?? null,
       expectedMessages: entry?.expected ?? 0,
-    });
+    };
+    const pn = await numeroDelLid(deps, chat.jid);
+    // El último elemento es la pregunta por el LID: es la que lleva el criterio de evaluación (mismas anclas).
+    const queries = pn === null ? [criterio] : [{ ...criterio, chatJid: pn }, criterio];
+    probes.push({ jid: chat.jid, queries });
   }
 
-  // Fase 1: preguntar a la base por todos los chats. Si una petición falla, no se toca ningún chat.
-  const answers = new Map<string, HistoryVerifyResult>();
+  // Fase 1: preguntar a la base por todas las consultas. Si una petición falla, no se toca ningún chat.
+  const flat = probes.flatMap((probe) => probe.queries);
+  const respuestaDe = new Map<HistoryVerifyChat, HistoryVerifyResult>();
   try {
-    for (let i = 0; i < probes.length; i += VERIFY_BATCH) {
-      const slice = probes.slice(i, i + VERIFY_BATCH);
+    for (let i = 0; i < flat.length; i += VERIFY_BATCH) {
+      const slice = flat.slice(i, i + VERIFY_BATCH);
       const results = await deps.core.verifyChats(slice);
-      for (const result of results) answers.set(result.chatJid, result);
+      // Un mismo JID puede aparecer en dos chats (dos @lid enrutados al mismo número): se empareja por posición.
+      if (results.length !== slice.length || results.some((r, k) => r.chatJid !== slice[k]?.chatJid)) {
+        throw new Error("respuesta de verificación desalineada con la consulta");
+      }
+      slice.forEach((query, k) => respuestaDe.set(query, results[k]!));
     }
   } catch (error) {
     summary.unavailable = true;
@@ -143,10 +174,18 @@ export async function reconcileChats(deps: ReconcileDeps, mode: ReconcileMode): 
     return finish();
   }
 
+  // Respuesta que cuenta para un chat: la que encuentra la conversación (número antes que LID); si ninguna, la del LID.
+  const elegidas = probes.map((probe) => {
+    const respuestas = probe.queries
+      .map((query) => respuestaDe.get(query))
+      .filter((r): r is HistoryVerifyResult => r !== undefined);
+    return { probe, result: respuestas.find((r) => r.conversationFound) ?? respuestas[respuestas.length - 1] };
+  });
+
   // Freno: si ningún chat comprobado tiene conversación en la base, el gateway no está vinculado a esa base.
   // Reabrir 800 chats por eso no arregla nada y encola mensajes que la base no admitirá.
-  const verified = probes.filter((probe) => answers.has(probe.chatJid));
-  const withoutConversation = verified.filter((probe) => answers.get(probe.chatJid)?.conversationFound === false).length;
+  const verified = elegidas.filter((e) => e.result !== undefined);
+  const withoutConversation = verified.filter((e) => e.result?.conversationFound === false).length;
   summary.scopeSuspect = verified.length > 0 && withoutConversation === verified.length;
   if (summary.scopeSuspect) {
     deps.logger.warn({ mode, checked: verified.length }, "history.reconcile_scope_suspect");
@@ -154,15 +193,15 @@ export async function reconcileChats(deps: ReconcileDeps, mode: ReconcileMode): 
   const canApply = mode === "apply" && !summary.scopeSuspect;
 
   // Fase 2: evaluar y, en modo apply, reabrir los que fallan.
-  for (const probe of probes) {
-    const result = answers.get(probe.chatJid);
+  for (const { probe, result } of elegidas) {
     if (!result) {
       // La base no contestó por este chat: no hay criterio, no se reabre.
       summary.skippedNoAnswer += 1;
       continue;
     }
     summary.checked += 1;
-    const reasons = evaluateChat(probe, result);
+    const criterio = probe.queries[probe.queries.length - 1]!;
+    const reasons = evaluateChat(criterio, result);
     if (reasons.length === 0) {
       summary.ok += 1;
       continue;
@@ -170,16 +209,16 @@ export async function reconcileChats(deps: ReconcileDeps, mode: ReconcileMode): 
     summary.failing += 1;
     let requeued = 0;
     if (canApply) {
-      requeued = deps.store.reopenChat(probe.chatJid, deps.now());
+      requeued = deps.store.reopenChat(probe.jid, deps.now());
       summary.reopened += 1;
       summary.requeued += requeued;
     }
     deps.logger.warn(
       {
-        chat: maskJid(probe.chatJid),
+        chat: maskJid(probe.jid),
         applied: canApply,
         reasons,
-        expectedMessages: probe.expectedMessages,
+        expectedMessages: criterio.expectedMessages,
         appMessages: result.messageCount,
         oldestFound: result.oldestFound,
         newestFound: result.newestFound,

@@ -116,3 +116,38 @@ describe("HistoryService.reconcile", () => {
     expect(h.core.verifyChats).not.toHaveBeenCalled();
   });
 });
+
+describe("HistoryService.reconcile: chats @lid enrutados a su número", () => {
+  it("un @lid cuya conversación está en su número no se reabre por no encontrarla con el LID", async () => {
+    const LID = "123456789@lid";
+    const PN = "5215512345678@s.whatsapp.net";
+    const h = makeHarness();
+    h.service.captureSync(
+      syncBatch({
+        messages: [
+          waMessage({ id: "A", jid: LID, seconds: 1000, message: { conversation: "uno" } }),
+          waMessage({ id: "B", jid: LID, seconds: 1001, message: { conversation: "dos" } }),
+        ],
+        chats: [{ id: LID, name: "Ana" }],
+      }),
+    );
+    await h.service.drain();
+    h.store.setChatState(LID, "complete");
+    h.net.resolvePn.mockResolvedValue(PN);
+    // La base guarda la conversación con el número, como hace la ingesta de historial para un chat enrutado.
+    h.core.verifyChats.mockImplementation(async (chats: Array<{ chatJid: string }>) =>
+      chats.map((c) => ({
+        chatJid: c.chatJid,
+        conversationFound: c.chatJid === PN,
+        messageCount: c.chatJid === PN ? 2 : 0,
+        oldestFound: c.chatJid === PN,
+        newestFound: c.chatJid === PN,
+      })),
+    );
+
+    const summary = await h.service.reconcile("apply");
+
+    expect(summary).toMatchObject({ checked: 1, ok: 1, failing: 0, reopened: 0 });
+    expect(h.store.getChat(LID)?.state).toBe("complete");
+  });
+});

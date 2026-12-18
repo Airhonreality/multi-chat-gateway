@@ -248,7 +248,13 @@ export class HistoryService {
     this.reconcileRunning = true;
     try {
       const summary = await reconcileChats(
-        { store: this.store, core: this.deps.core, logger: this.deps.logger, now: this.now },
+        {
+          store: this.store,
+          core: this.deps.core,
+          logger: this.deps.logger,
+          now: this.now,
+          pnDeLid: (lid) => this.deps.net.resolvePn(lid),
+        },
         mode,
       );
       if (summary.reopened > 0) this.schedulePush();

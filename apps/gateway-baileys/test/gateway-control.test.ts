@@ -1,9 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { RawCaptureSession } from "../src/raw-capture-session";
 
 /*
  * Pruebas de scripts/gateway-control.sh con un comando de arranque inocuo (sleep). No toca el gateway real: el
@@ -41,6 +43,8 @@ afterEach(() => {
       // ya terminado
     }
   }
+  // La copia fría deja directorios en 0555: se devuelve permiso de escritura solo dentro de la carpeta temporal.
+  spawnSync("chmod", ["-R", "u+w", base]);
   rmSync(base, { recursive: true, force: true });
 });
 
@@ -216,5 +220,187 @@ describe("gateway-control.sh: el gateway se desacopla de quien lo lanza", () => 
     expect(ctl(["status"]).stdout).toMatch(/en marcha/);
     expect(readFileSync(log, "utf8").length).toBeGreaterThan(antes);
     expect(vivo(gateway!)).toBe(true);
+  });
+});
+
+/* Helpers de las pruebas de takeover y capture-close. */
+const pausa = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function esperarHasta(condicion: () => boolean, ms = 3000): Promise<void> {
+  const limite = Date.now() + ms;
+  while (!condicion()) {
+    if (Date.now() > limite) throw new Error("tiempo agotado esperando una condición");
+    await pausa(20);
+  }
+}
+
+/** Vivo y sin ser zombi (un hijo muerto sin reap sigue respondiendo a kill -0). */
+function vivoNoZombi(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.split(") ")[1]?.charAt(0) !== "Z";
+  } catch {
+    return false;
+  }
+}
+
+/** Proceso de prueba con la misma línea de comando y directorio que el gateway (inocuo: un sleep). */
+function procesoFalso(cwd: string, script: string): number {
+  mkdirSync(cwd, { recursive: true });
+  const hijo = spawn("bash", ["-c", script], { cwd, stdio: "ignore" });
+  if (hijo.pid === undefined) throw new Error("no se pudo lanzar el proceso de prueba");
+  pidsExternos.push(hijo.pid);
+  return hijo.pid;
+}
+
+describe("gateway-control.sh: takeover de un gateway antiguo", () => {
+  const gw = () => path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys");
+
+  it("takeover exige MCG_OPERATOR y un pid numérico", () => {
+    expect(ctl(["takeover", "123"], { MCG_OPERATOR: undefined }).status).toBe(2);
+    expect(ctl(["takeover", "abc"]).status).toBe(2);
+  });
+
+  it("takeover no toca un proceso de este directorio que no tiene la línea de comando del gateway", async () => {
+    const ajeno = procesoFalso(gw(), 'exec -a "sleep 60" sleep 60');
+    await pausa(300);
+    const r = ctl(["takeover", String(ajeno)]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/No tomo/);
+    expect(vivoNoZombi(ajeno)).toBe(true);
+    expect(pidArchivo()).toBeNull();
+  });
+
+  it("takeover no toca un proceso con la línea de comando del gateway pero fuera de este repo", async () => {
+    const ajeno = procesoFalso(path.join(base, "otro-repo"), 'exec -a "node src/index.ts" sleep 60');
+    await pausa(300);
+    const r = ctl(["takeover", String(ajeno)]);
+    expect(r.status).toBe(1);
+    expect(vivoNoZombi(ajeno)).toBe(true);
+    expect(pidArchivo()).toBeNull();
+    expect(logCtl().some((l) => l.includes("accion=takeover") && l.includes("resultado=rechazado"))).toBe(true);
+  });
+
+  it("takeover manda SIGTERM, espera a que el proceso salga y solo entonces arranca bajo lock", async () => {
+    const antiguo = procesoFalso(gw(), 'exec -a "node src/index.ts" sleep 60');
+    await pausa(300);
+    const r = ctl(["takeover", String(antiguo)], { MCG_OPERATOR: "operador-takeover" });
+    expect(r.status).toBe(0);
+    expect(vivoNoZombi(antiguo)).toBe(false);
+    expect(pidArchivo()).not.toBeNull();
+    expect(vivoNoZombi(pidArchivo()!)).toBe(true);
+    expect(ctl(["status"]).stdout).toMatch(/en marcha/);
+    const lineas = logCtl();
+    expect(lineas.some((l) => l.includes("accion=takeover") && l.includes("operador=operador-takeover") && l.includes("resultado=ok"))).toBe(true);
+    expect(lineas.some((l) => l.includes("accion=start") && l.includes("resultado=ok"))).toBe(true);
+  });
+
+  it("takeover no fuerza: si el proceso ignora SIGTERM, no mata ni arranca otro gateway", async () => {
+    const terco = procesoFalso(gw(), 'trap "" TERM; exec -a "node src/index.ts" sleep 60');
+    await pausa(300);
+    const r = ctl(["takeover", String(terco)], { MCG_TAKEOVER_TIMEOUT: "1" });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/no terminó/);
+    expect(vivoNoZombi(terco)).toBe(true);
+    expect(pidArchivo()).toBeNull();
+    expect(logCtl().some((l) => l.includes("accion=takeover") && l.includes("resultado=fallo"))).toBe(true);
+  });
+});
+
+describe("gateway-control.sh: capture-close", () => {
+  const silencio = { info: () => undefined, warn: () => undefined, error: () => undefined };
+  const JID = "34600111222@s.whatsapp.net";
+
+  /** Lanza capture-close sin bloquear el bucle de eventos: aquí corre la sesión real que lo atiende. */
+  function cierreAsincrono(extra: Record<string, string>): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      const hijo = spawn("bash", [SCRIPT, "capture-close"], {
+        env: { ...entorno, MCG_CAPTURE_CLOSE_TIMEOUT: "20", ...extra },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      hijo.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
+      hijo.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+      hijo.on("close", (code) => resolve({ code, stdout, stderr }));
+    });
+  }
+
+  it("exige MCG_OPERATOR", () => {
+    expect(ctl(["capture-close"], { MCG_OPERATOR: undefined }).status).toBe(2);
+  });
+
+  it("sin gateway en marcha se rechaza y queda registrado", () => {
+    const r = ctl(["capture-close"]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/no está en marcha/);
+    expect(logCtl().some((l) => l.includes("accion=capture-close") && l.includes("resultado=rechazado"))).toBe(true);
+  });
+
+  it("con el gateway en marcha, sella la captura en curso, deja copia fría verificada y registra al operador", async () => {
+    expect(ctl(["start"]).status).toBe(0);
+    const capturas = path.join(base, "captures");
+    const fria = path.join(base, "cold");
+    const sesion = new RawCaptureSession({
+      sessionId: "gw-cierre",
+      env: { MCG_CAPTURE_DIR: capturas, MCG_CAPTURE_COLD_DIR: fria },
+      logger: silencio,
+      repoRoot: path.join(base, "root"),
+      pollMs: 20,
+    });
+    try {
+      const socket = new EventEmitter();
+      sesion.onSocket(socket, {});
+      socket.emit("connection.update", { qr: "1" });
+      socket.emit("creds.update", { me: { id: `${JID.split("@")[0]}:1@s.whatsapp.net` } });
+      socket.emit("messaging-history.set", { chats: [{ id: JID }], messages: [], isLatest: true });
+      await esperarHasta(() => sesion.state === "capturing");
+
+      const r = await cierreAsincrono({ MCG_OPERATOR: "operador-cierre", MCG_CAPTURE_DIR: capturas });
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain('"estado":"sellada"');
+      expect(sesion.state).toBe("done");
+
+      const [nombre] = readdirSync(capturas);
+      const manifiesto = JSON.parse(readFileSync(path.join(capturas, nombre!, "manifest.json"), "utf8")) as Record<string, unknown>;
+      expect(manifiesto).toMatchObject({ status: "complete", closedBy: "operador-cierre", totalRecords: 3 });
+      const copia = path.join(fria, nombre!, "eventos.jsonl");
+      expect(existsSync(copia)).toBe(true);
+      expect(statSync(copia).mode & 0o777).toBe(0o444);
+      expect(
+        logCtl().some((l) => l.includes("accion=capture-close") && l.includes("operador=operador-cierre") && l.includes("resultado=ok")),
+      ).toBe(true);
+    } finally {
+      await sesion.close();
+    }
+  });
+
+  it("sin captura en curso, la sesión responde sin_captura y el script sale con error", async () => {
+    expect(ctl(["start"]).status).toBe(0);
+    const capturas = path.join(base, "captures");
+    mkdirSync(capturas, { recursive: true });
+    const sesion = new RawCaptureSession({
+      sessionId: "gw-vacio",
+      env: { MCG_CAPTURE_DIR: capturas, MCG_CAPTURE_COLD_DIR: path.join(base, "cold") },
+      logger: silencio,
+      repoRoot: path.join(base, "root"),
+      pollMs: 20,
+    });
+    try {
+      const r = await cierreAsincrono({ MCG_CAPTURE_DIR: capturas });
+      expect(r.code).toBe(1);
+      expect(r.stdout).toContain('"estado":"sin_captura"');
+    } finally {
+      await sesion.close();
+    }
+  });
+
+  it("si nadie atiende la petición, sale con error al cabo del plazo (no se queda colgado)", async () => {
+    expect(ctl(["start"]).status).toBe(0);
+    const capturas = path.join(base, "captures");
+    mkdirSync(capturas, { recursive: true });
+    const r = await cierreAsincrono({ MCG_CAPTURE_DIR: capturas, MCG_CAPTURE_CLOSE_TIMEOUT: "1" });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/no respondió/);
   });
 });

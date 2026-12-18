@@ -55,8 +55,13 @@ export interface OwnerInput {
   timezone: string;
   email: string;
   name: string;
-  /** Hash de contraseña en el formato de Better Auth (lo calcula el llamador). */
-  passwordHash: string;
+  /**
+   * Hash de contraseña en el formato de Better Auth (lo calcula el llamador). Null: la cuenta queda sin
+   * contraseña y se fija después (scripts/launcher/cuentas.sh contrasena).
+   */
+  passwordHash: string | null;
+  /** Id de la organización. Por defecto, uno nuevo. Lo usa el alta de desarrollo, que debe coincidir con la identidad del gateway. */
+  organizationId?: string;
 }
 
 export interface OwnerResult {
@@ -110,7 +115,7 @@ export class InstanceRepository {
    * propietario, lanza ALREADY_OWNED y no escribe nada.
    */
   async createOwner(input: OwnerInput): Promise<OwnerResult> {
-    const organizationId = randomUUID();
+    const organizationId = input.organizationId ?? randomUUID();
     const userId = randomUUID();
     return this.db.transaction(async (tx) => {
       const moved = await tx

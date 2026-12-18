@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { contactNamesOf } from "../src/history/contact-names";
 import { HistoryStore } from "../src/history/store";
@@ -19,7 +20,48 @@ describe("contactNamesOf: nombres que emite Baileys", () => {
   });
 });
 
+describe("contactNamesOf: un handle o un número nunca es nombre", () => {
+  it("descarta el handle '@x' de la agenda y usa el pushName", () => {
+    expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "Nombre" }])).toEqual([
+      { jid: "123@lid", name: "Nombre", source: "push_name" },
+    ]);
+  });
+
+  it("descarta un identificador numérico como nombre de agenda", () => {
+    expect(contactNamesOf([{ id: CONTACT, name: "5215512345678" }])).toEqual([]);
+    expect(contactNamesOf([{ id: CONTACT, name: "+52 55 1234 5678", notify: "Ana" }])).toEqual([
+      { jid: CONTACT, name: "Ana", source: "push_name" },
+    ]);
+  });
+
+  it("un handle sin pushName válido no produce ningún nombre", () => {
+    expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "@y" }])).toEqual([]);
+  });
+});
+
 describe("HistoryStore: nombres por JID", () => {
+  it("un handle guardado como agenda no bloquea el pushName real", () => {
+    const store = new HistoryStore(":memory:");
+    store.upsertNames([{ jid: CONTACT, name: "@ana", source: "address_book" }], 1);
+    expect(store.getName(CONTACT)).toBeNull();
+    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 2);
+    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name" });
+    store.close();
+  });
+
+  it("un handle ya guardado por una versión anterior no se devuelve y el pushName lo sustituye", () => {
+    const store = new HistoryStore(":memory:");
+    (store as unknown as { db: DatabaseSync }).db
+      .prepare("INSERT INTO history_names (jid, name, source, updated_at) VALUES (?, ?, 'address_book', 1)")
+      .run(CONTACT, "@ana");
+    expect(store.getName(CONTACT)).toBeNull();
+    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 2);
+    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name" });
+    store.close();
+  });
+});
+
+describe("HistoryStore: nombres por JID (agenda y pushName)", () => {
   it("guarda el nombre sin crear chat y la agenda sustituye al pushName, nunca al revés", () => {
     const store = new HistoryStore(":memory:");
     store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 1);
@@ -52,5 +94,29 @@ describe("HistoryService: nombre de chat desde los contactos", () => {
     otro.service.captureSync(syncBatch({ messages: [waMessage({ id: "N3", jid: "999@lid", message: { conversation: "x" } })] }));
     await otro.service.drain();
     expect(otro.core.posted.find((e) => e.providerMessageId === "N3")?.chatDisplayName).toBeNull();
+  });
+});
+
+describe("HistoryService: handles y JID nunca son nombre en los eventos", () => {
+  it("un handle en el nombre del chat no llega al núcleo; el pushName del mensaje sí; sin nombre no se usa el JID", async () => {
+    const h = makeHarness();
+    h.service.captureSync(
+      syncBatch({
+        chats: [{ id: CONTACT, name: "@ana" }],
+        messages: [
+          waMessage({ id: "H1", pushName: "Ana wa", message: { conversation: "hola" } }),
+          waMessage({ id: "H3", pushName: "@ana", message: { conversation: "otro" } }),
+        ],
+      }),
+    );
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "H2", jid: "999@lid", message: { conversation: "x" } })] }));
+    await h.service.drain();
+
+    const h1 = h.core.posted.find((e) => e.providerMessageId === "H1");
+    expect(h1).toMatchObject({ chatDisplayName: null, senderDisplayName: "Ana wa" });
+    expect(h.core.posted.find((e) => e.providerMessageId === "H3")?.senderDisplayName).toBeNull();
+    const h2 = h.core.posted.find((e) => e.providerMessageId === "H2");
+    expect(h2).toMatchObject({ chatDisplayName: null, senderDisplayName: null });
+    expect(JSON.stringify(h.core.posted)).not.toContain('"chatDisplayName":"999@lid"');
   });
 });

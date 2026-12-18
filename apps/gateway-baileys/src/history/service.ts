@@ -19,7 +19,7 @@ import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
 import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
-import type { ContactName } from "./contact-names";
+import { esNombreUtil, type ContactName } from "./contact-names";
 
 /**
  * Servicio de historial del gateway (plan §3.1, §5, §6, §13.4). Es el único camino de historial:
@@ -341,7 +341,8 @@ export class HistoryService {
     for (const chat of batch.chats) {
       if (esEstado(chat.id)) continue;
       const kind = chat.id.endsWith("@g.us") ? "group" : "individual";
-      this.store.ensureChat(chat.id, kind, chat.name ?? null);
+      // Un nombre de chat que no es nombre (handle, número) no se guarda: ver esNombreUtil.
+      this.store.ensureChat(chat.id, kind, esNombreUtil(chat.name) ? (chat.name ?? null) : null);
     }
     for (const message of batch.messages) {
       if (esEstado(message.key.remoteJid)) continue;
@@ -610,7 +611,9 @@ export class HistoryService {
   private chatNameOf(jid: string): string | null {
     const known = this.store.getName(jid);
     if (known?.source === "address_book") return known.name;
-    return this.store.getChat(jid)?.displayName ?? known?.name ?? null;
+    const chatName = this.store.getChat(jid)?.displayName ?? null;
+    if (esNombreUtil(chatName)) return chatName;
+    return known?.name ?? null;
   }
 
   /** Cambia el estado de un chat y lo deja pendiente de comunicar al núcleo (ver flushChatStates). */

@@ -18,18 +18,32 @@ export interface RawContact {
   notify?: string | null;
 }
 
+/**
+ * Un texto que sirve como nombre para mostrar. No lo son: vacío, un handle de usuario ("@usuario"), un JID en bruto
+ * ("…@lid", "…@s.whatsapp.net", "…@g.us") ni un identificador numérico o teléfono ("5215512345678", "+52 55 1234 5678").
+ * Un valor así se descarta y se busca el siguiente (agenda, pushName del contacto o del mensaje). Nunca se usa el JID.
+ */
+export function esNombreUtil(name: string | null | undefined): boolean {
+  const trimmed = name?.trim() ?? "";
+  if (trimmed === "") return false;
+  if (trimmed.startsWith("@")) return false;
+  if (/@(lid|s\.whatsapp\.net|g\.us|broadcast)$/.test(trimmed)) return false;
+  if (/^[+\d\s().-]+$/.test(trimmed)) return false;
+  return true;
+}
+
 export function contactNamesOf(contacts: readonly RawContact[]): ContactName[] {
   const out: ContactName[] = [];
   for (const contact of contacts) {
     const jid = contact.id?.trim();
     if (!jid) continue;
-    const agenda = contact.name?.trim();
-    if (agenda) {
+    const agenda = contact.name?.trim() ?? "";
+    if (esNombreUtil(agenda)) {
       out.push({ jid, name: agenda, source: "address_book" });
       continue;
     }
-    const pushName = contact.notify?.trim();
-    if (pushName) out.push({ jid, name: pushName, source: "push_name" });
+    const pushName = contact.notify?.trim() ?? "";
+    if (esNombreUtil(pushName)) out.push({ jid, name: pushName, source: "push_name" });
   }
   return out;
 }

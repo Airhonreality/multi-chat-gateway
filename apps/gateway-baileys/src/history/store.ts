@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { ContactName, ContactNameSource } from "./contact-names";
+import { esNombreUtil, type ContactName, type ContactNameSource } from "./contact-names";
 
 /**
  * Cola persistente de la importación de historial (plan §3.1). Usa `node:sqlite` (sin dependencias
@@ -355,7 +355,8 @@ export class HistoryStore {
 
   /**
    * Guarda nombres por JID. La agenda sustituye a un pushName; un pushName nunca sustituye a la agenda.
-   * Los nombres vacíos se ignoran.
+   * Los valores que no son nombre (vacíos, handles, números; ver esNombreUtil) se ignoran. Un valor de ese tipo
+   * guardado antes por otra versión no bloquea el nombre real: se reemplaza.
    */
   upsertNames(entries: readonly ContactName[], now: number): void {
     const stmt = this.db.prepare(
@@ -363,16 +364,22 @@ export class HistoryStore {
        ON CONFLICT(jid) DO UPDATE SET name = excluded.name, source = excluded.source, updated_at = excluded.updated_at
        WHERE excluded.source = 'address_book' OR history_names.source = 'push_name'`,
     );
+    const actual = this.db.prepare("SELECT name FROM history_names WHERE jid = ?");
+    const borrar = this.db.prepare("DELETE FROM history_names WHERE jid = ?");
     for (const entry of entries) {
       const name = entry.name.trim();
-      if (name === "") continue;
+      if (!esNombreUtil(name)) continue;
+      const previo = actual.get(entry.jid) as Row | undefined;
+      if (previo && !esNombreUtil(String(previo.name))) borrar.run(entry.jid);
       stmt.run(entry.jid, name, entry.source, now);
     }
   }
 
+  /** Nombre guardado del JID. Un valor que no es nombre (ver esNombreUtil) se trata como ausente. */
   getName(jid: string): { name: string; source: ContactNameSource } | null {
     const row = this.db.prepare("SELECT name, source FROM history_names WHERE jid = ?").get(jid) as Row | undefined;
-    return row ? { name: String(row.name), source: row.source as ContactNameSource } : null;
+    if (!row || !esNombreUtil(String(row.name))) return null;
+    return { name: String(row.name), source: row.source as ContactNameSource };
   }
 
   getChat(jid: string): ChatRow | null {

@@ -939,7 +939,7 @@ export class HistoryService {
       this.schedulePush();
       return "processed";
     } catch (error) {
-      return this.handleFailure(item, error);
+      return await this.handleFailure(item, error);
     }
   }
 
@@ -957,7 +957,7 @@ export class HistoryService {
     }
   }
 
-  private handleFailure(item: QueueItem, error: unknown): Outcome {
+  private async handleFailure(item: QueueItem, error: unknown): Promise<Outcome> {
     const message = errorMessage(error);
     const now = this.now();
     const infra =
@@ -975,6 +975,7 @@ export class HistoryService {
         const { chatJid } = JSON.parse(item.payload) as BackfillPayload;
         this.markChatState(chatJid, "partial");
       }
+      if (item.kind === "media") await this.publicarMedioFallido(item);
       this.deps.logger.error({ kind: item.kind, id: item.id, attempts: item.attempts, error: message }, "history.dead");
     } else {
       this.store.retryLater(item.id, now + this.backoffFor(item.attempts), message);
@@ -982,6 +983,19 @@ export class HistoryService {
     }
     this.schedulePush();
     return "processed";
+  }
+
+  /**
+   * Un medio que agota sus intentos no puede quedarse pendiente para siempre en la bandeja: se publica el mensaje con el
+   * motivo de no disponible. Es best effort: si el núcleo no responde, el mensaje queda como estaba y se registra.
+   */
+  private async publicarMedioFallido(item: QueueItem): Promise<void> {
+    try {
+      const { event } = JSON.parse(item.payload) as MediaPayload;
+      await this.postHistory(withMediaPatch(event, { unavailableReason: "error_descarga" }));
+    } catch (error) {
+      this.deps.logger.warn({ id: item.id, error: errorMessage(error) }, "history.media_failed_post_failed");
+    }
   }
 
   /** Backoff exponencial con jitter ±20 %. `attempt` empieza en 1. */

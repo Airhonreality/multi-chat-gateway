@@ -227,6 +227,26 @@ describe("descarga de medios: tiempo límite", () => {
   });
 });
 
+describe("medio que agota sus intentos", () => {
+  it("se publica como no disponible con motivo: el mensaje no queda pendiente para siempre", async () => {
+    const h = makeHarness();
+    h.service.captureSync(
+      syncBatch({ messages: [waMessage({ id: "FALLA", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } })] }),
+    );
+    h.net.downloadMedia.mockRejectedValue(new Error("error inesperado"));
+
+    // maxAttempts = 3 en las pruebas: el tercer fallo deja el elemento en dead.
+    for (let intento = 0; intento < 3; intento += 1) {
+      await h.service.processOne(["media"]);
+      h.advance(10_000_000);
+    }
+
+    expect(h.store.queueCounts().dead).toBe(1);
+    const ultimo = h.core.posted[h.core.posted.length - 1];
+    expect(ultimo?.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "error_descarga" } });
+  });
+});
+
 describe("medio antes de conversación", () => {
   it("un chat cuyo único mensaje es un medio pendiente publica el mensaje antes de descargar el medio", async () => {
     const h = makeHarness();

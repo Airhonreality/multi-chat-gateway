@@ -12,6 +12,7 @@ import { createFetchUploader } from "./history/media";
 import { takeProbeCommand } from "./history/probe";
 import { ensurePaired } from "./pairing";
 import { RawCaptureSession } from "./raw-capture-session";
+import { crearApagado } from "./apagado";
 
 async function main(): Promise<void> {
   const paired = await ensurePaired(process.env, process.env.GATEWAY_DATA_DIR ?? "./data");
@@ -64,16 +65,24 @@ async function main(): Promise<void> {
     server.listen(config.port, onListening);
   }
 
-  const shutdown = async (signal: NodeJS.Signals) => {
-    // Diagnóstico (D08): quién pide el parado. ppid = proceso que lanzó al gateway o que le envió la señal.
-    logger.info({ signal, ppid: process.ppid }, "gateway.shutdown_requested");
-    clearInterval(probeTimer);
-    history.stop();
-    await client.stop();
-    await rawCapture.close();
-    store.close();
-    server.close(() => process.exit(0));
-  };
+  // Apagado ordenado (src/apagado.ts): cada paso aislado, conexiones HTTP cortadas y salida forzada a los 8 s.
+  const shutdown = crearApagado({
+    pasos: [
+      {
+        nombre: "historial",
+        ejecutar: () => {
+          clearInterval(probeTimer);
+          history.stop();
+        },
+      },
+      { nombre: "cliente", ejecutar: () => client.stop() },
+      { nombre: "captura", ejecutar: () => rawCapture.close() },
+      { nombre: "almacen", ejecutar: () => store.close() },
+    ],
+    servidor: server,
+    logger,
+    salir: (codigo) => process.exit(codigo),
+  });
   // Un error de Baileys sin capturar (p. ej. "Timed Out") no debe tumbar el gateway: se registra y sigue.
   process.on("unhandledRejection", (reason) => {
     console.error(JSON.stringify({ level: 50, msg: "gateway.unhandled_rejection", error: String(reason) }));

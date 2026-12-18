@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { descargar } = vi.hoisted(() => ({ descargar: vi.fn(async () => Buffer.from("contenido")) }));
+const { descargar } = vi.hoisted(() => ({ descargar: vi.fn(async (..._args: unknown[]) => Buffer.from("contenido")) }));
 
 vi.mock("@whiskeysockets/baileys", async (importOriginal) => {
   const original = await importOriginal<typeof import("@whiskeysockets/baileys")>();

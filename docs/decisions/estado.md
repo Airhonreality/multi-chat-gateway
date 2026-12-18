@@ -103,6 +103,10 @@ Esta sección reemplaza el estado anterior (que estaba desfasado). Lo vigente es
 
 **Cambios de dependencias relevantes:** `ably@2.30.0` en `packages/realtime-ably`. Lockfile corregido para `workspace:*` de `@agency/realtime-ably`.
 
+## Fuente de verdad del QR de WhatsApp
+
+El QR lo decide el gateway en vivo (`GET /api/gateway/qr`, `apps/web/src/app/canales/qr-vivo.ts`); si no responde, vale el último evento `gateway.qr` de la base con su hora, solo dentro de 2 minutos y con el gateway vivo. El registro en memoria del proceso web no decide el QR.
+
 ## Comandos para el titular
 
 ```bash

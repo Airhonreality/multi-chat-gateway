@@ -1,7 +1,56 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { CoreClient } from "../src/protocol";
+import { CoreClient, InfraError } from "../src/protocol";
 
 afterEach(() => vi.unstubAllGlobals());
+
+/** Núcleo local que no responde (`sin-respuesta`) o que envía cabeceras y nunca el cuerpo (`cuerpo-colgado`). */
+async function nucleoColgado(modo: "sin-respuesta" | "cuerpo-colgado") {
+  const handler = (req: IncomingMessage, res: ServerResponse) => {
+    req.resume();
+    if (modo === "cuerpo-colgado") res.writeHead(200, { "content-type": "application/json" });
+  };
+  const server: Server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+describe("CoreClient tiempo límite", () => {
+  it("una petición al núcleo que no responde se corta y queda como InfraError (se reintenta sin gastar intento)", async () => {
+    const servidor = await nucleoColgado("sin-respuesta");
+    const core = new CoreClient(servidor.url, "gw", "secret", 50);
+    const started = Date.now();
+    try {
+      const error = await core.postChatState("5215512345678@s.whatsapp.net", "complete").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(InfraError);
+      expect((error as Error).message).toContain("tras 50 ms");
+      expect(Date.now() - started).toBeLessThan(3_000);
+    } finally {
+      await servidor.close();
+    }
+  });
+
+  it("una respuesta cuyo cuerpo no llega también se corta como InfraError", async () => {
+    const servidor = await nucleoColgado("cuerpo-colgado");
+    const core = new CoreClient(servidor.url, "gw", "secret", 50);
+    try {
+      const error = await core.postChatState("5215512345678@s.whatsapp.net", "complete").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(InfraError);
+      expect((error as Error).message).toContain("tras 50 ms");
+    } finally {
+      await servidor.close();
+    }
+  });
+});
 
 describe("CoreClient GET sin cuerpo", () => {
   it("claimCommands hace GET sin body (fetch no admite body en GET)", async () => {

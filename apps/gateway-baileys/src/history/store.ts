@@ -182,6 +182,12 @@ export class HistoryStore {
     return row ? toItem(row) : null;
   }
 
+  /** Elemento de la cola por su clave natural (diagnóstico y pruebas). */
+  itemByKey(naturalKey: string): QueueItem | null {
+    const row = this.db.prepare("SELECT * FROM history_queue WHERE natural_key = ?").get(naturalKey) as Row | undefined;
+    return row ? toItem(row) : null;
+  }
+
   /** Marca como hecho. */
   complete(id: number): void {
     this.db.prepare("UPDATE history_queue SET status = 'done', last_error = NULL WHERE id = ?").run(id);

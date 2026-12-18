@@ -62,6 +62,8 @@ export class InfraError extends Error {
 /** Tamaño máximo de lote (el núcleo rechaza lotes mayores de 100) y espera máxima antes de enviar. */
 export const HISTORY_BATCH_MAX = 100;
 export const HISTORY_BATCH_FLUSH_MS = 250;
+/** Tiempo máximo de una petición al núcleo (cabeceras y cuerpo). Al vencer es un InfraError: no gasta intentos. */
+export const CORE_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Contrato que usa el servicio de historial; `CoreClient` lo implementa. Facilita los tests. */
 export interface HistoryCore {
@@ -90,6 +92,7 @@ export class CoreClient implements HistoryCore {
     private readonly baseUrl: string,
     private readonly gatewayId: string,
     private readonly secret: string,
+    private readonly requestTimeoutMs: number = CORE_REQUEST_TIMEOUT_MS,
   ) {}
 
   private signedHeaders(method: string, path: string, body: string): Record<string, string> {
@@ -106,15 +109,30 @@ export class CoreClient implements HistoryCore {
     try {
       // fetch rechaza cualquier body en GET/HEAD (incluso ""): solo se envía cuerpo si el método lo admite.
       const sinCuerpo = method === "GET" || method === "HEAD";
-      const opciones: RequestInit = sinCuerpo ? { method, headers } : { method, headers, body: bodyStr };
+      // La señal cubre la respuesta y la lectura del cuerpo: una petición colgada nunca bloquea al llamante.
+      const signal = AbortSignal.timeout(this.requestTimeoutMs);
+      const opciones: RequestInit = sinCuerpo ? { method, headers, signal } : { method, headers, body: bodyStr, signal };
       response = await fetch(`${this.baseUrl}${path}`, opciones);
     } catch (error) {
-      throw new InfraError(`red: ${method} ${path}: ${String(error)}`);
+      throw this.errorDeRed(error, method, path);
     }
     if (!response.ok) throw new CoreHttpError(response.status, method, path);
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throw this.errorDeRed(error, method, path);
+    }
     if (text.length === 0) return undefined as unknown as T;
     return JSON.parse(text) as T;
+  }
+
+  /** Fallo de red o de tiempo límite: siempre InfraError (el elemento se reintenta sin gastar intento). */
+  private errorDeRed(error: unknown, method: string, path: string): InfraError {
+    if ((error as { name?: unknown } | null)?.name === "TimeoutError") {
+      return new InfraError(`timeout de petición al núcleo tras ${this.requestTimeoutMs} ms: ${method} ${path}`);
+    }
+    return new InfraError(`red: ${method} ${path}: ${String(error)}`);
   }
 
   async claimCommands(limit = 10): Promise<GatewayCommand[]> {

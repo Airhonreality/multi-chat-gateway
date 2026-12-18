@@ -34,6 +34,7 @@ export const TEST_CONFIG: HistoryConfig = {
   maxMediaBytes: 1024 * 1024,
   mediaRetentionMs: 30 * 86_400_000,
   uploadTimeoutMs: 60_000,
+  mediaDownloadTimeoutMs: 60_000,
   disconnectLimit: 3,
   disconnectWindowMs: 60_000,
   preferPn: false,

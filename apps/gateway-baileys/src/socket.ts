@@ -386,10 +386,13 @@ export class BaileysClient {
     return pn ? jidNormalizedUser(pn) : null;
   }
 
-  /** Descarga el medio descifrado. Si la URL expiró, Baileys pide a WhatsApp que la regenere (reuploadRequest). */
-  async downloadMedia(message: WAMessage): Promise<Buffer> {
+  /**
+   * Descarga el medio descifrado. Si la URL expiró, Baileys pide a WhatsApp que la regenere (reuploadRequest).
+   * `signal` cancela la descarga HTTP (el servicio de historial pone el límite de tiempo, ver history/service.ts).
+   */
+  async downloadMedia(message: WAMessage, signal?: AbortSignal): Promise<Buffer> {
     const sock = this.openSockOrThrow();
-    return downloadMediaMessage(message, "buffer", {}, {
+    return downloadMediaMessage(message, "buffer", { options: signal ? { signal } : {} }, {
       logger,
       reuploadRequest: (m: WAMessage) => sock.updateMediaMessage(m),
     });

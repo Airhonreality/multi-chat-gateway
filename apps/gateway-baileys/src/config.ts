@@ -57,6 +57,11 @@ export interface HistoryConfig {
   mediaRetentionMs: number;
   /** Tiempo máximo de cada PUT de subida de medio, en ms. */
   uploadTimeoutMs: number;
+  /**
+   * Tiempo máximo de cada operación de medio con WhatsApp (descarga y reenvío de placeholder), en ms. Al vencer, el
+   * elemento vuelve a pendiente con motivo de infraestructura: no se da el medio por perdido ni se gasta un intento.
+   */
+  mediaDownloadTimeoutMs: number;
   disconnectLimit: number;
   disconnectWindowMs: number;
   /** Si true, un @lid con número conocido se pide por número (identity.ts). Por defecto false. */
@@ -134,6 +139,7 @@ export function loadHistoryConfig(): HistoryConfig {
     maxMediaBytes: parseIntEnv("GATEWAY_HISTORY_MAX_MEDIA_MB", 100, 1) * 1024 * 1024,
     mediaRetentionMs: parseIntEnv("GATEWAY_HISTORY_MEDIA_RETENTION_DAYS", 30, 0) * 86_400_000,
     uploadTimeoutMs: parseIntEnv("GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS", 60_000, 1_000),
+    mediaDownloadTimeoutMs: parseIntEnv("GATEWAY_HISTORY_MEDIA_DOWNLOAD_TIMEOUT_MS", 300_000, 1_000),
     disconnectLimit: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_LIMIT", 3, 1),
     disconnectWindowMs: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_WINDOW_MS", 600_000, 1_000),
     preferPn: process.env.GATEWAY_HISTORY_PREFER_PN === "true",

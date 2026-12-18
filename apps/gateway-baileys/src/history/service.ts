@@ -43,7 +43,8 @@ export interface HistoryNetwork {
   fetchOlder(key: WAMessageKey, oldestTsMs: number, count: number): Promise<string>;
   /** Número (@s.whatsapp.net) de un @lid según el almacén de mapeos de Baileys; null si no se conoce. */
   resolvePn(lid: string): Promise<string | null>;
-  downloadMedia(message: WAMessage): Promise<Buffer>;
+  /** `signal` cancela la descarga HTTP. El servicio aplica además su propio límite (ver conLimite). */
+  downloadMedia(message: WAMessage, signal?: AbortSignal): Promise<Buffer>;
   requestPlaceholderResend(key: WAMessageKey): Promise<void>;
 }
 
@@ -111,6 +112,25 @@ const MEDIA_EXPIRED_STATUSES = new Set([403, 404, 410]);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Ejecuta una operación de red con tiempo límite. Al vencer, cancela la señal que recibe la operación y rechaza con
+ * InfraError: el carril no depende de que la red atienda la cancelación, así que nunca se queda colgado. Como
+ * InfraError, el elemento vuelve a pendiente sin gastar intento.
+ */
+function conLimite<T>(ms: number, operacion: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const vencimiento = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new InfraError(`infraestructura: ${operacion} sin respuesta tras ${ms} ms`);
+      reject(error);
+      controller.abort(error);
+    }, ms);
+  });
+  const trabajo = (async () => run(controller.signal))();
+  return Promise.race([trabajo, vencimiento]).finally(() => clearTimeout(timer));
 }
 
 function withMediaPatch(event: HistoryEventV2, patch: Partial<HistoryMedia>): HistoryEventV2 {
@@ -722,7 +742,7 @@ export class HistoryService {
     let bytes: Buffer | null = null;
     let unavailableReason: string | null = null;
     try {
-      bytes = await this.deps.net.downloadMedia(raw);
+      bytes = await this.descargar(raw);
     } catch (error) {
       if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
       const status = whatsappStatusOf(error);
@@ -737,8 +757,10 @@ export class HistoryService {
         const resent = await this.requestResend(raw);
         if (resent) {
           try {
-            bytes = await this.deps.net.downloadMedia(resent);
+            bytes = await this.descargar(resent);
           } catch (retryError) {
+            // Un fallo de infraestructura (p. ej. tiempo límite) no es que el medio falte: se reintenta.
+            if (retryError instanceof InfraError) throw retryError;
             if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
             this.deps.logger.warn({ id: raw.key.id, error: errorMessage(retryError) }, "history.media_unavailable_after_resend");
           }
@@ -784,6 +806,13 @@ export class HistoryService {
     if (upload.uploaded) store.increment("media_uploaded");
   }
 
+  /** Descarga de un medio con tiempo límite (ver conLimite). */
+  private descargar(message: WAMessage): Promise<Buffer> {
+    return conLimite(this.deps.config.mediaDownloadTimeoutMs, "descarga de medio", (signal) =>
+      this.deps.net.downloadMedia(message, signal),
+    );
+  }
+
   /** True si el mensaje es más antiguo que la ventana de retención (0 = regla desactivada o timestamp desconocido). */
   private beyondMediaRetention(raw: WAMessage): boolean {
     const retentionMs = this.deps.config.mediaRetentionMs;
@@ -809,7 +838,9 @@ export class HistoryService {
       });
     });
     try {
-      await this.deps.net.requestPlaceholderResend(raw.key);
+      await conLimite(this.deps.config.mediaDownloadTimeoutMs, "reenvío de medio al teléfono", () =>
+        this.deps.net.requestPlaceholderResend(raw.key),
+      );
     } catch (error) {
       clearTimeout(timer);
       this.resendWaiters.delete(id);

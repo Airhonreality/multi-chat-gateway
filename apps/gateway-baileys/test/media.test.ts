@@ -5,7 +5,7 @@ import { loadHistoryConfig } from "../src/config";
 import type { HistoryCore } from "../src/protocol";
 import { InfraError } from "../src/protocol";
 import { createFetchUploader, uploadMedia } from "../src/history/media";
-import { makeHarness, syncBatch, waMessage } from "./helpers";
+import { CONTACT, makeHarness, syncBatch, waMessage } from "./helpers";
 
 /** Servidor local real: `hang` no responde nunca; si no, responde 200 con ETag y guarda el cuerpo recibido. */
 async function localServer(mode: "hang" | "ok" | "ok-sin-etag") {
@@ -197,6 +197,33 @@ describe("subida de medios: tiempo límite", () => {
     expect((error as Error).message).toContain("timeout de subida tras 1000 ms");
     expect(elapsed).toBeGreaterThanOrEqual(900);
     expect(elapsed).toBeLessThan(5_000);
+  });
+});
+
+describe("descarga de medios: tiempo límite", () => {
+  it("una descarga que nunca resuelve vuelve a pendiente con motivo de infraestructura y el carril sigue con el siguiente", async () => {
+    const h = makeHarness({ config: { mediaDownloadTimeoutMs: 30 } });
+    h.service.captureSync(
+      syncBatch({
+        messages: [
+          waMessage({ id: "COLGADA", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } }),
+          waMessage({ id: "SIGUIENTE", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } }),
+        ],
+      }),
+    );
+    h.net.downloadMedia.mockImplementationOnce(() => new Promise<Buffer>(() => undefined));
+
+    // La primera descarga no vence nunca: el servicio la corta y lo registra como fallo de infraestructura.
+    expect(await h.service.processOne(["media"])).toBe("infra");
+    const colgada = h.store.itemByKey(`${CONTACT}|COLGADA|msg`);
+    expect(colgada?.status).toBe("pending");
+    expect(colgada?.attempts).toBe(0);
+    expect(colgada?.lastError).toContain("infraestructura");
+    expect(colgada?.lastError).toContain("sin respuesta tras 30 ms");
+
+    // El carril no se queda atascado: el siguiente medio se descarga y se publica.
+    expect(await h.service.processOne(["media"])).toBe("processed");
+    expect(h.store.itemByKey(`${CONTACT}|SIGUIENTE|msg`)?.status).toBe("done");
   });
 });
 

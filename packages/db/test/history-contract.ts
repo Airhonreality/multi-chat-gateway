@@ -263,6 +263,38 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
       }
     });
 
+    it("verificación de reconciliación: un @lid con alias guardado se verifica en la conversación de su número", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        // Contacto con número. El gateway vio su @lid y el chat se enrutó a la conversación del número (como en la ingesta).
+        const [contacto] = await db
+          .insert(schema.contacts)
+          .values({ organizationId: f.orgId, displayName: "Alias", phoneE164: "+573000000002" })
+          .returning({ id: schema.contacts.id });
+        const lid = "100200300400@lid";
+        await db
+          .insert(schema.contactIdentities)
+          .values({ organizationId: f.orgId, contactId: contacto!.id, channelId: f.channelId, externalId: lid });
+        const conv = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: contacto!.id,
+          chatJid: "573000000002@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "Alias",
+        });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "L-1", T1), conversationId: conv.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "L-2", T2), conversationId: conv.id });
+        const results = await repo.verifyChatsForGateway(f.orgId, f.channelId, [
+          { chatJid: lid, oldestProviderId: "L-1", newestProviderId: "L-2" },
+        ]);
+        expect(results).toEqual([{ chatJid: lid, conversationFound: true, messageCount: 2, oldestFound: true, newestFound: true }]);
+      } finally {
+        await env.dispose();
+      }
+    });
+
     it("estado de importación por chat (JID): actualiza solo ese chat del canal y devuelve false si no existe", async () => {
       const { env, f, repo, db } = await setup();
       try {

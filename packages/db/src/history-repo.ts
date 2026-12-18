@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { phoneJidOfE164 } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 import { nombreRealWhatsapp } from "./nombre-whatsapp";
@@ -402,10 +403,7 @@ export class DrizzleHistoryRepository {
     return withTenant(this.db, organizationId, async (tx) => {
       const out: HistoryVerifyOutput[] = [];
       for (const chat of chats) {
-        const [conversation] = await tx
-          .select({ id: schema.conversations.id })
-          .from(schema.conversations)
-          .where(and(eq(schema.conversations.channelId, channelId), eq(schema.conversations.chatJid, chat.chatJid)));
+        const conversation = await conversacionDelChatTx(tx, channelId, chat.chatJid);
         let messageCount = 0;
         if (conversation) {
           const [total] = await tx
@@ -515,6 +513,37 @@ export class DrizzleHistoryRepository {
       };
     });
   }
+}
+
+/**
+ * Conversación de un chat del gateway, con el mismo enrutado que la ingesta. Un @lid con alias guardado
+ * (contact_identities) va a la conversación del número de su contacto; si esa no existe, a la del propio
+ * @lid (mensajes anteriores al alias). Sin alias ni conversación, undefined.
+ */
+async function conversacionDelChatTx(tx: Tx, channelId: string, chatJid: string): Promise<{ id: string } | undefined> {
+  const candidatos = [chatJid];
+  if (chatJid.endsWith("@lid")) {
+    const [alias] = await tx
+      .select({ contactId: schema.contactIdentities.contactId })
+      .from(schema.contactIdentities)
+      .where(and(eq(schema.contactIdentities.channelId, channelId), eq(schema.contactIdentities.externalId, chatJid)));
+    if (alias) {
+      const [contacto] = await tx
+        .select({ phoneE164: schema.contacts.phoneE164 })
+        .from(schema.contacts)
+        .where(eq(schema.contacts.id, alias.contactId));
+      const jidDelNumero = phoneJidOfE164(contacto?.phoneE164);
+      if (jidDelNumero) candidatos.unshift(jidDelNumero);
+    }
+  }
+  for (const jid of candidatos) {
+    const [fila] = await tx
+      .select({ id: schema.conversations.id })
+      .from(schema.conversations)
+      .where(and(eq(schema.conversations.channelId, channelId), eq(schema.conversations.chatJid, jid)));
+    if (fila) return fila;
+  }
+  return undefined;
 }
 
 /** Búsqueda por id de WhatsApp dentro de una transacción ya abierta con contexto de tenant. */

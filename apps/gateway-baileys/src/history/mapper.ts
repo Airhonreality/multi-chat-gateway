@@ -57,6 +57,8 @@ const IGNORED_CONTENT_KEYS = new Set([
 
 function toNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  // Un Long que ha pasado por JSON (la cola guarda el WAMessage en rawJson) llega como texto numérico.
+  if (typeof value === "string" && /^\d+$/.test(value)) return Number(value);
   if (value && typeof (value as { toNumber?: unknown }).toNumber === "function") {
     const n = (value as { toNumber: () => number }).toNumber();
     return Number.isFinite(n) ? n : null;

@@ -227,6 +227,31 @@ describe("descarga de medios: tiempo límite", () => {
   });
 });
 
+describe("medio antiguo tras la cola", () => {
+  it("un medio fuera de retención cuyo timestamp llegó como texto no espera el reenvío al teléfono", async () => {
+    const h = makeHarness({ config: { responseTimeoutMs: 200 } });
+    // Tras la cola (JSON) el timestamp de WhatsApp (un Long) llega como texto numérico.
+    const antiguo = waMessage({
+      id: "ANTIGUO",
+      seconds: 1_750_000_000 - 90 * 86_400,
+      message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } },
+    });
+    (antiguo as unknown as { messageTimestamp: unknown }).messageTimestamp = String(antiguo.messageTimestamp);
+    h.net.downloadMedia.mockImplementation(async () => {
+      throw Object.assign(new Error("410 Gone"), { output: { statusCode: 410 } });
+    });
+
+    h.service.captureSync(syncBatch({ messages: [antiguo] }));
+    await h.service.drain();
+
+    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
+      type: "media",
+      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+    });
+  });
+});
+
 describe("medio que agota sus intentos", () => {
   it("se publica como no disponible con motivo: el mensaje no queda pendiente para siempre", async () => {
     const h = makeHarness();

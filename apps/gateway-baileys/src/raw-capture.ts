@@ -21,6 +21,14 @@ export const MANIFEST_FILE_NAME = "manifest.json";
 export const CAPTURE_NAME_SUFFIX = "primera-conexion";
 export const CAPTURE_FORMAT_VERSION = 1;
 const MANIFEST_DEBOUNCE_MS = 2_000;
+/** Petición de cierre que escribe `gateway-control.sh capture-close` en la raíz de capturas. */
+export const CLOSE_REQUEST_FILE = "cierre.solicitud.json";
+/** Resultado de esa petición, escrito por el gateway. */
+export const CLOSE_RESULT_FILE = "cierre.resultado.json";
+/** Operador válido: mismo patrón que valida gateway-control.sh. */
+export const OPERADOR_PATRON = /^[A-Za-z0-9._@-]{1,64}$/;
+/** Sufijo de la carpeta fría de checkpoints (`<nombre>.checkpoints/`), distinta de la copia final. */
+export const CHECKPOINT_DIR_SUFFIX = ".checkpoints";
 
 /** Lo mínimo que usa el módulo de un logger (pino lo cumple). */
 export interface CaptureLogger {
@@ -56,6 +64,8 @@ export interface CaptureManifest {
   status: "in_progress" | "complete";
   startedAt: string;
   endedAt: string | null;
+  /** Operador que cerró la captura con capture-close. Null si no se ha cerrado por petición. */
+  closedBy: string | null;
   updatedAt: string;
   file: string;
   totalRecords: number;
@@ -222,6 +232,13 @@ export function assertCaptureLocation(dir: string, repoRoot: string | undefined)
 
 /* ------------------------------------------------------------------ escritor */
 
+/** Foto del prefijo escrito: lo que un checkpoint necesita para copiarlo y verificarlo. */
+export interface PrefijoCaptura {
+  bytes: number;
+  lastSeq: number;
+  sha256: string;
+}
+
 export interface CaptureWriterOptions {
   dir: string;
   sessionId: string;
@@ -318,6 +335,7 @@ export class CaptureWriter {
   private status: CaptureManifest["status"] = "in_progress";
   private startedAt: string;
   private endedAt: string | null = null;
+  private closedBy: string | null;
   private lastSeq: number;
   private totalRecords: number;
   private bytes: number;
@@ -333,6 +351,7 @@ export class CaptureWriter {
     this.dirPath = options.dir;
     this.appendOverride = options.appendLine;
     this.startedAt = previo?.startedAt ?? this.now().toISOString();
+    this.closedBy = previo?.closedBy ?? null;
     this.lastSeq = scanned.lastSeq;
     this.totalRecords = scanned.totalRecords;
     this.bytes = scanned.bytes;
@@ -389,14 +408,29 @@ export class CaptureWriter {
     await this.drain();
   }
 
-  /** Marca la captura como completa, fija el manifiesto final y cierra el fichero. Devuelve el manifiesto escrito. */
-  async complete(): Promise<CaptureManifest> {
+  /**
+   * Foto consistente para un checkpoint: espera a los registros encolados, guarda bytes, última secuencia y sha256
+   * del prefijo escrito, y lo fuerza a disco. Nunca lanza.
+   */
+  async prefijo(): Promise<PrefijoCaptura> {
+    await this.drain();
+    const foto: PrefijoCaptura = { bytes: this.bytes, lastSeq: this.lastSeq, sha256: this.hash.copy().digest("hex") };
+    if (this.handle !== null) await this.handle.sync().catch(() => undefined);
+    return foto;
+  }
+
+  /**
+   * Marca la captura como completa, fija el manifiesto final y cierra el fichero. `closedBy` identifica al operador
+   * que pidió el cierre. Devuelve el manifiesto escrito.
+   */
+  async complete(closedBy?: string): Promise<CaptureManifest> {
     if (this.status === "complete") return this.snapshot();
     await this.drain();
     this.closed = true;
     this.clearManifestTimer();
     this.status = "complete";
     this.endedAt = this.now().toISOString();
+    this.closedBy = closedBy ?? null;
     const manifiesto = await this.persistManifest();
     await this.releaseHandle();
     this.logger.info({ dir: this.dirPath, totalRecords: manifiesto.totalRecords, sha256: manifiesto.sha256 }, "raw_capture.sealed");
@@ -421,6 +455,7 @@ export class CaptureWriter {
       status: this.status,
       startedAt: this.startedAt,
       endedAt: this.endedAt,
+      closedBy: this.closedBy,
       updatedAt: this.now().toISOString(),
       file: CAPTURE_FILE_NAME,
       totalRecords: this.totalRecords,
@@ -551,6 +586,158 @@ export function isLinked(creds: CredsLike | null | undefined): boolean {
   if (creds === null || creds === undefined) return false;
   if (creds.registered === true) return true;
   return Boolean(creds.me);
+}
+
+/* ------------------------------------------------------------------ checkpoints */
+
+/** Segmento [fromBytes, toBytes) del fichero de eventos, con el sha256 del prefijo que lleva el escritor. */
+export interface CheckpointInput {
+  source: string;
+  coldDir: string;
+  fromBytes: number;
+  toBytes: number;
+  fromSeq: number;
+  toSeq: number;
+  /** sha256 del prefijo [0, toBytes) según el escritor. Se comprueba contra el disco antes de escribir nada. */
+  prefixSha256: string;
+  captureName?: string;
+}
+
+export interface CheckpointMeta {
+  index: number;
+  file: string;
+  captureName: string | null;
+  fromBytes: number;
+  toBytes: number;
+  fromSeq: number;
+  toSeq: number;
+  records: number;
+  segmentSha256: string;
+  prefixSha256: string;
+  createdAt: string;
+}
+
+const CHECKPOINT_JSON = /^(\d{4})\.json$/;
+const CHECKPOINT_JSONL = /^(\d{4})\.jsonl$/;
+
+function nombreIndice(index: number): string {
+  return String(index).padStart(4, "0");
+}
+
+async function indiceMaximo(coldDir: string): Promise<number> {
+  let nombres: string[];
+  try {
+    nombres = await fs.readdir(coldDir);
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return 0;
+    throw error;
+  }
+  let maximo = 0;
+  for (const nombre of nombres) {
+    const coincide = CHECKPOINT_JSON.exec(nombre) ?? CHECKPOINT_JSONL.exec(nombre);
+    if (coincide !== null) maximo = Math.max(maximo, Number(coincide[1]));
+  }
+  return maximo;
+}
+
+/** Bytes [desde, hasta) de un fichero. Falla si el fichero no llega a `hasta`. */
+async function leerRango(file: string, desde: number, hasta: number): Promise<Buffer> {
+  const tamano = hasta - desde;
+  const handle = await fs.open(file, "r");
+  try {
+    const buffer = Buffer.alloc(tamano);
+    const { bytesRead } = await handle.read(buffer, 0, tamano, desde);
+    if (bytesRead !== tamano) {
+      throw new RawCaptureError("captura_corrupta", `${file} no tiene los bytes ${desde}-${hasta} del checkpoint`);
+    }
+    return buffer;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** sha256 del prefijo [0, hasta) leído del disco, en streaming. */
+async function sha256Prefijo(file: string, hasta: number): Promise<string> {
+  const hash = createHash("sha256");
+  if (hasta === 0) return hash.digest("hex");
+  for await (const chunk of createReadStream(file, { start: 0, end: hasta - 1 })) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/**
+ * Escribe un checkpoint incremental en la carpeta fría: el segmento [fromBytes, toBytes) como `NNNN.jsonl` y sus
+ * metadatos como `NNNN.json`. El `.json` se escribe el último, así que su presencia marca un checkpoint completo.
+ * Antes de escribir comprueba el prefijo contra el disco. Nunca sobrescribe: el índice siguiente sale del contenido
+ * de la carpeta. Todos los ficheros quedan en 0444.
+ */
+export async function escribirCheckpoint(input: CheckpointInput): Promise<CheckpointMeta> {
+  if (input.toBytes < input.fromBytes || input.toSeq < input.fromSeq) {
+    throw new RawCaptureError("captura_corrupta", "rango de checkpoint invertido");
+  }
+  const segmento = await leerRango(input.source, input.fromBytes, input.toBytes);
+  const prefixSha256 = await sha256Prefijo(input.source, input.toBytes);
+  if (prefixSha256 !== input.prefixSha256) {
+    throw new RawCaptureError("sha_no_coincide", `El prefijo de ${input.source} no coincide con lo escrito`);
+  }
+  await fs.mkdir(input.coldDir, { recursive: true, mode: 0o700 });
+  const base = nombreIndice((await indiceMaximo(input.coldDir)) + 1);
+  const rutaSegmento = path.join(input.coldDir, `${base}.jsonl`);
+  const rutaMeta = path.join(input.coldDir, `${base}.json`);
+  const segmentSha256 = createHash("sha256").update(segmento).digest("hex");
+  const meta: CheckpointMeta = {
+    index: Number(base),
+    file: `${base}.jsonl`,
+    captureName: input.captureName ?? null,
+    fromBytes: input.fromBytes,
+    toBytes: input.toBytes,
+    fromSeq: input.fromSeq,
+    toSeq: input.toSeq,
+    records: input.toSeq - input.fromSeq,
+    segmentSha256,
+    prefixSha256,
+    createdAt: new Date().toISOString(),
+  };
+  try {
+    await fs.writeFile(rutaSegmento, segmento, { flag: "wx", mode: 0o444 });
+  } catch (error) {
+    if ((error as { code?: string }).code === "EEXIST") {
+      throw new RawCaptureError("destino_existe", `Ya existe el checkpoint ${rutaSegmento}. No se modifica.`);
+    }
+    throw error;
+  }
+  try {
+    const releido = await sha256File(rutaSegmento);
+    if (releido !== segmentSha256) {
+      throw new RawCaptureError("sha_no_coincide", `El segmento ${rutaSegmento} no se escribió igual que en memoria`);
+    }
+    await fs.writeFile(rutaMeta, `${JSON.stringify(meta, null, 2)}\n`, { flag: "wx", mode: 0o444 });
+  } catch (error) {
+    await fs.rm(rutaSegmento, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return meta;
+}
+
+/** Metadatos del último checkpoint (índice más alto con `NNNN.json`), o null si no hay ninguno. */
+export async function ultimoCheckpoint(coldDir: string): Promise<CheckpointMeta | null> {
+  let nombres: string[];
+  try {
+    nombres = await fs.readdir(coldDir);
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return null;
+    throw error;
+  }
+  const indices = nombres
+    .map((nombre) => CHECKPOINT_JSON.exec(nombre))
+    .filter((coincide): coincide is RegExpExecArray => coincide !== null)
+    .map((coincide) => Number(coincide[1]));
+  if (indices.length === 0) return null;
+  const texto = await fs.readFile(path.join(coldDir, `${nombreIndice(Math.max(...indices))}.json`), "utf8");
+  try {
+    return JSON.parse(texto) as CheckpointMeta;
+  } catch {
+    throw new RawCaptureError("captura_corrupta", `checkpoint ilegible en ${coldDir}`);
+  }
 }
 
 /* ------------------------------------------------------------------ copia fría */

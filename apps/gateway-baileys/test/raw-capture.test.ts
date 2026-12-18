@@ -16,6 +16,8 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BufferJSON } from "@whiskeysockets/baileys";
+import { createHash } from "node:crypto";
+import { escribirCheckpoint, ultimoCheckpoint } from "../src/raw-capture";
 import {
   CAPTURE_FILE_NAME,
   CaptureWriter,
@@ -364,5 +366,104 @@ describe("copia fría", () => {
     const error = await copiaFria({ source: dir, coldRoot: path.join(root, "cold"), name: NAME }).catch((e: unknown) => e);
     expect((error as RawCaptureError).code).toBe("origen_no_completo");
     expect(existsSync(path.join(root, "cold", NAME))).toBe(false);
+  });
+});
+
+describe("prefijo, cierre con operador y checkpoints", () => {
+  const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+  it("prefijo devuelve bytes, último seq y sha256 del fichero en ese momento", async () => {
+    const dir = path.join(tempRoot(), NAME);
+    const writer = await CaptureWriter.open({ dir, sessionId: "gw-test", name: NAME, logger: makeLogger() });
+    for (const [event, payload] of muestra().slice(0, 3)) writer.record(event, payload);
+    const prefijo = await writer.prefijo();
+    const contenido = readFileSync(path.join(dir, CAPTURE_FILE_NAME));
+    expect(prefijo.bytes).toBe(contenido.length);
+    expect(prefijo.lastSeq).toBe(3);
+    expect(prefijo.sha256).toBe(sha(contenido));
+    await writer.close();
+  });
+
+  it("complete(closedBy) deja el operador en el manifiesto", async () => {
+    const dir = path.join(tempRoot(), NAME);
+    const writer = await CaptureWriter.open({ dir, sessionId: "gw-test", name: NAME, logger: makeLogger() });
+    writer.record("chats.delete", [JID]);
+    const manifest = await writer.complete("operador-x");
+    expect(manifest.closedBy).toBe("operador-x");
+    await expect(readCaptureManifest(dir)).resolves.toMatchObject({ status: "complete", closedBy: "operador-x" });
+  });
+
+  it("escribirCheckpoint crea un segmento de solo lectura con sha256 correcto y metadatos", async () => {
+    const root = tempRoot();
+    const dir = path.join(root, NAME);
+    const cold = path.join(root, "cold", `${NAME}.checkpoints`);
+    const writer = await CaptureWriter.open({ dir, sessionId: "gw-test", name: NAME, logger: makeLogger() });
+    for (const [event, payload] of muestra().slice(0, 4)) writer.record(event, payload);
+    const prefijo = await writer.prefijo();
+    const origen = path.join(dir, CAPTURE_FILE_NAME);
+    const contenido = readFileSync(origen);
+
+    const meta = await escribirCheckpoint({
+      source: origen,
+      coldDir: cold,
+      fromBytes: 0,
+      toBytes: prefijo.bytes,
+      fromSeq: 0,
+      toSeq: prefijo.lastSeq,
+      prefixSha256: prefijo.sha256,
+    });
+
+    expect(meta.index).toBe(1);
+    expect(meta.toSeq).toBe(4);
+    expect(meta.records).toBe(4);
+    expect(readFileSync(path.join(cold, "0001.jsonl")).equals(contenido)).toBe(true);
+    expect(meta.segmentSha256).toBe(sha(contenido));
+    expect(meta.prefixSha256).toBe(sha(contenido));
+    expect(statSync(path.join(cold, "0001.jsonl")).mode & 0o777).toBe(0o444);
+    expect(statSync(path.join(cold, "0001.json")).mode & 0o777).toBe(0o444);
+    await writer.close();
+  });
+
+  it("escribirCheckpoint nunca sobrescribe: un segmento existente se respeta y el nuevo usa el índice siguiente", async () => {
+    const root = tempRoot();
+    const dir = path.join(root, NAME);
+    const cold = path.join(root, "cold", `${NAME}.checkpoints`);
+    mkdirSync(cold, { recursive: true });
+    writeFileSync(path.join(cold, "0001.jsonl"), "NO TOCAR\n");
+    const writer = await CaptureWriter.open({ dir, sessionId: "gw-test", name: NAME, logger: makeLogger() });
+    writer.record("chats.delete", [JID]);
+    const prefijo = await writer.prefijo();
+
+    const meta = await escribirCheckpoint({
+      source: path.join(dir, CAPTURE_FILE_NAME),
+      coldDir: cold,
+      fromBytes: 0,
+      toBytes: prefijo.bytes,
+      fromSeq: 0,
+      toSeq: prefijo.lastSeq,
+      prefixSha256: prefijo.sha256,
+    });
+    expect(meta.index).toBe(2);
+    expect(readFileSync(path.join(cold, "0001.jsonl"), "utf8")).toBe("NO TOCAR\n");
+    await writer.close();
+  });
+
+  it("ultimoCheckpoint devuelve el de índice más alto, o null si no hay ninguno", async () => {
+    const root = tempRoot();
+    const cold = path.join(root, "cold");
+    expect(await ultimoCheckpoint(cold)).toBeNull();
+    const dir = path.join(root, NAME);
+    const writer = await CaptureWriter.open({ dir, sessionId: "gw-test", name: NAME, logger: makeLogger() });
+    writer.record("chats.delete", [JID]);
+    const prefijo = await writer.prefijo();
+    const origen = path.join(dir, CAPTURE_FILE_NAME);
+    const primero = await escribirCheckpoint({ source: origen, coldDir: cold, fromBytes: 0, toBytes: prefijo.bytes, fromSeq: 0, toSeq: 1, prefixSha256: prefijo.sha256 });
+    writer.record("chats.delete", [JID]);
+    const prefijo2 = await writer.prefijo();
+    const segundo = await escribirCheckpoint({ source: origen, coldDir: cold, fromBytes: primero.toBytes, toBytes: prefijo2.bytes, fromSeq: 1, toSeq: 2, prefixSha256: prefijo2.sha256 });
+    const ultimo = await ultimoCheckpoint(cold);
+    expect(ultimo?.index).toBe(2);
+    expect(ultimo?.segmentSha256).toBe(segundo.segmentSha256);
+    await writer.close();
   });
 });

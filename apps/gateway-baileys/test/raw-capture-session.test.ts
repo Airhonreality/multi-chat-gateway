@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -7,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaileysEvent } from "@whiskeysockets/baileys";
 import {
   CAPTURE_FILE_NAME,
+  CLOSE_REQUEST_FILE,
+  CLOSE_RESULT_FILE,
   MANIFEST_FILE_NAME,
   assertCaptureLocation,
   decodeRecordLine,
@@ -25,6 +28,7 @@ const VINCULADO = { me: { id: `${JID.split("@")[0]}:1@s.whatsapp.net` } };
 /** Fecha local fija: el nombre de la carpeta es 2026-12-18-primera-conexion. */
 const AHORA = () => new Date(2026, 11, 18, 12, 0, 0);
 const NOMBRE = "2026-12-18-primera-conexion";
+const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 /** Todos los nombres del mapa de eventos de Baileys (si cambia la librería, el typecheck avisa). */
 const EVENTOS_BAILEYS: Record<BaileysEvent, true> = {
@@ -91,13 +95,18 @@ function makeLogger() {
   return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 }
 
+const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Sondeo de peticiones cada 20 ms; checkpoints fuera del alcance salvo que la prueba los pida. */
 function sesion(root: string, logger = makeLogger(), extra: Partial<ConstructorParameters<typeof RawCaptureSession>[0]> = {}) {
   return new RawCaptureSession({
     sessionId: "gw-test",
     env: { MCG_CAPTURE_DIR: path.join(root, "captures"), MCG_CAPTURE_COLD_DIR: path.join(root, "cold") },
     logger,
-    quietMs: 80,
     now: AHORA,
+    pollMs: 20,
+    checkpointMs: 600_000,
+    checkpointEvery: 1_000_000,
     ...extra,
   });
 }
@@ -132,8 +141,7 @@ describe("ubicación de la captura frente al repo", () => {
   function repoTemporal(ignorar: string | null) {
     const repo = path.join(makeRoot(), "repo");
     mkdirSync(repo, { recursive: true });
-    const init = spawnSync("git", ["init", "-q", repo]);
-    expect(init.status).toBe(0);
+    expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
     if (ignorar !== null) writeFileSync(path.join(repo, ".gitignore"), `${ignorar}\n`);
     return repo;
   }
@@ -167,8 +175,7 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
     await session.close();
 
     const dir = path.join(root, "captures", NOMBRE);
-    const manifest = await readCaptureManifest(dir);
-    expect(manifest).toMatchObject({ status: "in_progress", totalRecords: 2, sessionId: "gw-test" });
+    expect(await readCaptureManifest(dir)).toMatchObject({ status: "in_progress", totalRecords: 2, sessionId: "gw-test" });
     expect(lineas(dir).map((r) => r.event)).toEqual(["connection.update", "creds.update"]);
     expect(logger.error).not.toHaveBeenCalled();
   });
@@ -184,7 +191,7 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
     expect(existsSync(path.join(root, "captures"))).toBe(false);
   });
 
-  it("al vincularse, sigue grabando la sincronización posterior y completa tras el silencio con copia fría", async () => {
+  it("(a) con silencio prolongado tras el vínculo NO se completa: sigue en curso y sin copia final", async () => {
     const root = makeRoot();
     const session = sesion(root);
     const socket = new EventEmitter();
@@ -192,18 +199,120 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
     socket.emit("connection.update", { qr: "x" });
     socket.emit("creds.update", VINCULADO);
     socket.emit("messaging-history.set", { chats: [{ id: JID }], messages: [], isLatest: true });
-    await session.finished;
+    await esperar(1500);
 
     const dir = path.join(root, "captures", NOMBRE);
+    expect(session.state).toBe("capturing");
+    expect(lineas(dir)).toHaveLength(3);
+    expect(await readCaptureManifest(dir)).toMatchObject({ status: "in_progress" });
+    expect(existsSync(path.join(root, "cold", NOMBRE))).toBe(false);
+    await session.close();
+  });
+
+  it("(c) cierre explícito: copia final verificada, marcada completa y con el operador", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { qr: "x" });
+    socket.emit("creds.update", VINCULADO);
+    socket.emit("messaging-history.set", { chats: [{ id: JID }], messages: [], isLatest: true });
+
+    const cierre = await session.capturaClose("operador-prueba");
+    expect(cierre).toMatchObject({ estado: "sellada" });
+    const dir = path.join(root, "captures", NOMBRE);
     const manifest = await readCaptureManifest(dir);
-    expect(manifest).toMatchObject({ status: "complete", totalRecords: 3 });
-    expect(lineas(dir).map((r) => r.event)).toEqual(["connection.update", "creds.update", "messaging-history.set"]);
+    expect(manifest).toMatchObject({ status: "complete", totalRecords: 3, closedBy: "operador-prueba" });
 
     const destino = path.join(root, "cold", NOMBRE);
-    expect(readdirSync(destino).sort()).toEqual([CAPTURE_FILE_NAME, MANIFEST_FILE_NAME].sort());
     expect(await sha256File(path.join(destino, CAPTURE_FILE_NAME))).toBe(manifest?.sha256);
     expect(statSync(path.join(destino, CAPTURE_FILE_NAME)).mode & 0o777).toBe(0o444);
+    await session.finished;
     expect(session.state).toBe("done");
+    expect((await session.capturaClose("otro")).estado).toBe("ya_sellada");
+  });
+
+  it("(c2) una petición en disco (como gateway-control.sh capture-close) se atiende y deja su resultado", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { qr: "x" });
+    socket.emit("creds.update", VINCULADO);
+
+    const raiz = path.join(root, "captures");
+    mkdirSync(raiz, { recursive: true });
+    writeFileSync(path.join(raiz, CLOSE_REQUEST_FILE), JSON.stringify({ id: "peticion-1", operador: "operador-disco" }));
+    await vi.waitFor(() => expect(existsSync(path.join(raiz, CLOSE_RESULT_FILE))).toBe(true), { timeout: 3000 });
+
+    const resultado = JSON.parse(readFileSync(path.join(raiz, CLOSE_RESULT_FILE), "utf8")) as Record<string, unknown>;
+    expect(resultado).toMatchObject({ id: "peticion-1", estado: "sellada", operador: "operador-disco" });
+    expect(existsSync(path.join(raiz, CLOSE_REQUEST_FILE))).toBe(false);
+    expect(await readCaptureManifest(path.join(raiz, NOMBRE))).toMatchObject({ status: "complete", closedBy: "operador-disco" });
+    await session.close();
+  });
+
+  it("una petición de cierre sin captura en curso responde sin_captura", async () => {
+    const root = makeRoot();
+    const session = sesion(root);
+    session.onSocket(new EventEmitter(), VINCULADO);
+    const raiz = path.join(root, "captures");
+    mkdirSync(raiz, { recursive: true });
+    writeFileSync(path.join(raiz, CLOSE_REQUEST_FILE), JSON.stringify({ id: "sin-1", operador: "op" }));
+    await vi.waitFor(() => expect(existsSync(path.join(raiz, CLOSE_RESULT_FILE))).toBe(true), { timeout: 3000 });
+    expect(JSON.parse(readFileSync(path.join(raiz, CLOSE_RESULT_FILE), "utf8"))).toMatchObject({ id: "sin-1", estado: "sin_captura" });
+    await session.close();
+  });
+
+  it("(b) checkpoint por número de eventos: segmento 0001 con el contenido y el sha256 del prefijo", async () => {
+    const root = makeRoot();
+    const session = sesion(root, makeLogger(), { checkpointEvery: 3 });
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { qr: "1" });
+    socket.emit("creds.update", { registrationId: 1 });
+    socket.emit("chats.upsert", [{ id: JID }]);
+
+    const cold = path.join(root, "cold", `${NOMBRE}.checkpoints`);
+    await vi.waitFor(() => expect(existsSync(path.join(cold, "0001.json"))).toBe(true), { timeout: 3000 });
+    const local = readFileSync(path.join(root, "captures", NOMBRE, CAPTURE_FILE_NAME));
+    const meta = JSON.parse(readFileSync(path.join(cold, "0001.json"), "utf8")) as {
+      fromBytes: number;
+      toBytes: number;
+      toSeq: number;
+      segmentSha256: string;
+      prefixSha256: string;
+    };
+    const segmento = readFileSync(path.join(cold, "0001.jsonl"));
+    expect(meta).toMatchObject({ fromBytes: 0, toSeq: 3 });
+    expect(segmento.equals(local.subarray(0, meta.toBytes))).toBe(true);
+    expect(meta.segmentSha256).toBe(sha(segmento));
+    expect(meta.prefixSha256).toBe(sha(local.subarray(0, meta.toBytes)));
+    expect(statSync(path.join(cold, "0001.jsonl")).mode & 0o777).toBe(0o444);
+    await session.close();
+  });
+
+  it("(b2) checkpoints incrementales por tiempo: cada segmento empieza donde acabó el anterior", async () => {
+    const root = makeRoot();
+    const session = sesion(root, makeLogger(), { checkpointMs: 100, checkpointEvery: 1_000_000 });
+    const socket = new EventEmitter();
+    session.onSocket(socket, SIN_VINCULO);
+    socket.emit("connection.update", { qr: "1" });
+    socket.emit("creds.update", { registrationId: 1 });
+
+    const cold = path.join(root, "cold", `${NOMBRE}.checkpoints`);
+    await vi.waitFor(() => expect(existsSync(path.join(cold, "0001.json"))).toBe(true), { timeout: 3000 });
+    socket.emit("chats.upsert", [{ id: JID }]);
+    await vi.waitFor(() => expect(existsSync(path.join(cold, "0002.json"))).toBe(true), { timeout: 3000 });
+
+    const meta1 = JSON.parse(readFileSync(path.join(cold, "0001.json"), "utf8")) as { toBytes: number; toSeq: number };
+    const meta2 = JSON.parse(readFileSync(path.join(cold, "0002.json"), "utf8")) as { fromBytes: number; fromSeq: number; toBytes: number };
+    expect(meta2.fromBytes).toBe(meta1.toBytes);
+    expect(meta2.fromSeq).toBe(meta1.toSeq);
+    const unidos = Buffer.concat([readFileSync(path.join(cold, "0001.jsonl")), readFileSync(path.join(cold, "0002.jsonl"))]);
+    const local = readFileSync(path.join(root, "captures", NOMBRE, CAPTURE_FILE_NAME));
+    expect(unidos.equals(local.subarray(0, meta2.toBytes))).toBe(true);
+    await session.close();
   });
 
   it("reinicio durante el primer vínculo: reanuda la misma carpeta, no crea otra", async () => {
@@ -227,7 +336,7 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
     expect(await readCaptureManifest(dir)).toMatchObject({ status: "in_progress", totalRecords: 3 });
   });
 
-  it("reinicio tras vincularse: retoma la captura en curso y la completa por silencio", async () => {
+  it("reinicio tras vincularse: retoma la captura en curso y se completa con el cierre explícito", async () => {
     const root = makeRoot();
     const primera = sesion(root);
     const socket1 = new EventEmitter();
@@ -239,13 +348,15 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
     const socket2 = new EventEmitter();
     segunda.onSocket(socket2, VINCULADO);
     socket2.emit("messaging-history.set", { chats: [], messages: [], isLatest: false });
-    await segunda.finished;
+    const cierre = await segunda.capturaClose("prueba-reinicio");
 
     const dir = path.join(root, "captures", NOMBRE);
+    expect(cierre).toMatchObject({ estado: "sellada" });
     expect(readdirSync(path.join(root, "captures"))).toEqual([NOMBRE]);
     expect(lineas(dir).map((r) => r.seq)).toEqual([1, 2]);
-    expect(await readCaptureManifest(dir)).toMatchObject({ status: "complete", totalRecords: 2 });
+    expect(await readCaptureManifest(dir)).toMatchObject({ status: "complete", totalRecords: 2, closedBy: "prueba-reinicio" });
     expect(existsSync(path.join(root, "cold", NOMBRE, MANIFEST_FILE_NAME))).toBe(true);
+    await segunda.close();
   });
 
   it("una reconexión (socket nuevo) sigue escribiendo en la misma captura", async () => {
@@ -270,7 +381,7 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
     const socket1 = new EventEmitter();
     primera.onSocket(socket1, SIN_VINCULO);
     socket1.emit("creds.update", VINCULADO);
-    await primera.finished;
+    await primera.capturaClose("prueba");
     const manifestPrimera = await readCaptureManifest(path.join(root, "captures", NOMBRE));
 
     const segunda = sesion(root);
@@ -328,8 +439,7 @@ describe("cobertura de eventos", () => {
     await session.close();
 
     const dir = path.join(root, "captures", NOMBRE);
-    const grabados = lineas(dir).map((r) => r.event);
-    expect(grabados).toEqual([...nombres, "evento.nuevo.de.baileys"]);
+    expect(lineas(dir).map((r) => r.event)).toEqual([...nombres, "evento.nuevo.de.baileys"]);
     expect(nombres).toHaveLength(34);
   });
 });

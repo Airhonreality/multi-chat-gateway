@@ -11,6 +11,7 @@ import {
   type WAMessageKey,
 } from "@whiskeysockets/baileys";
 import { logger } from "./logger";
+import { loggerParaBaileys } from "./baileys-logger";
 import type { CaptureSource, CredsLike } from "./raw-capture";
 import { InfraError } from "./protocol";
 import { resolveSendJid } from "./history/identity";
@@ -202,6 +203,8 @@ export class BaileysClient {
       markOnlineOnConnect: false,
       // Sin esto Baileys solo envía los mensajes recientes en la sincronización inicial.
       syncFullHistory: this.syncFullHistory,
+      // El stream:error 515 (reinicio tras vincular) no es un error: ver src/baileys-logger.ts.
+      logger: loggerParaBaileys(logger.child({ class: "baileys" })),
       ...(this.waVersion !== undefined ? { version: this.waVersion } : {}),
     });
     this.socket = sock;

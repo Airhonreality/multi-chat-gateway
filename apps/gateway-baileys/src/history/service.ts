@@ -455,8 +455,15 @@ export class HistoryService {
     }
   }
 
+  /**
+   * Encola el backfill de un chat pendiente con cursor. Mientras una sincronización de historial está en curso
+   * (sync_started sin sync_complete) no se adelanta: lo hará markSyncComplete. Si WhatsApp nunca manda sincronización
+   * (accountSyncCounter > 0 al reconectar, sin sync_started), el primer mensaje realtime con clave ancla el chat y su
+   * backfill arranca aquí; así el historial se recupera sin QR.
+   */
   private enqueueBackfillIfPending(jid: string): void {
-    if (this.store.getMeta("sync_complete") !== "1") return;
+    const syncInProgress = this.store.getMeta("sync_started") !== null && this.store.getMeta("sync_complete") !== "1";
+    if (syncInProgress) return;
     const chat = this.store.getChat(jid);
     if (chat && chat.state === "pending" && chat.oldestKey !== null) {
       this.store.enqueue("backfill_chat", `backfill|${jid}`, { chatJid: jid } satisfies BackfillPayload, this.now());

@@ -167,6 +167,17 @@ describe("HistoryService: backfill por chat", () => {
     expect(h.net.fetchOlder).not.toHaveBeenCalled();
     expect(h.store.getChat(CONTACT)?.state).toBe("complete");
   });
+
+  it("sin sincronización de historial (store vacío): un mensaje realtime recibido ancla el chat y encola su backfill", async () => {
+    const h = makeHarness();
+    h.service.captureRealtime(waMessage({ id: "R1", seconds: 1000, message: { conversation: "hola en vivo" } }));
+
+    const chat = h.store.getChat(CONTACT);
+    expect(chat?.oldestTs).toBe(1000);
+    expect(chat?.oldestKey).not.toBeNull();
+    expect(JSON.parse(chat?.oldestKey ?? "{}")).toMatchObject({ id: "R1", fromMe: false });
+    expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).not.toBeNull();
+  });
 });
 
 describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {

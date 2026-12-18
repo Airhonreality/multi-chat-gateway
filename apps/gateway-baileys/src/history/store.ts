@@ -132,8 +132,16 @@ function toChat(row: Row): ChatRow {
 export class HistoryStore {
   private readonly db: DatabaseSync;
 
-  /** `file` = ":memory:" para tests. */
-  constructor(file: string) {
+  /**
+   * `file` = ":memory:" para tests. `readOnly` abre la base en solo lectura (diagnóstico y `--dry-run`): no
+   * cambia el modo WAL, no aplica el esquema ni las migraciones, y SQLite rechaza cualquier escritura.
+   */
+  constructor(file: string, options: { readOnly?: boolean } = {}) {
+    if (options.readOnly) {
+      this.db = new DatabaseSync(file, { readOnly: true });
+      this.db.exec("PRAGMA busy_timeout = 5000;");
+      return;
+    }
     if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
@@ -255,6 +263,27 @@ export class HistoryStore {
         "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE status = 'dead'",
       )
       .run(now);
+    return Number(result.changes);
+  }
+
+  /** Medios ya hechos (`done`) con id >= `desde`: lo que `requeueMediaDoneFrom` volvería a pendiente. */
+  countMediaDoneFrom(desde: number): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM history_queue WHERE status = 'done' AND kind = 'media' AND id >= ?")
+      .get(desde) as Row;
+    return Number(row.n);
+  }
+
+  /**
+   * Vuelve a pendiente los medios hechos con id >= `desde`, sin contar intentos: el carril de medios los procesa
+   * de nuevo con el código actual. Un solo UPDATE (atómico). Solo toca `done` de tipo medio. Devuelve cuántos cambió.
+   */
+  requeueMediaDoneFrom(desde: number, now: number): number {
+    const result = this.db
+      .prepare(
+        "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE status = 'done' AND kind = 'media' AND id >= ?",
+      )
+      .run(now, desde);
     return Number(result.changes);
   }
 

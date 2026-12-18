@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Gateway } from "../src/gateway";
 import { esEstado, type IncomingMessage } from "../src/socket";
 import type { BaileysClient } from "../src/socket";
+import { CONTACT, makeHarness, syncBatch, waMessage } from "./helpers";
 
 function setup() {
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -55,5 +56,27 @@ describe("filtro de estados (status@broadcast)", () => {
     expect(core.postInbound).toHaveBeenCalledTimes(1);
     expect(core.postInbound).toHaveBeenCalledWith(expect.objectContaining({ externalContactId: "34600111222@s.whatsapp.net", providerMessageId: "M1" }));
     expect(gateway.estadosOmitidos).toBe(0);
+  });
+});
+
+describe("captura de historial: los estados no son chats", () => {
+  it("un chat status@broadcast no crea entrada en el historial ni en la cola, ni sus mensajes", async () => {
+    const h = makeHarness();
+    h.service.captureSync(
+      syncBatch({
+        chats: [{ id: "status@broadcast", name: "Estados" }, { id: CONTACT, name: "Ana" }],
+        messages: [
+          waMessage({ id: "E1", jid: "status@broadcast", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } }),
+          waMessage({ id: "E2", jid: "status@broadcast", message: { conversation: "hola" } }),
+        ],
+        isLatest: true,
+      }),
+    );
+    await h.service.drain();
+
+    expect(h.store.getChat("status@broadcast")).toBeNull();
+    expect(h.store.chatCounts().total).toBe(1);
+    expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 0, dead: 0 });
+    expect(h.core.posted).toHaveLength(0);
   });
 });

@@ -10,7 +10,7 @@ import type {
 } from "@agency/contracts";
 import type { HistoryConfig } from "../config";
 import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
-import { SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
+import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, type MapContext } from "./mapper";
 import { RateGuard } from "./rate-guard";
@@ -337,11 +337,14 @@ export class HistoryService {
     if (!this.deps.config.enabled && !isOnDemand) return;
     if (this.store.getMeta("sync_started") === null) this.store.setMeta("sync_started", String(this.now()));
 
+    // Los estados (status@broadcast) no son chats: ni chat, ni cola, ni progreso (ver esEstado).
     for (const chat of batch.chats) {
+      if (esEstado(chat.id)) continue;
       const kind = chat.id.endsWith("@g.us") ? "group" : "individual";
       this.store.ensureChat(chat.id, kind, chat.name ?? null);
     }
     for (const message of batch.messages) {
+      if (esEstado(message.key.remoteJid)) continue;
       this.enqueueMessage(message, "history");
       this.deliverResend(message);
     }

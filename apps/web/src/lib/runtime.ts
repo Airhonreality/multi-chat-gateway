@@ -3,6 +3,7 @@ import { createLiveContainer, parseMasterKey, resolveDbDriver, type LiveContaine
 import { bootMock, MOCK_AI_CONFIG, type MockContainer } from "@agency/mock";
 import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
 import { createMediaStorage } from "@agency/media-storage";
+import { startVoiceNoteWorkerFromEnv } from "@/lib/transcription/voice-note-worker";
 import { attachHistoryPorts, ensureLocalMediaSecret } from "./history/attach";
 import { createHistoryPorts } from "./history/wiring";
 
@@ -65,7 +66,10 @@ async function buildRuntime(): Promise<AppRuntime> {
     });
     // Historial: puertos conectados a la base y al almacenamiento de medios (MEDIA_STORAGE, por defecto fs).
     ensureLocalMediaSecret();
-    attachHistoryPorts(container, createHistoryPorts({ container, storage: createMediaStorage(process.env) }));
+    const mediaStorage = createMediaStorage(process.env);
+    attachHistoryPorts(container, createHistoryPorts({ container, storage: mediaStorage }));
+    // Transcripción de notas de voz (historial y tiempo real). Desactivada salvo VOICE_TRANSCRIPTION=whisperx.
+    startVoiceNoteWorkerFromEnv(container, mediaStorage, process.env);
     // La instalación pendiente NO crea ningún propietario aquí. El propietario lo crea solo el flujo
     // de instalación: /setup (apps/web/src/app/setup) o el lanzador (scripts/launcher + launcher-bootstrap.ts),
     // que pide correo y contraseña al operador. Sin credenciales por defecto en el código.

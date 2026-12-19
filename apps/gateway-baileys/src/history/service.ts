@@ -592,9 +592,13 @@ export class HistoryService {
     // La respuesta ya está correlacionada con nuestra petición por sessionId. WhatsApp puede devolver los
     // mensajes con el número de teléfono aunque pidamos el @lid: no se filtra por identificador. El cursor del
     // chat pedido avanza con el mensaje más antiguo de la respuesta; si no, el chat parecería estancado.
-    const own = messages.filter((m) => messageSeconds(m) > 0 && !m.key.fromMe);
-    if (own.length > 0) {
-      const oldest = own.reduce((a, b) => (messageSeconds(b) < messageSeconds(a) ? b : a));
+    // Con cursor entrante, el avance usa solo mensajes entrantes (regla de siempre). Con cursor propio (chat sin
+    // ancla entrante, grupo B), la respuesta puede traer solo mensajes propios: el avance usa el más antiguo de
+    // cualquier dirección. Si no avanza, el chat se cierra igual (sin bucles).
+    const cursorPropio = (JSON.parse(chat.oldestKey) as WAMessageKey).fromMe === true;
+    const avanzables = messages.filter((m) => messageSeconds(m) > 0 && (cursorPropio || !m.key.fromMe));
+    if (avanzables.length > 0) {
+      const oldest = avanzables.reduce((a, b) => (messageSeconds(b) < messageSeconds(a) ? b : a));
       const seconds = messageSeconds(oldest);
       store.advanceCursor(
         chatJid,
@@ -603,7 +607,7 @@ export class HistoryService {
       );
     }
     const after = store.getChat(chatJid);
-    if (own.length === 0 || after === null || after.oldestKey === before) {
+    if (avanzables.length === 0 || after === null || after.oldestKey === before) {
       this.markChatState(chatJid, "complete");
       store.complete(item.id);
       this.deps.logger.info({ chatJid }, "history.chat_complete");

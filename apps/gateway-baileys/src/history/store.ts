@@ -43,6 +43,14 @@ export interface ChatRow {
 }
 
 /** Resumen de la cola por chat (ver messageIndex). `newestId` es el id de WhatsApp del mensaje hecho más reciente. */
+/** Chat del grupo B con su ancla propia (mensaje saliente más antiguo, en segundos). Ver ownAnchorCandidates. */
+export interface OwnAnchorCandidate {
+  readonly jid: string;
+  /** Clave JSON del cursor (fromMe verdadero), igual que la que guarda advanceCursor. */
+  readonly keyJson: string;
+  readonly ts: number;
+}
+
 export interface MessageIndexEntry {
   unsettled: number;
   expected: number;
@@ -398,6 +406,59 @@ export class HistoryStore {
     if (!this.isUnwalkedChat(jid)) return false;
     const encolado = this.enqueue("backfill_chat", `backfill|${jid}`, { chatJid: jid } satisfies BackfillPayloadShape, now);
     if (!encolado) return false;
+    this.setChatState(jid, "pending");
+    return true;
+  }
+
+  /**
+   * Chats cerrados sin cursor cuyo historial local es solo de mensajes propios (salientes), con su ancla propia: el
+   * elemento propio más antiguo (id y segundos). Son el grupo B: nunca tuvieron ancla entrante, así que no se
+   * recorrieron. Solo lectura.
+   */
+  ownAnchorCandidates(): OwnAnchorCandidate[] {
+    const sinCursor = new Set(
+      (this.db.prepare("SELECT jid FROM history_chats WHERE state = 'complete' AND oldest_key IS NULL").all() as Array<{ jid: string }>).map((r) => r.jid),
+    );
+    const porChat = new Map<string, { propios: number; entrantes: number; masAntiguo: { id: string; ms: number } | null }>();
+    const filas = this.db
+      .prepare("SELECT natural_key AS naturalKey, payload FROM history_queue WHERE kind IN ('message', 'media')")
+      .all() as Array<{ naturalKey: string; payload: string }>;
+    for (const fila of filas) {
+      const jid = fila.naturalKey.split("|")[0] ?? "";
+      if (!sinCursor.has(jid)) continue;
+      const evento = (JSON.parse(fila.payload) as { event?: { direction?: string; providerMessageId?: string; occurredAt?: string } }).event ?? {};
+      const acumulado = porChat.get(jid) ?? { propios: 0, entrantes: 0, masAntiguo: null };
+      porChat.set(jid, acumulado);
+      if (evento.direction !== "outbound") {
+        acumulado.entrantes += 1;
+        continue;
+      }
+      acumulado.propios += 1;
+      const ms = Date.parse(evento.occurredAt ?? "");
+      if (typeof evento.providerMessageId !== "string" || !Number.isFinite(ms) || ms <= 0) continue;
+      if (acumulado.masAntiguo === null || ms < acumulado.masAntiguo.ms) acumulado.masAntiguo = { id: evento.providerMessageId, ms };
+    }
+    const candidatos: OwnAnchorCandidate[] = [];
+    for (const [jid, datos] of porChat) {
+      if (datos.entrantes > 0 || datos.propios === 0 || datos.masAntiguo === null) continue;
+      candidatos.push({
+        jid,
+        keyJson: JSON.stringify({ remoteJid: jid, fromMe: true, id: datos.masAntiguo.id }),
+        ts: Math.floor(datos.masAntiguo.ms / 1000),
+      });
+    }
+    return candidatos.sort((a, b) => a.jid.localeCompare(b.jid));
+  }
+
+  /**
+   * Reabre un chat del grupo B con su ancla propia: fija el cursor (solo si el chat sigue sin cursor), encola su
+   * backfill y pasa a `pending`. Devuelve true si lo reabrió. No toca chats con cursor ni con backfill.
+   */
+  reopenOwnAnchored(jid: string, keyJson: string, ts: number, now: number): boolean {
+    const chat = this.getChat(jid);
+    if (!chat || chat.state !== "complete" || chat.oldestKey !== null || this.itemByKey(`backfill|${jid}`) !== null) return false;
+    this.advanceCursor(jid, keyJson, ts);
+    this.enqueue("backfill_chat", `backfill|${jid}`, { chatJid: jid } satisfies BackfillPayloadShape, now);
     this.setChatState(jid, "pending");
     return true;
   }

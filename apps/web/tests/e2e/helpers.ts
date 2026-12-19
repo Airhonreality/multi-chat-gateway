@@ -71,6 +71,8 @@ export const E2E_SERVERS = {
   // en orden, así que no puede compartirse con las pruebas funcionales en paralelo.
   capturaEnvioFallido: e2eUrl(3006),
   capturaEnvioDesconocido: e2eUrl(3007),
+  // Subida local de medios grandes (ver media-local-tamano.spec.ts): servidor con MEDIA_HMAC_SECRET.
+  mediaLocal: e2eUrl(3013),
   // Rol operador (MOCK_SESSION_ROLE): debe recibir 403 en acciones de admin.
   operador: e2eUrl(3008),
   // DATA_MODE=live con variables ficticias: sin adaptador de sesion, toda ruta protegida responde 401.

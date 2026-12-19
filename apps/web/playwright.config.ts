@@ -64,6 +64,8 @@ const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | nul
   { key: "ventanaCerrada", scenario: "ventana-cerrada" },
   { key: "capturaEnvioFallido", scenario: "envio-fallido" },
   { key: "capturaEnvioDesconocido", scenario: "envio-desconocido" },
+  // Subida local con firma: el cuerpo de un medio de 13 MB debe llegar completo (media-local-tamano.spec.ts).
+  { key: "mediaLocal", scenario: null, env: { MEDIA_HMAC_SECRET: "prueba-no-real-media-hmac-secreto-0123456789" } },
   { key: "operador", scenario: null, env: { MOCK_SESSION_ROLE: "operador" } },
   { key: "livePg", scenario: null, env: LIVE_PG_ENV },
   { key: "setupPg", scenario: null, env: SETUP_PG_ENV },

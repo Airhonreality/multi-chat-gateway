@@ -25,5 +25,8 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // La subida de medios (/api/media-local/) queda fuera del proxy: el proxy de Next almacena en búfer solo 10 MB
+  // (proxyClientMaxBodySize, por defecto) y un medio mayor llegaba truncado. La ruta comprueba la firma y el tamaño
+  // (LOCAL_MEDIA_MAX_BYTES) por su cuenta. Subir el límite global dejaría bufferear hasta ese tope en todas las rutas.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/media-local/).*)"],
 };

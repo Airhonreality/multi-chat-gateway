@@ -3,7 +3,7 @@ import { conversationRowMatcher } from "./helpers";
 
 /**
  * CRM (E11) en DATA_MODE=mock, servidor base. Flujo T5 de E4: encontrar un cliente con Cmd+K y
- * mover su etapa. Cambio de flujo aprobado: requiere revisión de E4 (docs/decisions/e11-crm.md).
+ * mover su etapa. Cambio de flujo aprobado: requiere revisión de E4 (docs/archivo/e11-crm.md).
  * Datos: Raquel Fernández está en Lead; Pablo Díez, en En produccion (fixtures de packages/mock).
  * Cada prueba que muta usa su propio contacto y el servidor base no comparte estado con otras pruebas
  * que muevan etapas.

@@ -5,7 +5,7 @@ import type { VectorIndexPort } from "@agency/core";
  * texto produce siempre el mismo vector y el mismo orden de resultados. NO es un modelo de
  * embeddings: no captura sinónimos ni semántica. Los rasgos son tokens completos (peso 1) y
  * trigramas de cada token (peso 0,5), lo que da cierta tolerancia a erratas.
- * El proveedor real (y HNSW en PostgreSQL) queda fuera de esta etapa; ver docs/decisions/e10-fuentes.md.
+ * El proveedor real (y HNSW en PostgreSQL) queda fuera de esta etapa; ver docs/archivo/e10-fuentes.md.
  */
 
 function fnv1a(text: string, seed: number): number {

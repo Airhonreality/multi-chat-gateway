@@ -13,6 +13,8 @@
     "setup:keys": "tsx scripts/setup-keys.ts",
     "setup:instance": "tsx scripts/setup-instance.ts",
     "dev-org:ensure": "tsx apps/web/scripts/ensure-dev-org.ts",
+    "names:export": "tsx apps/web/scripts/exportar-nombres-gateway.ts",
+    "names:normalize": "tsx apps/web/scripts/normalizar-nombres.ts",
     "setup:hooks": "git config core.hooksPath .githooks",
     "secrets:rotate-master": "tsx scripts/rotate-master-key.ts",
     "dev": "pnpm --filter web dev",

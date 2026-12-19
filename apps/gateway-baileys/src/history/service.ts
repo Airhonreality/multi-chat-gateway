@@ -521,6 +521,11 @@ export class HistoryService {
     const chat = this.store.getChat(jid);
     if (chat && chat.state === "pending" && chat.oldestKey !== null) {
       this.store.enqueue("backfill_chat", `backfill|${jid}`, { chatJid: jid } satisfies BackfillPayload, this.now());
+      return;
+    }
+    // Un chat cerrado sin cursor (regla A) que recibe su primer ancla nunca se recorrió: se reabre para hacerlo.
+    if (this.store.reopenUnwalkedChat(jid, this.now())) {
+      this.deps.logger.info({ jid: maskJid(jid) }, "history.backfill_reopened_with_anchor");
     }
   }
 

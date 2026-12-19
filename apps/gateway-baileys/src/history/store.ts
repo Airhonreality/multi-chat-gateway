@@ -382,6 +382,27 @@ export class HistoryStore {
   }
 
   /**
+   * Chat cerrado como `complete` (regla A: la sincronización terminó sin ancla) que luego recibió un ancla entrante
+   * (cursor) y nunca tuvo elemento de backfill: su recorrido nunca corrió. Es la condición que decide la reapertura.
+   */
+  isUnwalkedChat(jid: string): boolean {
+    const chat = this.getChat(jid);
+    return chat !== null && chat.state === "complete" && chat.oldestKey !== null && this.itemByKey(`backfill|${jid}`) === null;
+  }
+
+  /**
+   * Reabre un chat que nunca se recorrió (ver isUnwalkedChat): pasa a `pending` y se encola su backfill. Devuelve true
+   * si lo reabrió.
+   */
+  reopenUnwalkedChat(jid: string, now: number): boolean {
+    if (!this.isUnwalkedChat(jid)) return false;
+    const encolado = this.enqueue("backfill_chat", `backfill|${jid}`, { chatJid: jid } satisfies BackfillPayloadShape, now);
+    if (!encolado) return false;
+    this.setChatState(jid, "pending");
+    return true;
+  }
+
+  /**
    * Reabre un chat para que se vuelva a importar: sus mensajes y medios ya hechos vuelven a pendiente
    * (la ingesta es idempotente por id de WhatsApp, así que no duplica), su elemento de backfill vuelve a
    * pendiente con el cursor original y el chat pasa a pendiente. No borra nada. Devuelve elementos reencolados.

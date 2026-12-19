@@ -19,41 +19,56 @@ function fetchQueResponde(cuerpo: string, status = 200) {
   return { fetchImpl, llamadas };
 }
 
+const TOKEN = "k".repeat(43);
+
 describe("consultarQrDelGateway", () => {
-  it("lee el QR pendiente del gateway en GET /api/gateway/qr, sin caché", async () => {
+  it("lee el QR pendiente del gateway en GET /api/gateway/qr, sin caché, con el token como Bearer", async () => {
     const { fetchImpl, llamadas } = fetchQueResponde(JSON.stringify({ qr: "2@texto-de-prueba" }));
-    const respuesta = await consultarQrDelGateway("http://127.0.0.1:8080/", { fetchImpl });
+    const respuesta = await consultarQrDelGateway("http://127.0.0.1:8080/", { fetchImpl, token: TOKEN });
     expect(respuesta).toEqual({ alcanzable: true, qr: "2@texto-de-prueba" });
     expect(llamadas).toHaveLength(1);
     expect(llamadas[0].url).toBe("http://127.0.0.1:8080/api/gateway/qr");
     expect(llamadas[0].init?.cache).toBe("no-store");
     expect(llamadas[0].init?.signal).toBeDefined();
+    expect(new Headers(llamadas[0].init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("sin token no pregunta al gateway (respondería 401) y no queda alcanzable", async () => {
+    const { fetchImpl, llamadas } = fetchQueResponde(JSON.stringify({ qr: "2@x" }));
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl, token: null })).toEqual({ alcanzable: false });
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl })).toEqual({ alcanzable: false });
+    expect(llamadas).toHaveLength(0);
+  });
+
+  it("token incorrecto o ausente en el gateway (401): no alcanzable y sin QR", async () => {
+    const { fetchImpl } = fetchQueResponde(JSON.stringify({ error: "no_autorizado" }), 401);
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl, token: TOKEN })).toEqual({ alcanzable: false });
   });
 
   it("gateway alcanzable sin QR pendiente (conectado o sin emparejar): qr null", async () => {
     const { fetchImpl } = fetchQueResponde(JSON.stringify({ qr: "" }));
-    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl })).toEqual({ alcanzable: true, qr: null });
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl, token: TOKEN })).toEqual({ alcanzable: true, qr: null });
   });
 
   it("respuesta que no es 200: no alcanzable", async () => {
     const { fetchImpl } = fetchQueResponde(JSON.stringify({ qr: "2@x" }), 503);
-    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl })).toEqual({ alcanzable: false });
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl, token: TOKEN })).toEqual({ alcanzable: false });
   });
 
   it("cuerpo que no es { qr: texto } (otro servicio en el puerto): no alcanzable", async () => {
-    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl: fetchQueResponde("<html></html>").fetchImpl })).toEqual({
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl: fetchQueResponde("<html></html>").fetchImpl, token: TOKEN })).toEqual({
       alcanzable: false,
     });
-    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl: fetchQueResponde(JSON.stringify({ otro: 1 })).fetchImpl })).toEqual({
-      alcanzable: false,
-    });
+    expect(
+      await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl: fetchQueResponde(JSON.stringify({ otro: 1 })).fetchImpl, token: TOKEN }),
+    ).toEqual({ alcanzable: false });
   });
 
   it("conexión rehusada o tiempo agotado: no alcanzable, sin lanzar", async () => {
     const fetchImpl = (async () => {
       throw new TypeError("fetch failed");
     }) as unknown as typeof fetch;
-    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl })).toEqual({ alcanzable: false });
+    expect(await consultarQrDelGateway("http://127.0.0.1:8080", { fetchImpl, token: TOKEN })).toEqual({ alcanzable: false });
   });
 });
 

@@ -3,6 +3,7 @@
  * GET /api/gateway/qr devuelve el QR que tiene pendiente de escaneo en este momento. Si el gateway no responde
  * (caído o en otro equipo), el respaldo es el último evento gateway.qr persistido en la base, con su hora, y solo
  * vale si el gateway sigue vivo y el QR no ha caducado. El registro en memoria del proceso web no decide el QR.
+ * La ruta del QR exige el token del gateway (qr-token.ts) como Bearer; sin token no se pregunta.
  */
 
 /** Dirección del gateway local (puerto por defecto del gateway). Se cambia con MCG_GATEWAY_URL. */
@@ -25,17 +26,20 @@ export function urlDelGateway(env: Readonly<Record<string, string | undefined>>)
 }
 
 /**
- * Pregunta al gateway por su QR pendiente. Cualquier fallo (conexión rehusada, tiempo agotado, código distinto de
- * 200, cuerpo que no es `{ qr: texto }`) cuenta como no alcanzable: nunca lanza.
+ * Pregunta al gateway por su QR pendiente, con el token del gateway como Bearer. Sin token no se pregunta: el gateway
+ * respondería 401. Cualquier fallo (conexión rehusada, tiempo agotado, 401 o código distinto de 200, cuerpo que no es
+ * `{ qr: texto }`) cuenta como no alcanzable: nunca lanza.
  */
 export async function consultarQrDelGateway(
   baseUrl: string,
-  opciones: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+  opciones: { fetchImpl?: typeof fetch; timeoutMs?: number; token?: string | null } = {},
 ): Promise<RespuestaGatewayQr> {
+  if (!opciones.token) return { alcanzable: false };
   const fetchImpl = opciones.fetchImpl ?? fetch;
   try {
     const respuesta = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/api/gateway/qr`, {
       cache: "no-store",
+      headers: { authorization: `Bearer ${opciones.token}` },
       signal: AbortSignal.timeout(opciones.timeoutMs ?? TIMEOUT_CONSULTA_MS),
     });
     if (!respuesta.ok) return { alcanzable: false };

@@ -265,7 +265,7 @@ describe("medio antiguo reencolado", () => {
     await h.service.drain();
 
     expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
-    expect(h.net.downloadMedia).toHaveBeenCalledTimes(2);
+    expect(h.net.downloadMedia).not.toHaveBeenCalled();
     expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
       type: "media",
       media: { objectKey: null, unavailableReason: "fuera_de_retencion" },

@@ -185,7 +185,7 @@ export function waMessage(params: {
       ...(params.participant ? { participant: params.participant } : {}),
       ...(params.remoteJidAlt ? { remoteJidAlt: params.remoteJidAlt } : {}),
     },
-    messageTimestamp: params.seconds ?? 1_700_000_000,
+    messageTimestamp: params.seconds ?? 1_750_000_000 - 3_600,
     ...(params.pushName ? { pushName: params.pushName } : {}),
     ...(params.stubType !== undefined ? { messageStubType: params.stubType } : {}),
     ...(params.stubParams ? { messageStubParameters: params.stubParams } : {}),

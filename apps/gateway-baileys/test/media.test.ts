@@ -252,6 +252,70 @@ describe("medio antiguo tras la cola", () => {
   });
 });
 
+describe("medio fuera de la ventana de retención: se cierra sin descargar", () => {
+  const AHORA_S = 1_750_000_000;
+  const DIA_S = 86_400;
+  const imagen = (id: string, seconds: number, url?: string) => {
+    const m = waMessage({ id, seconds, message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } });
+    if (url !== undefined) (m.message!.imageMessage as Record<string, unknown>).url = url;
+    return m;
+  };
+
+  it("un medio de más de 30 días no llama a descargar aunque la red falle sin código, y queda fuera_de_retencion", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockRejectedValue(new Error("fetch failed"));
+
+    h.service.captureSync(syncBatch({ messages: [imagen("VIEJO-RED", AHORA_S - 228 * DIA_S)] }));
+    await h.service.drain();
+
+    expect(h.net.downloadMedia).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
+      type: "media",
+      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+    });
+    expect(h.store.queueCounts()).toMatchObject({ pending: 0, dead: 0 });
+  });
+
+  it("un medio de 228 días con url genérico (web.whatsapp.net) se cierra igual, sin descargar ni reintentar", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockRejectedValue(new Error("fetch failed"));
+
+    h.service.captureSync(syncBatch({ messages: [imagen("VIEJO-GENERICO", AHORA_S - 228 * DIA_S, "https://web.whatsapp.net")] }));
+    await h.service.drain();
+
+    expect(h.net.downloadMedia).not.toHaveBeenCalled();
+    expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
+      type: "media",
+      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+    });
+    expect(h.store.queueCounts()).toMatchObject({ pending: 0, dead: 0 });
+  });
+
+  it("un medio reciente con fetch failed sigue reintentándose (regresión): no se cierra ni pasa a dead", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockRejectedValue(new Error("fetch failed"));
+
+    h.service.captureSync(syncBatch({ messages: [imagen("RECIENTE-RED", AHORA_S - 3_600)] }));
+    await h.service.drain();
+
+    expect(h.net.downloadMedia).toHaveBeenCalled();
+    expect(h.core.posted.some((e) => e.content.type === "media" && e.content.media.unavailableReason === "fuera_de_retencion")).toBe(false);
+    expect(h.store.queueCounts()).toMatchObject({ pending: 1, dead: 0 });
+  });
+
+  it("un medio reciente con url genérico no se da por sin URL: se intenta descargar (decisión fijada por prueba)", async () => {
+    const h = makeHarness();
+    h.net.downloadMedia.mockRejectedValue(new Error("fetch failed"));
+
+    h.service.captureSync(syncBatch({ messages: [imagen("RECIENTE-GENERICO", AHORA_S - 3_600, "https://web.whatsapp.net")] }));
+    await h.service.drain();
+
+    expect(h.net.downloadMedia).toHaveBeenCalled();
+    expect(h.core.posted.some((e) => e.content.type === "media" && e.content.media.unavailableReason === "sin_url_en_historial")).toBe(false);
+  });
+});
+
 describe("medio que agota sus intentos", () => {
   it("se publica como no disponible con motivo: el mensaje no queda pendiente para siempre", async () => {
     const h = makeHarness();

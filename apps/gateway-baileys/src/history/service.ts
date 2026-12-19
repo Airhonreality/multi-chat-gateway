@@ -780,6 +780,14 @@ export class HistoryService {
       return;
     }
 
+    // Fuera de la ventana de retención WhatsApp ya no sirve el medio y el teléfono puede no tenerlo: se cierra antes de
+    // descargar, sin red, sin reintentos y sin reenvío. Ni un fallo de red ni un código de caducidad lo cambian. La
+    // ventana (beyondMediaRetention) no cambia: dentro de ella el medio sí se intenta.
+    if (this.beyondMediaRetention(raw)) {
+      await this.cerrarSinMedio(item, payload.event, "fuera_de_retencion");
+      return;
+    }
+
     let bytes: Buffer | null = null;
     let unavailableReason: string | null = null;
     try {
@@ -790,24 +798,18 @@ export class HistoryService {
       // Errores sin código HTTP son de red: se reintentan en lugar de dar el medio por perdido.
       if (status === undefined || !MEDIA_EXPIRED_STATUSES.has(status)) throw error;
 
-      // Fuera de la ventana de retención WhatsApp ya no sirve la URL y el teléfono puede no tenerlo: no hay reenvío
-      // que esperar. Se da por no disponible al instante, en lugar de pagar GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS.
-      if (this.beyondMediaRetention(raw)) {
-        unavailableReason = "fuera_de_retencion";
-      } else {
-        const resent = await this.requestResend(raw);
-        if (resent) {
-          try {
-            bytes = await this.descargar(resent);
-          } catch (retryError) {
-            // Un fallo de infraestructura (p. ej. tiempo límite) no es que el medio falte: se reintenta.
-            if (retryError instanceof InfraError) throw retryError;
-            if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
-            this.deps.logger.warn({ id: raw.key.id, error: errorMessage(retryError) }, "history.media_unavailable_after_resend");
-          }
+      const resent = await this.requestResend(raw);
+      if (resent) {
+        try {
+          bytes = await this.descargar(resent);
+        } catch (retryError) {
+          // Un fallo de infraestructura (p. ej. tiempo límite) no es que el medio falte: se reintenta.
+          if (retryError instanceof InfraError) throw retryError;
+          if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
+          this.deps.logger.warn({ id: raw.key.id, error: errorMessage(retryError) }, "history.media_unavailable_after_resend");
         }
-        if (bytes === null) unavailableReason = resent ? "expirado_en_whatsapp" : "telefono_sin_medio";
       }
+      if (bytes === null) unavailableReason = resent ? "expirado_en_whatsapp" : "telefono_sin_medio";
     }
 
     if (bytes !== null && bytes.length > this.deps.config.maxMediaBytes) {

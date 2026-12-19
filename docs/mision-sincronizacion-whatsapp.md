@@ -244,6 +244,9 @@ Causa del desfase de (d) y (e): el proceso web arrancó a las 09:43:59 y ejecuta
 - Temporales y copias de trabajo en ~/.cache/mcg-work/, nunca en /tmp.
 - Commits locales en español con la línea `Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>`. Sin push.
 - El árbol de trabajo tiene cambios ajenos sin commitear. Cada commit incluye solo los hunks propios.
+- Número de prueba autorizado para envíos y recepciones: 3126314409 (JID 573126314409@s.whatsapp.net). Lo indica el usuario el 2026-12-19. Fuera de la propia cuenta, el único destino permitido es este número.
+
+- Sub-agentes: ninguno borra directorios compartidos (informes/, logs/, docs/). Solo borran sus propios ficheros (D23).
 
 ## Registro de decisiones
 

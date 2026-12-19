@@ -2,7 +2,7 @@
 
 Documento de estado del director técnico. Se actualiza al cerrar cada fase.
 
-> **Estado del diseño:** la estrategia (`docs/estrategia-sincronizacion-determinista.md`) es un borrador pendiente de diseño y aprobación del usuario. Hasta entonces, este documento recoge el histórico y las cifras, y no define el plan de trabajo.
+> **Estado del diseño:** la estrategia del 2026-12-18 (`docs/archivo/estrategia-sincronizacion-determinista.md`) está archivada. Desde el 2026-12-19 el plan de trabajo es la misión pegada por el usuario (fases F1 a F6, criterios C1 a C10, decisiones D1 a D13); este documento recoge el estado y las cifras.
 
 ## Objetivo
 

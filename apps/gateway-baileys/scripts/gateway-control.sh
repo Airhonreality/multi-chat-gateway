@@ -120,6 +120,15 @@ cmd_run() {
   registrar run "$MCG_OPERATOR" ok "pid=$$"
   cd "$ROOT" || return 1
   export GATEWAY_DATA_DIR="${GATEWAY_DATA_DIR:-$ROOT/apps/gateway-baileys/data}"
+  # Raíz de capturas fijada para la vinculación en curso (D19). Si el entorno no la define, se usa la del fichero,
+  # para que cualquier arranque (también el de la app web) reanude la misma captura y no la antigua.
+  if [[ -z "${MCG_CAPTURE_DIR:-}" && -s "$GATEWAY_DATA_DIR/captura-raiz" ]]; then
+    export MCG_CAPTURE_DIR="$(cat "$GATEWAY_DATA_DIR/captura-raiz")"
+  fi
+  # La carpeta fría se indexa por nombre de captura: se aísla igual que la raíz (la de 01:16 ya tiene un checkpoint).
+  if [[ -z "${MCG_CAPTURE_COLD_DIR:-}" && -s "$GATEWAY_DATA_DIR/captura-fria" ]]; then
+    export MCG_CAPTURE_COLD_DIR="$(cat "$GATEWAY_DATA_DIR/captura-fria")"
+  fi
   # A partir de aquí la salida va al fichero del gateway. El descriptor 9 (lock) sigue abierto en el proceso.
   exec >>"$LOG_GATEWAY" 2>&1 </dev/null
   exec bash -c "$START_CMD"

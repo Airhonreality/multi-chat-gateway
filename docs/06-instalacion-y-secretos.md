@@ -225,6 +225,18 @@ La sesión de WhatsApp se guarda cifrada en el disco del gateway. Si se pierde e
 - Los envíos pendientes se conservan en el outbox y se reanudan al volver el gateway. Los que ya tenían resultado desconocido siguen la regla de no reenvío automático (ver `03-mensajeria.md`).
 - El uso de un canal no oficial puede llevar a restricciones de la cuenta de WhatsApp. Se recomienda un número dedicado.
 
+### 5.5 Token de la ruta del QR (`qr-token`)
+
+`GET /api/gateway/qr` entrega el QR de vinculación de WhatsApp, que equivale a una credencial de vinculación. Por eso exige `Authorization: Bearer <token>`. Sin cabecera, o con otro valor, responde `401` y no entrega nada. Si el gateway no tiene token (no pudo escribirlo), responde `503`.
+
+- **Quién lo genera:** el gateway, en cada arranque (256 bits aleatorios). No se imprime ni se registra en los logs.
+- **Dónde está:** `qr-token` dentro de la carpeta de datos del gateway (`GATEWAY_DATA_DIR`; por defecto `apps/gateway-baileys/data`), con permisos `0600`.
+- **Quién lo lee:** la web, de esa misma carpeta. Usa `MCG_GATEWAY_DATA_DIR` si está definida y, si no, `apps/gateway-baileys/data` del repo (`MCG_REPO_DIR`). No hay variable nueva que configurar.
+- **Sin fichero o con permisos más abiertos que `0600`:** la web no pregunta al gateway y usa el último QR guardado en la base, con la misma caducidad de siempre.
+- **Rotación:** el token cambia en cada arranque del gateway. La web lee el fichero en cada consulta, así que no necesita reiniciarse para seguir al gateway nuevo.
+- **Gateway en otro equipo** (`MCG_GATEWAY_URL` apuntando a otra máquina): la web no puede leer ese fichero, así que no obtiene el QR en vivo y usa el respaldo de la base. El QR en vivo a un gateway remoto no está implementado.
+- **Alcance:** el token protege frente a peticiones sin el secreto y frente a otros usuarios del sistema. No protege frente a un proceso que corra con el mismo usuario, que puede leer el fichero.
+
 ---
 
 ## 6. Reglas del repositorio

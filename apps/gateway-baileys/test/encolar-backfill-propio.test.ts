@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HistoryStore } from "../src/history/store";
-import { encolarBackfillPropio } from "../scripts/encolar-backfill-propio";
+import { encolarBackfillPropio, leerArgumentosPropio } from "../scripts/encolar-backfill-propio";
 
 // Bases de prueba fuera del repo y de /tmp (regla del proyecto): ~/.cache/mcg-work/encolar-backfill-propio-test/<run>/.
 const RAIZ = path.join(os.homedir(), ".cache", "mcg-work", "encolar-backfill-propio-test");
@@ -66,7 +66,7 @@ describe("encolar backfill de chats con ancla propia (grupo B)", () => {
 
     const resultado = encolarBackfillPropio({ file, dryRun: true });
 
-    expect(resultado).toEqual({ dryRun: true, elegibles: 2, reabiertos: 0, porPrefijo: { "3EB0": 1, otro: 1 } });
+    expect(resultado).toEqual({ dryRun: true, elegibles: 2, lote: 2, reabiertos: 0, ultimoId: "q@s.whatsapp.net", porPrefijo: { "3EB0": 1, otro: 1 } });
     const lectura = new HistoryStore(file, { readOnly: true });
     expect(lectura.getChat("p@s.whatsapp.net")).toMatchObject({ state: "complete", oldestKey: null });
     expect(lectura.itemByKey("backfill|p@s.whatsapp.net")).toBeNull();
@@ -79,7 +79,7 @@ describe("encolar backfill de chats con ancla propia (grupo B)", () => {
 
     const resultado = encolarBackfillPropio({ file, dryRun: false, now: AHORA });
 
-    expect(resultado).toEqual({ dryRun: false, elegibles: 2, reabiertos: 2, porPrefijo: { "3EB0": 1, otro: 1 } });
+    expect(resultado).toEqual({ dryRun: false, elegibles: 2, lote: 2, reabiertos: 2, ultimoId: "q@s.whatsapp.net", porPrefijo: { "3EB0": 1, otro: 1 } });
     const lectura = new HistoryStore(file, { readOnly: true });
     const p = lectura.getChat("p@s.whatsapp.net");
     expect(p).toMatchObject({ state: "pending", oldestTs: 1000 });
@@ -110,5 +110,99 @@ describe("encolar backfill de chats con ancla propia (grupo B)", () => {
     const file = path.join(carpeta, "no-existe.sqlite");
     expect(() => encolarBackfillPropio({ file, dryRun: true })).toThrow(/no existe la base/);
     expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
+/** Grupo B de n chats (JIDs ficticios c001..cNNN), cada uno con un solo mensaje propio y sin cursor. */
+function jidDe(i: number): string {
+  return `c${String(i).padStart(3, "0")}@s.whatsapp.net`;
+}
+
+function baseGrupoB(n: number): { file: string } {
+  const file = path.join(carpeta, `historial-${(contador += 1)}.sqlite`);
+  const store = new HistoryStore(file);
+  for (let i = 1; i <= n; i += 1) {
+    store.ensureChat(jidDe(i), "individual", null);
+    store.setChatState(jidDe(i), "complete");
+    elemento(store, jidDe(i), "message", `G${i}`, "outbound", SEG - 10_000 + i);
+  }
+  store.close();
+  return { file };
+}
+
+/** Números (1-based) de los chats del grupo B que están en pending, es decir, reabiertos. */
+function reabiertosEn(file: string, n: number): string[] {
+  const lectura = new HistoryStore(file, { readOnly: true });
+  try {
+    const reabiertos: string[] = [];
+    for (let i = 1; i <= n; i += 1) {
+      if (lectura.getChat(jidDe(i))?.state === "pending") reabiertos.push(jidDe(i));
+    }
+    return reabiertos;
+  } finally {
+    lectura.close();
+  }
+}
+
+describe("encolar backfill del grupo B por lotes (--limite y --desde)", () => {
+  it("con 282 elegibles y --limite 50, el dry-run muestra el lote y su último id, y no escribe", () => {
+    const { file } = baseGrupoB(282);
+
+    const resultado = encolarBackfillPropio({ file, dryRun: true, limite: 50 });
+
+    expect(resultado).toMatchObject({ elegibles: 282, lote: 50, reabiertos: 0, ultimoId: jidDe(50) });
+    expect(reabiertosEn(file, 282)).toEqual([]);
+  });
+
+  it("--limite 50 reabre exactamente los 50 primeros en orden ascendente por id de chat", () => {
+    const { file } = baseGrupoB(282);
+
+    expect(encolarBackfillPropio({ file, dryRun: false, now: AHORA, limite: 50 })).toMatchObject({ elegibles: 282, lote: 50, reabiertos: 50 });
+    expect(reabiertosEn(file, 282)).toEqual(Array.from({ length: 50 }, (_, k) => jidDe(k + 1)));
+  });
+
+  it("--desde con el último id del lote reabre los siguientes 50, sin repetir ninguno", () => {
+    const { file } = baseGrupoB(282);
+    encolarBackfillPropio({ file, dryRun: false, now: AHORA, limite: 50 });
+    const ultimo = jidDe(50);
+
+    expect(encolarBackfillPropio({ file, dryRun: true, limite: 50, desde: ultimo })).toMatchObject({ lote: 50, reabiertos: 0, ultimoId: jidDe(100) });
+    expect(encolarBackfillPropio({ file, dryRun: false, now: AHORA, limite: 50, desde: ultimo })).toMatchObject({ lote: 50, reabiertos: 50 });
+    expect(reabiertosEn(file, 282)).toEqual(Array.from({ length: 100 }, (_, k) => jidDe(k + 1)));
+  });
+
+  it("recorriendo lotes de 50 hasta agotar el grupo, cada chat se reabre una sola vez", () => {
+    const { file } = baseGrupoB(282);
+    const tamanos: number[] = [];
+    let reabiertos = 0;
+    let desde: string | undefined;
+    for (let vuelta = 0; vuelta < 20; vuelta += 1) {
+      const resultado = encolarBackfillPropio({ file, dryRun: false, now: AHORA, limite: 50, desde });
+      if (resultado.lote === 0) break;
+      tamanos.push(resultado.lote);
+      reabiertos += resultado.reabiertos;
+      desde = resultado.ultimoId ?? undefined;
+    }
+
+    expect(tamanos).toEqual([50, 50, 50, 50, 50, 32]);
+    expect(reabiertos).toBe(282);
+    expect(reabiertosEn(file, 282)).toHaveLength(282);
+  });
+
+  it("sin --limite, el lote es todo lo elegible después de --desde", () => {
+    const { file } = baseGrupoB(10);
+
+    expect(encolarBackfillPropio({ file, dryRun: true, desde: jidDe(4) })).toMatchObject({ elegibles: 10, lote: 6, ultimoId: jidDe(10) });
+  });
+
+  it("rechaza --limite que no sea un entero positivo y --desde que no parezca un JID", () => {
+    expect(() => leerArgumentosPropio(["--db", "x.sqlite", "--limite", "0"])).toThrow(/--limite/);
+    expect(() => leerArgumentosPropio(["--db", "x.sqlite", "--limite", "abc"])).toThrow(/--limite/);
+    expect(() => leerArgumentosPropio(["--db", "x.sqlite", "--desde", "sin-arroba"])).toThrow(/--desde/);
+    expect(leerArgumentosPropio(["--db", "x.sqlite", "--limite", "50", "--desde", "c050@s.whatsapp.net", "--dry-run"])).toMatchObject({
+      limite: 50,
+      desde: "c050@s.whatsapp.net",
+      dryRun: true,
+    });
   });
 });

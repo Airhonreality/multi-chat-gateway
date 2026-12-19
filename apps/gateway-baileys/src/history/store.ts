@@ -447,7 +447,8 @@ export class HistoryStore {
         ts: Math.floor(datos.masAntiguo.ms / 1000),
       });
     }
-    return candidatos.sort((a, b) => a.jid.localeCompare(b.jid));
+    // Orden estable por id de chat (comparación por código, no por locale): los lotes no dependen del entorno.
+    return candidatos.sort((a, b) => (a.jid < b.jid ? -1 : a.jid > b.jid ? 1 : 0));
   }
 
   /**

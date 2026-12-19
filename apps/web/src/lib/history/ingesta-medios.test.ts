@@ -122,4 +122,26 @@ describe("ingesta de historial: el medio resuelto llega a la base en el duplicad
     expect(await contenidoGuardado()).toMatchObject({ objectKey: null, unavailableReason: "telefono_sin_medio" });
     expect((await container.client.db.select().from(messages)).length).toBe(1);
   });
+
+  it("un motivo genérico guardado (error_descarga) se sustituye en la base por sin_url_en_historial", async () => {
+    const ports = createHistoryPorts({ container, storage: SIN_MEDIOS });
+
+    await ports.ingestHistoryEvent({ organizationId: orgId, channelId, event: evento(orgId, channelId, {}) });
+    await ports.ingestHistoryEvent({
+      organizationId: orgId,
+      channelId,
+      event: evento(orgId, channelId, { unavailableReason: "error_descarga" }),
+    });
+    expect(await contenidoGuardado()).toMatchObject({ objectKey: null, unavailableReason: "error_descarga" });
+
+    const res = await ports.ingestHistoryEvent({
+      organizationId: orgId,
+      channelId,
+      event: evento(orgId, channelId, { unavailableReason: "sin_url_en_historial" }),
+    });
+
+    expect(res).toMatchObject({ ok: true, duplicate: true });
+    expect(await contenidoGuardado()).toMatchObject({ objectKey: null, unavailableReason: "sin_url_en_historial" });
+    expect((await container.client.db.select().from(messages)).length).toBe(1);
+  });
 });

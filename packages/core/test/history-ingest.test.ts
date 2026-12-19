@@ -457,3 +457,64 @@ describe("ingestHistoryEvent: un medio pendiente se completa con su versión res
     expect(media.media.objectKey).toBe(objectKey);
   });
 });
+
+describe("ingestHistoryEvent: un motivo genérico se sustituye por uno más preciso", () => {
+  const objectKey = `media/${ORG}/${"c".repeat(64)}`;
+
+  it("un duplicado con sin_url_en_historial sustituye al motivo genérico error_descarga", async () => {
+    const { ports, deps } = setup();
+    const pendiente = unwrap(await ingest(deps, historyEvent({ providerMessageId: "VO-1", content: medio({}) })));
+    unwrap(await ingest(deps, historyEvent({ providerMessageId: "VO-1", content: medio({ unavailableReason: "error_descarga" }) })));
+
+    const res = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "VO-1", content: medio({ unavailableReason: "sin_url_en_historial" }) })),
+    );
+
+    expect(res).toMatchObject({ messageId: pendiente.messageId, isDuplicate: true, patched: true });
+    const media = (await ports.messages.findById(pendiente.messageId, ORG))?.content as { media: { unavailableReason: string | null } };
+    expect(media.media.unavailableReason).toBe("sin_url_en_historial");
+  });
+
+  it("un duplicado con el objeto resuelto sustituye al motivo genérico error_descarga", async () => {
+    const { ports, deps } = setup();
+    const guardado = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "VO-2", content: medio({ unavailableReason: "error_descarga" }) })),
+    );
+
+    const res = unwrap(await ingest(deps, historyEvent({ providerMessageId: "VO-2", content: medio({ objectKey }) })));
+
+    expect(res).toMatchObject({ messageId: guardado.messageId, patched: true });
+    const media = (await ports.messages.findById(guardado.messageId, ORG))?.content as { media: { objectKey: string | null } };
+    expect(media.media.objectKey).toBe(objectKey);
+  });
+
+  it("no_disponible, el motivo genérico de respaldo del gateway, también se sustituye", async () => {
+    const { ports, deps } = setup();
+    const guardado = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "VO-3", content: medio({ unavailableReason: "no_disponible" }) })),
+    );
+
+    const res = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "VO-3", content: medio({ unavailableReason: "telefono_sin_medio" }) })),
+    );
+
+    expect(res).toMatchObject({ messageId: guardado.messageId, patched: true });
+    const media = (await ports.messages.findById(guardado.messageId, ORG))?.content as { media: { unavailableReason: string | null } };
+    expect(media.media.unavailableReason).toBe("telefono_sin_medio");
+  });
+
+  it("control: un motivo preciso guardado no se sustituye por el genérico error_descarga", async () => {
+    const { ports, deps } = setup();
+    const guardado = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "VO-4", content: medio({ unavailableReason: "sin_url_en_historial" }) })),
+    );
+
+    const repetido = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "VO-4", content: medio({ unavailableReason: "error_descarga" }) })),
+    );
+
+    expect(repetido).toMatchObject({ messageId: guardado.messageId, patched: false });
+    const media = (await ports.messages.findById(guardado.messageId, ORG))?.content as { media: { unavailableReason: string | null } };
+    expect(media.media.unavailableReason).toBe("sin_url_en_historial");
+  });
+});

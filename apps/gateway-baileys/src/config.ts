@@ -28,7 +28,10 @@ import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type S
  *                                         Por defecto: false (se pide con el JID tal como llegó).
  *                                         Sin respaldo medido: ver docs/ux-review/experimentos/2026-12-15-identidad-lid-pn.md.
  *
- * Emparejamiento (D1):
+ * Alta por código de dispositivo (ADR-017): sin configuración ni GATEWAY_PAIRING_CODE, el gateway pide un código a
+ *                         APP_URL, lo imprime y espera a que se apruebe en Canales. GATEWAY_DEVICE_PAIRING=false lo desactiva.
+ *
+ * Emparejamiento (D1), camino antiguo que se mantiene por compatibilidad:
  * - GATEWAY_PAIRING_CODE  Código de un solo uso generado en Canales. Al arrancar, si no hay configuración
  *                         guardada, el gateway lo canjea y guarda <GATEWAY_DATA_DIR>/gateway.json (0600, cifrado
  *                         con una clave ligada a este equipo; ver pairing.ts). Un código usado no se persiste.

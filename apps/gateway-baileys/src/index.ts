@@ -11,13 +11,19 @@ import { HistoryService } from "./history/service";
 import { createFetchUploader } from "./history/media";
 import { takeProbeCommand } from "./history/probe";
 import { ensurePaired } from "./pairing";
+import { ensureDevicePaired } from "./device-pairing";
 import { RawCaptureSession } from "./raw-capture-session";
 import { crearApagado } from "./apagado";
 import { prepararTokenQr } from "./qr-token";
 
 async function main(): Promise<void> {
-  const paired = await ensurePaired(process.env, process.env.GATEWAY_DATA_DIR ?? "./data");
+  const dataDir = process.env.GATEWAY_DATA_DIR ?? "./data";
+  const paired = await ensurePaired(process.env, dataDir);
   if (paired === "paired") logger.info({}, "gateway.paired");
+  // Sin configuración ni código legado: el alta es por código de dispositivo (ADR-017). Espera a la aprobación.
+  if (paired === "none" && (await ensureDevicePaired(process.env, dataDir)) === "device-paired") {
+    logger.info({}, "gateway.device_paired");
+  }
   const config = loadConfig();
   const vault = new SessionVault(config.sessionDir, config.sessionFile, config.encryptionKey);
   const client = new BaileysClient(config.sessionDir, vault, {}, config.history.enabled, () => store.isEmpty());

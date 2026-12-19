@@ -102,7 +102,7 @@ function parseStoredConfig(json: string): StoredGatewayConfig | null {
 }
 
 /** Escribe la configuración cifrada con permisos 0600. */
-function writeStoredConfig(dataDir: string, stored: StoredGatewayConfig): void {
+export function writeStoredConfig(dataDir: string, stored: StoredGatewayConfig): void {
   fs.mkdirSync(dataDir, { recursive: true });
   const file = storedConfigPath(dataDir);
   fs.writeFileSync(file, encrypt(localStoreKey(), JSON.stringify(stored)), { mode: 0o600 });

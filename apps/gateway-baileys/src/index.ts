@@ -13,6 +13,7 @@ import { takeProbeCommand } from "./history/probe";
 import { ensurePaired } from "./pairing";
 import { RawCaptureSession } from "./raw-capture-session";
 import { crearApagado } from "./apagado";
+import { prepararTokenQr } from "./qr-token";
 
 async function main(): Promise<void> {
   const paired = await ensurePaired(process.env, process.env.GATEWAY_DATA_DIR ?? "./data");
@@ -51,7 +52,10 @@ async function main(): Promise<void> {
   }, 2_000);
   probeTimer.unref();
 
-  const server = createServer(gateway, { controlToken: config.controlToken, history });
+  // Token de la ruta del QR: secreto nuevo en cada arranque, escrito 0600 en la carpeta de datos (qr-token.ts).
+  // Si no se puede escribir, esa ruta responde 503; el gateway sigue funcionando.
+  const qrToken = prepararTokenQr(config.dataDir, logger);
+  const server = createServer(gateway, { controlToken: config.controlToken, qrToken, history });
   // Sin token de control, el servidor solo escucha en loopback (plan §13.2).
   const onListening = (): void => {
     logger.info(

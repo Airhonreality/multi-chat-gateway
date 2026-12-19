@@ -5,11 +5,12 @@ import type { Gateway } from "../src/gateway";
 import { makeHarness } from "./helpers";
 
 const TOKEN = "t".repeat(40);
+const QR_TOKEN = "q".repeat(43);
 
-async function start(controlToken: string | null) {
+async function start(controlToken: string | null, qrToken: string | null = QR_TOKEN) {
   const h = makeHarness();
   const gateway = { qr: "QR-DE-PRUEBA" } as unknown as Gateway;
-  const server: http.Server = createServer(gateway, { controlToken, history: h.service });
+  const server: http.Server = createServer(gateway, { controlToken, qrToken, history: h.service });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
@@ -93,10 +94,55 @@ describe("servidor de control", () => {
     expect(h.service.status().paused).toBe(false);
   });
 
-  it("qr sigue igual que antes", async () => {
+  it("qr sin cabecera Authorization → 401 y no entrega el QR", async () => {
     const { server, base } = await start(TOKEN);
     running = server;
-    expect(await (await fetch(`${base}/api/gateway/qr`)).json()).toEqual({ qr: "QR-DE-PRUEBA" });
+    const response = await fetch(`${base}/api/gateway/qr`);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "no_autorizado" });
+  });
+
+  it("qr con token incorrecto, prefijo, longitud distinta o sin esquema Bearer → 401", async () => {
+    const { server, base } = await start(TOKEN);
+    running = server;
+    const cabeceras = [
+      { authorization: `Bearer ${"x".repeat(43)}` },
+      { authorization: `Bearer ${QR_TOKEN.slice(0, 20)}` },
+      { authorization: `Bearer ${QR_TOKEN}x` },
+      { authorization: QR_TOKEN },
+      { authorization: "Bearer " },
+    ];
+    for (const headers of cabeceras) {
+      const response = await fetch(`${base}/api/gateway/qr`, { headers });
+      expect(response.status).toBe(401);
+      expect(await response.text()).not.toContain("QR-DE-PRUEBA");
+    }
+  });
+
+  it("el token de control no abre la ruta del QR (son secretos distintos)", async () => {
+    const { server, base } = await start(TOKEN);
+    running = server;
+    const response = await fetch(`${base}/api/gateway/qr`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect(response.status).toBe(401);
+  });
+
+  it("qr con token correcto devuelve el QR", async () => {
+    const { server, base } = await start(TOKEN);
+    running = server;
+    const response = await fetch(`${base}/api/gateway/qr`, { headers: { authorization: `Bearer ${QR_TOKEN}` } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ qr: "QR-DE-PRUEBA" });
+  });
+
+  it("sin token del QR configurado la ruta responde 503 y no entrega el QR, ni con cabecera", async () => {
+    const { server, base } = await start(TOKEN, null);
+    running = server;
+    const sinCabecera = await fetch(`${base}/api/gateway/qr`);
+    expect(sinCabecera.status).toBe(503);
+    expect(await sinCabecera.json()).toEqual({ error: "qr_no_configurado" });
+    const conCabecera = await fetch(`${base}/api/gateway/qr`, { headers: { authorization: `Bearer ${QR_TOKEN}` } });
+    expect(conCabecera.status).toBe(503);
+    expect(await conCabecera.text()).not.toContain("QR-DE-PRUEBA");
   });
 
   it("comparación de tokens en tiempo constante: acepta igualdad exacta y rechaza prefijos o longitudes distintas", () => {

@@ -8,7 +8,8 @@ import type { HistoryService } from "./history/service";
  * Servidor HTTP local del gateway.
  *
  * - GET /health: sin autenticación.
- * - GET /api/gateway/qr: estado del QR (sin cambios respecto a la versión anterior).
+ * - GET /api/gateway/qr: exige `Authorization: Bearer <token del QR>` (qr-token.ts). Sin cabecera o con otro token
+ *   responde 401 y no entrega el QR. Sin token del QR (no se pudo escribir) responde 503.
  * - GET /api/gateway/history/status y POST /api/gateway/history/control: exigen
  *   `Authorization: Bearer <GATEWAY_CONTROL_TOKEN>`. Sin token configurado responden 503.
  */
@@ -16,6 +17,8 @@ import type { HistoryService } from "./history/service";
 export interface ControlOptions {
   /** Token de control; null = rutas de control deshabilitadas (503). */
   controlToken: string | null;
+  /** Token de la ruta del QR; null = esa ruta responde 503 y no entrega nada. */
+  qrToken: string | null;
   history: HistoryService;
 }
 
@@ -33,6 +36,12 @@ function bearerToken(req: http.IncomingMessage): string | null {
   if (typeof header !== "string") return null;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   return match?.[1] ?? null;
+}
+
+/** Sí si la petición trae `Authorization: Bearer` con exactamente el secreto esperado. */
+function autorizado(req: http.IncomingMessage, expected: string): boolean {
+  const provided = bearerToken(req);
+  return provided !== null && tokensMatch(expected, provided);
 }
 
 function readBody(req: http.IncomingMessage): Promise<string | null> {
@@ -68,6 +77,14 @@ export function createServer(gateway: Gateway, control: ControlOptions): http.Se
     }
 
     if (req.method === "GET" && pathname === "/api/gateway/qr") {
+      if (control.qrToken === null) {
+        send(503, { error: "qr_no_configurado" });
+        return;
+      }
+      if (!autorizado(req, control.qrToken)) {
+        send(401, { error: "no_autorizado" });
+        return;
+      }
       send(200, { qr: gateway.qr });
       return;
     }
@@ -79,8 +96,7 @@ export function createServer(gateway: Gateway, control: ControlOptions): http.Se
         send(503, { error: "control_no_configurado" });
         return;
       }
-      const provided = bearerToken(req);
-      if (provided === null || !tokensMatch(control.controlToken, provided)) {
+      if (!autorizado(req, control.controlToken)) {
         send(401, { error: "no_autorizado" });
         return;
       }

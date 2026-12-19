@@ -129,6 +129,12 @@ cmd_run() {
   if [[ -z "${MCG_CAPTURE_COLD_DIR:-}" && -s "$GATEWAY_DATA_DIR/captura-fria" ]]; then
     export MCG_CAPTURE_COLD_DIR="$(cat "$GATEWAY_DATA_DIR/captura-fria")"
   fi
+  # Temporales fuera de /tmp (es RAM, D11): tsx y pnpm escriben ahí si no hay TMPDIR. Si el entorno no lo trae
+  # o apunta a /tmp, se usa la carpeta de trabajo.
+  case "${TMPDIR:-}" in
+    ""|/tmp|/tmp/*) export TMPDIR="$HOME/.cache/mcg-work/tmp" ;;
+  esac
+  mkdir -p "$TMPDIR"
   # A partir de aquí la salida va al fichero del gateway. El descriptor 9 (lock) sigue abierto en el proceso.
   exec >>"$LOG_GATEWAY" 2>&1 </dev/null
   exec bash -c "$START_CMD"
@@ -189,6 +195,13 @@ cmd_stop() {
   local i
   for ((i = 0; i < 200; i++)); do
     if ! lock_tomado; then
+      # El lock lo libera el proceso "run" al salir, pero sus hijos (pnpm y node) pueden tardar un poco más en cerrar.
+      # Se espera a que no quede ninguno: si no, start los toma por procesos sin lock y se niega a arrancar.
+      local j
+      for ((j = 0; j < 200; j++)); do
+        [[ -z "$(procesos_sin_lock)" ]] && break
+        sleep 0.1
+      done
       rm -f "$PIDFILE"
       registrar stop "$operador" ok "pid=$pid"
       echo "Gateway parado (pid $pid)."

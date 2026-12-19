@@ -76,6 +76,28 @@ Hay tres niveles. Cada uno tiene un mecanismo distinto porque resuelven problema
 
 `AI_BUDGET_USD_DAILY` (importe en USD, p. ej. `5`) es el **valor por defecto** del límite diario de IA. El valor operativo es el que se guarda en `/ajustes/ia`. La variable solo se usa si no hay presupuesto guardado; sin ella, el valor por defecto es 5 USD. Si está definida, debe ser un importe mayor que 0 (si no, la instancia no arranca).
 
+### 2.5 Transcripción de notas de voz (opcional, whisperx)
+
+Las notas de voz (historial y tiempo real) se transcriben en segundo plano con whisperx, en local y por CPU. Está **desactivada por defecto**. Las variables se leen al arrancar la web: cualquier cambio exige reiniciarla.
+
+| Variable | Descripción | Por defecto |
+|---|---|---|
+| `VOICE_TRANSCRIPTION` | Motor. Con `whisperx` se activa. Sin definir, queda desactivada y el log lo dice (`transcription.disabled`) | desactivada |
+| `WHISPERX_PYTHON` | Intérprete del entorno del CLI (`.venv/bin/python`) | `~/Agentic_Toolbox/whisperx_transcriber/.venv/bin/python` |
+| `WHISPERX_CLI` | Ruta a `whisperx_transcriber_cli.py` | `~/Agentic_Toolbox/whisperx_transcriber/whisperx_transcriber_cli.py` |
+| `WHISPERX_BIN` | Binario whisperx, si no está en el PATH del proceso web | `~/.local/bin/whisperx` si existe; si no, el PATH |
+| `WHISPERX_MODEL` | Modelo de Whisper (`tiny`, `base`, `small`, `medium`, …) | `small` |
+| `WHISPERX_LANGUAGE` | Idioma de la transcripción | `es` |
+| `WHISPERX_TIMEOUT_MS` | Tiempo máximo por nota, en milisegundos | `600000` |
+| `VOICE_TRANSCRIPTION_INTERVAL_MS` | Espera entre pasadas cuando no hay notas pendientes | `60000` |
+
+Con la instalación por defecto basta `VOICE_TRANSCRIPTION=whisperx` en `apps/web/.env.local`. Las rutas solo hacen falta si el CLI está en otro sitio. Si una ruta no existe, la transcripción queda desactivada y el log nombra la variable que falta; la app arranca igual.
+
+- **Requisitos:** `ffmpeg` en el PATH (whisperx decodifica el audio con él) y el CLI con su entorno `.venv` creado.
+- **Primera nota:** descarga el modelo (`small`, del orden de 500 MB) desde Hugging Face. El CLI se ejecuta con `--keep-cache`, así que el modelo queda en `~/.cache/whisperx_transcriber` y no se vuelve a descargar.
+- **Estado de cada nota:** `messages.content.media.transcription` con `status` `pendiente`, `transcrita` o `fallida`, más `attempts` y `lastError`. Un fallo cuenta como intento: se reintenta a 1, 5 y 30 minutos; tras el último pasa a `fallida`. `lastError` lleva el motivo real (código y mensaje), sin rutas del servidor.
+- **Sin audio:** una nota cuyo audio no está en el almacén de medios se reintenta y termina en `fallida` con el motivo; no bloquea a las demás.
+
 ### 2.4 WhatsApp Cloud API y presupuesto de IA (ola 1)
 
 Lo de nivel 1 de WhatsApp y de presupuesto se configura desde la UI. El entorno no contiene ningún secreto de WhatsApp.

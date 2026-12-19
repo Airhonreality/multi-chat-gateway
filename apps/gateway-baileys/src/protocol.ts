@@ -7,6 +7,7 @@ import type {
 } from "@agency/channel-baileys-client";
 import type {
   HistoryChatStateRequest,
+  HistoryChatStateResponse,
   HistoryEventV2,
   HistoryProgress,
   HistoryVerifyChat,
@@ -75,7 +76,7 @@ export interface HistoryCore {
   /** Comprobación de solo lectura de la base de la app para la reconciliación. Lanza si la base no responde. */
   verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]>;
   /** Informa del estado de importación de un chat al completarlo o parcializarlo. */
-  postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<void>;
+  postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse>;
 }
 
 /**
@@ -180,9 +181,9 @@ export class CoreClient implements HistoryCore {
     await this.fetchJson(CORE_PATHS.mediaAbort, { method: "POST", body });
   }
 
-  async postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<void> {
+  async postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse> {
     const body: HistoryChatStateRequest = { chatJid, state };
-    await this.fetchJson(CORE_PATHS.historyChatState, { method: "POST", body });
+    return this.fetchJson<HistoryChatStateResponse>(CORE_PATHS.historyChatState, { method: "POST", body });
   }
 
   async verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]> {

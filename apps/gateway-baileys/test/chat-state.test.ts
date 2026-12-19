@@ -53,6 +53,31 @@ describe("estado de importación por chat hacia el núcleo", () => {
     expect(h.core.postChatState).toHaveBeenCalledWith(CONTACT, "complete");
   });
 
+  it("si el núcleo responde updated:false, el estado se cuenta como sin_conversacion y no se reintenta", async () => {
+    const h = makeHarness();
+    h.core.postChatState.mockResolvedValueOnce({ updated: false, motivo: "sin_conversacion" });
+    h.service.captureSync(syncBatch({ messages: [], chats: [{ id: CONTACT, name: "Vacío" }], isLatest: true }));
+    await h.service.drain();
+    await h.service.pushProgress();
+    await h.service.pushProgress();
+    expect(h.core.postChatState).toHaveBeenCalledTimes(1);
+    expect(h.store.counter("chat_state_sin_conversacion")).toBe(1);
+  });
+
+  it("una pasada de reconciliación aplicada reenvía los estados de los chats completos (el núcleo pudo rechazar uno)", async () => {
+    const h = makeHarness();
+    h.service.captureSync(syncBatch({ messages: [], chats: [{ id: CONTACT, name: "Vacío" }], isLatest: true }));
+    await h.service.drain();
+    await h.service.pushProgress();
+    expect(h.core.postChatState).toHaveBeenCalledTimes(1);
+
+    h.core.postChatState.mockClear();
+    await h.service.reconcile("apply");
+    await h.service.pushProgress();
+
+    expect(h.core.postChatState).toHaveBeenCalledWith(CONTACT, "complete");
+  });
+
   it("si el núcleo no responde, el estado queda pendiente y se reintenta en la siguiente publicación", async () => {
     const h = makeHarness();
     h.core.postChatState.mockRejectedValueOnce(new Error("red caída"));

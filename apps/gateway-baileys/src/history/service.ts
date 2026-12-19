@@ -247,6 +247,7 @@ export class HistoryService {
     if (!this.deps.config.enabled || this.reconcileRunning) return null;
     this.reconcileRunning = true;
     try {
+      if (mode === "apply") this.reenviarEstadosDeChats();
       const summary = await reconcileChats(
         {
           store: this.store,
@@ -633,12 +634,19 @@ export class HistoryService {
     this.chatStateOutbox.set(jid, state);
   }
 
-  /** Envía al núcleo los estados pendientes. Si falla, se conservan y se reintenta en la siguiente publicación. */
+  /**
+   * Envía al núcleo los estados pendientes. Si falla, se conservan y se reintenta en la siguiente publicación. Si el
+   * núcleo responde updated:false (el chat no tiene conversación), no se reintenta: se cuenta con su causa.
+   */
   private async flushChatStates(): Promise<void> {
     for (const [jid, state] of [...this.chatStateOutbox]) {
       try {
-        await this.deps.core.postChatState(jid, state);
+        const respuesta = await this.deps.core.postChatState(jid, state);
         if (this.chatStateOutbox.get(jid) === state) this.chatStateOutbox.delete(jid);
+        if (respuesta?.updated === false) {
+          this.store.increment("chat_state_sin_conversacion");
+          this.deps.logger.warn({ chat: maskJid(jid), state, motivo: respuesta.motivo ?? null }, "history.chat_state_sin_conversacion");
+        }
       } catch (error) {
         this.deps.logger.warn({ error: errorMessage(error) }, "history.chat_state_post_failed");
         return;
@@ -1146,6 +1154,18 @@ export class HistoryService {
       this.deps.logger.warn({ error: errorMessage(error) }, "history.progress_post_failed");
     }
     await this.flushChatStates();
+  }
+
+  /**
+   * Vuelve a poner en la cola de estados los chats completos o parciales. Un estado que el núcleo rechazó (chat sin
+   * conversación en ese momento) no se reintentaba: el gateway solo envía cuando cambia. El núcleo lo aplica con
+   * idempotencia, así que reenviarlo en cada pasada aplicada corrige el estado sin efectos colaterales.
+   */
+  private reenviarEstadosDeChats(): void {
+    for (const estado of ["complete", "partial"] as const) {
+      for (const chat of this.store.chatsInState(estado)) this.chatStateOutbox.set(chat.jid, estado);
+    }
+    if (this.chatStateOutbox.size > 0) this.schedulePush();
   }
 
   /** Publicación de progreso con retraso corto para agrupar cambios seguidos. */

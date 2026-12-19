@@ -12,3 +12,4 @@ Estos documentos ya no describen el estado actual. Se conservan para consultar e
 | `ux-review-experimentos-2026-12-14-identidad-lid-pn.md` | `docs/ux-review/experimentos/2026-12-15-identidad-lid-pn.md` |
 
 Los enlaces internos de estos documentos pueden apuntar a rutas antiguas.
+| `estrategia-y-prompt-director-v3.md` | `docs/estrategia-y-prompt-director-v4.md` |

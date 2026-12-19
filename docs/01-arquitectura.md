@@ -157,14 +157,14 @@ agency-core/
 | UI y route handlers | Vercel | Edge y serverless para la interfaz |
 | Ingesta de webhooks | Vercel (respuesta < 200 ms) | Solo validar, persistir raw y encolar |
 | Pipeline de IA, envíos, sincronizaciones | Inngest (invocado desde Vercel, ejecuta pasos con sus propios tiempos) | Duración ilimitada por paso, reintentos |
-| Gateway Baileys | **Servicio Node persistente en la máquina local del cliente o en un VPS** (mismo código en ambos casos) | Socket persistente. Un teléfono Android no es opción: es un punto único de falla por suspensión y optimización de batería. La máquina local requiere que esté siempre encendida; el VPS es más estable |
+| Gateway Baileys | **Servicio Node persistente en cualquier host que lo mantenga encendido**: PC del operador, VPS o dispositivo Android con Termux. Mismo código en todos los casos (ADR-017) | Socket persistente. El tipo de host no se restringe: el proyecto es experimental y se acepta el riesgo de suspensión en Android |
 | Base de datos | Neon, de la cuenta del cliente | — |
 
 ## 7. Decisiones de arquitectura (ADR)
 
 **ADR-001 · Monorepo con capas verificadas.** Un repositorio para que los contratos y el dominio se compartan sin publicar paquetes. Las capas se verifican en CI, no por convención.
 
-**ADR-002 · Gateway de canal como servicio separado, sin puertos entrantes.** Baileys requiere un proceso de larga duración con estado de sesión; no puede vivir en funciones serverless. Eventos entrantes: HTTPS saliente del gateway hacia el Core, firmados con HMAC. Comandos de envío: canal Ably por el que el gateway se suscribe. La red del cliente no expone ningún puerto, lo que hace viable correrlo en casa sin IP fija ni túnel.
+**ADR-002 · Gateway de canal como servicio separado, sin puertos entrantes.** (El alta se resuelve por código de dispositivo, ADR-017.) Baileys requiere un proceso de larga duración con estado de sesión; no puede vivir en funciones serverless. Eventos entrantes: HTTPS saliente del gateway hacia el Core, firmados con HMAC. Comandos de envío: canal Ably por el que el gateway se suscribe. La red del cliente no expone ningún puerto, lo que hace viable correrlo en casa sin IP fija ni túnel.
 
 **ADR-003 · Canales detrás de puertos con capacidades declaradas.** Cloud API, Instagram y Baileys son adaptadores. El núcleo decide por capacidades (ventana, idempotencia, confirmación de entrega). Esto permite operar cualquier número o cuenta sin cambios en el núcleo.
 

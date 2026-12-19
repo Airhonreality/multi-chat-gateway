@@ -107,7 +107,7 @@ async function controlar(accion: "reiniciar" | "detener", env: ReturnType<typeof
     hayGateway: async () => (await hayConfiguracionGuardada(dataDir)) || existsSync(path.join(stateDir, GATEWAY_PID_FILE)),
     hayConfiguracionGuardada: () => hayConfiguracionGuardada(dataDir),
     parar: async (motivo) => {
-      const parada = await pararGatewayOrdenado(motivo, ORIGEN_TERMINAL);
+      const parada = await pararGatewayOrdenado(repoDir, motivo, ORIGEN_TERMINAL);
       if (!parada.ok) return { ok: false, error: parada.error };
       await registrar(logFile, accion, parada.pid === null ? "no había gateway en marcha" : `pid ${parada.pid}; señal SIGTERM; parada ordenada`);
       return { ok: true };
@@ -115,8 +115,8 @@ async function controlar(accion: "reiniciar" | "detener", env: ReturnType<typeof
     escribirMarca: (motivo) => escribirMarcaParadaManual(stateDir, { fecha: new Date().toISOString(), origen: ORIGEN_TERMINAL, motivo }),
     borrarMarca: () => borrarMarcaParadaManual(stateDir),
     arrancar: async () => {
-      // La salida del gateway va al mismo app.log que la de la app, porque este script termina enseguida.
-      const arranque = await lanzarGateway({ repoDir, appUrl, gatewayId: GATEWAY_ID_TERMINAL, codigo: "", salidaArchivo: logFile });
+      // Arranque por gateway-control.sh start: el script escribe la salida del gateway en gateway.log y sale enseguida.
+      const arranque = await lanzarGateway({ repoDir, appUrl, gatewayId: GATEWAY_ID_TERMINAL, codigo: "" });
       if (arranque.ok) await registrar(logFile, accion, `arranque con sesión guardada; pid ${arranque.pid}`);
       return arranque.ok ? { ok: true } : { ok: false, error: arranque.error };
     },

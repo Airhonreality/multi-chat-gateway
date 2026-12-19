@@ -6,10 +6,13 @@
 #                                   primer uso (organización, tu nombre, correo y contraseña).
 #   multichatgateway.sh --stop      Detiene la app que arrancó este lanzador.
 #   multichatgateway.sh --status    Indica si la app está en marcha.
+#   multichatgateway.sh --preparar  Solo prepara lo técnico (claves, dependencias, base). No arranca la app.
+#                                   Lo usa el instalador (instalar.sh).
 #   multichatgateway.sh --dry-run   Muestra qué haría con el estado actual. No cambia nada.
 #
 # Variables de prueba (no hacen falta en uso normal): MCG_ROOT, MCG_DATA_DIR, MCG_STATE_DIR,
-# MCG_NO_BROWSER=1, MCG_NO_WAIT=1 (no espera a Ctrl+C), MCG_STOP_AFTER=env|deps|base.
+# MCG_NO_BROWSER=1, MCG_NO_WAIT=1 (no espera a Ctrl+C), MCG_STOP_AFTER=env|deps|base,
+# MCG_NO_NOTIFY=1 (no muestra avisos de escritorio), MCG_INSTALL_PREFIX y MCG_SYSTEMCTL (ver install-gateway-service.sh).
 # El lanzador no pide ningún dato personal: el correo y la contraseña se piden en el navegador.
 
 set -uo pipefail
@@ -26,12 +29,13 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${MCG_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}"
 WEB="$ROOT/apps/web"
 WEB_ENV="$WEB/.env.local"
-DATA_DIR="${MCG_DATA_DIR:-$ROOT/.pglite-data}"
+DATA_DIR="${MCG_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/multichatgateway/pglite}"
 STATE_DIR="${MCG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/multichatgateway}"
 LOG_FILE="$STATE_DIR/app.log"
 PID_FILE="$STATE_DIR/app.pid"
 LOCK_FILE="$STATE_DIR/launcher.lock"
 SERVER_PID=""
+SERVICIO_GATEWAY="multichatgateway-gateway.service"
 
 # ---------------------------------------------------------------- mensajes
 # Solo se escriben mensajes propios. Nunca valores de claves, correos ni contraseñas.
@@ -42,7 +46,14 @@ registro() {
 }
 info() { printf '%s\n' "$*"; registro "$*"; }
 aviso() { printf '%s\n' "$*" >&2; registro "AVISO: $*"; }
-error() { printf 'ERROR: %s\n' "$*" >&2; registro "ERROR: $*"; }
+error() {
+  printf 'ERROR: %s\n' "$*" >&2
+  registro "ERROR: $*"
+  # Sin terminal (doble clic desde el escritorio) el usuario no vería el error: se muestra como aviso de escritorio.
+  if [[ ! -t 1 && -z "${MCG_NO_NOTIFY:-}" ]] && command -v notify-send >/dev/null 2>&1; then
+    notify-send "MultiChat Gateway" "$*" >/dev/null 2>&1 || true
+  fi
+}
 # Los mensajes de error dicen qué pasó y qué hacer, sin jerga. El detalle técnico queda en el log.
 
 # ---------------------------------------------------------------- utilidades
@@ -182,6 +193,7 @@ registrar_y_marcar_parada() {
 
 modo_parar() {
   registrar_y_marcar_parada
+  parar_servicio_gateway
   if servidor_vivo; then
     detener_servidor "$(cat "$PID_FILE")"
     info "App parada."
@@ -191,6 +203,17 @@ modo_parar() {
     if app_responde; then
       aviso "Pero hay algo respondiendo en $APP_URL que no arrancó este lanzador. Páralo tú."
     fi
+  fi
+}
+
+# Si el instalador registró el gateway como servicio de usuario (ver install-gateway-service.sh), --stop también lo para.
+parar_servicio_gateway() {
+  local base="${MCG_INSTALL_PREFIX:-$HOME}"
+  [[ -f "$base/.config/systemd/user/$SERVICIO_GATEWAY" ]] || return 0
+  if "${MCG_SYSTEMCTL:-systemctl}" --user stop "$SERVICIO_GATEWAY" >/dev/null 2>&1; then
+    info "Gateway de WhatsApp (servicio) parado."
+  else
+    aviso "No se pudo parar el servicio del gateway de WhatsApp. Revisa: systemctl --user status $SERVICIO_GATEWAY"
   fi
 }
 
@@ -273,7 +296,7 @@ asegurar_entorno() {
 }
 
 asegurar_dependencias() {
-  if [[ -d "$ROOT/node_modules" && -d "$WEB/node_modules" ]]; then return 0; fi
+  if [[ -d "$ROOT/node_modules" && -d "$WEB/node_modules" && -d "$ROOT/apps/gateway-baileys/node_modules" ]]; then return 0; fi
   info "Instalando dependencias (pnpm install). Tarda un poco la primera vez..."
   (cd "$ROOT" && pnpm install) 2>&1 | tee -a "$LOG_FILE" >/dev/null \
     || { error "No se pudieron descargar las piezas de la app. Comprueba tu conexión a internet y vuelve a abrir MultiChat Gateway. Si sigue fallando, avisa a quien te instaló la app."; exit 1; }
@@ -309,6 +332,17 @@ preparar_instalacion() {
     exit 1
   fi
   pare_si base
+}
+
+modo_preparar() {
+  comprobar_herramientas
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
+  registro "---- Preparación (instalador) ----"
+  asegurar_entorno
+  asegurar_dependencias
+  info "Preparando la base local..."
+  preparar_instalacion
+  info "App preparada. Ábrela desde el menú de aplicaciones."
 }
 
 arrancar_servidor() {
@@ -409,6 +443,7 @@ case "${1:-}" in
   --stop) modo_parar ;;
   --status) modo_estado ;;
   --dry-run) modo_simulacro ;;
-  -h | --help) sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
-  *) error "Opción no reconocida: $1 (usa --stop, --status, --dry-run o --help)"; exit 2 ;;
+  --preparar) modo_preparar ;;
+  -h | --help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+  *) error "Opción no reconocida: $1 (usa --stop, --status, --dry-run, --preparar o --help)"; exit 2 ;;
 esac

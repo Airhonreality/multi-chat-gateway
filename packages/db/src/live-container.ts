@@ -88,6 +88,7 @@ import { createHistoryRepository, type DrizzleHistoryRepository } from "./histor
 import { InstanceRepository } from "./instance-repo";
 import { PeopleRepository } from "./people-repo";
 import { GatewayRepository, type GatewayCommandStoreDb } from "./gateway-repo";
+import { DeviceCodeRepository } from "./device-code-repo";
 
 /** Canal simulado que usa el contenedor: el de mock más la ventana de atención de inbound. */
 export type LiveChannel = ChannelPort & {
@@ -211,6 +212,8 @@ export class LiveContainer implements ApplicationPorts {
   readonly people: PeopleRepository;
   /** Gateways Baileys: alta, latidos, salud y QR (packages/db/src/gateway-repo.ts). */
   readonly gateways: GatewayRepository;
+  /** Códigos de dispositivo del gateway para el alta sin copiar secretos (ADR-017). */
+  readonly deviceCodes: DeviceCodeRepository;
   /** Cola de comandos de envío hacia los gateways (implementa GatewayCommandStore). */
   readonly gatewayCommands: GatewayCommandStoreDb;
   /** Canal Baileys para envíos por WhatsApp no oficial. Null hasta que se necesite (se crea bajo demanda). */
@@ -293,6 +296,7 @@ export class LiveContainer implements ApplicationPorts {
     this.instance = new InstanceRepository(client.db);
     this.people = new PeopleRepository(client.db);
     this.gateways = new GatewayRepository(client.db);
+    this.deviceCodes = new DeviceCodeRepository(client.db);
     this.gatewayCommands = this.gateways.commandStore();
     this.baileysChannel = null;
   }

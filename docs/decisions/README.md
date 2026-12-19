@@ -20,6 +20,7 @@ en su propio documento; esta tabla no lo duplica.
 | [e12-setup.md](e12-setup.md) | Asistente `/setup`, `pnpm setup:instance` y CI con E2E y gitleaks |
 | [e13-alcance.md](e13-alcance.md) | Alcance del producto v2: mensajería e IA |
 | [e13-calidad.md](e13-calidad.md) | Calidad y operación: CI con Postgres, logs con correlación, Sentry opcional, gitleaks y rotación de clave |
+| [e17-gateway-portable-y-emparejamiento.md](e17-gateway-portable-y-emparejamiento.md) | Gateway portable (PC, VPS o Android) y alta por código de dispositivo |
 
 Otros documentos de este directorio (no son decisiones):
 

@@ -83,10 +83,10 @@ Plan de examen de calidad para la app de mensajería multicanal: lanzador local,
 
 | ID | Precondición | Pasos | Resultado esperado | Prio | Automatizado | Notas |
 |---|---|---|---|---|---|---|
-| CAN-01 | Sesión de propietario | Generar comando de vinculación | Se muestra el comando con código | P0 | Sí (existente) | `secretos-canales-pg.spec.ts` y `setup-wizard.spec.ts` |
+| CAN-01 | Sesión de propietario, lanzador activo (MCG_REPO_DIR) | Pulsar "Conectar WhatsApp" | La app arranca el gateway; no se muestra ningún código ni comando y aparece "Arrancando WhatsApp…". Sin lanzador, el comando va en "Otra forma (avanzado)" | P0 | Parcial (unit de la lógica de arranque: `gateway-arranque.test.ts`) | `secretos-canales-pg.spec.ts` y `setup-wizard.spec.ts` |
 | CAN-02 | Comando generado | Esperar 30 minutos (simulado) | Caduca a los 30 min | P0 | Sí (unit) | `PAIRING_TTL_MS` |
 | CAN-03 | Código de un solo uso | Canjear dos veces | El segundo canje falla | P0 | Sí (unit) | Cubre `pairing-code.test.ts` (verificar en Fase C) |
-| CAN-04 | Gateway no arrancado | Abrir el paso de conexión | Muestra el comando de arranque del gateway | P1 | No | Requiere gateway real corriendo y sin respuesta |
+| CAN-04 | Gateway no arrancado | Abrir el paso de conexión | Con lanzador: botón "Conectar WhatsApp" (vuelve a arrancar el gateway). Sin lanzador: comando de arranque en "Otra forma (avanzado)" | P1 | No | Requiere gateway real corriendo y sin respuesta |
 | CAN-05 | QR caducado | Esperar la caducidad del QR | Muestra acción para generar otro | P1 | No | Requiere el gateway Baileys emitiendo QR real |
 | CAN-06 | Cualquier estado | Revisar el badge de estado | Nunca aparece un estado sin texto | P0 | Sí (Playwright) | Pendiente de automatizar en esta ejecución |
 | CAN-07 | Vinculación real | Escanear el QR con WhatsApp en un teléfono | El canal queda conectado y la bandeja recibe mensajes | P0 | No | Requiere teléfono real y cuenta de WhatsApp |
@@ -115,7 +115,7 @@ Plan de examen de calidad para la app de mensajería multicanal: lanzador local,
 | ID | Precondición | Pasos | Resultado esperado | Prio | Automatizado | Notas |
 |---|---|---|---|---|---|---|
 | NAV-01 | Servidor base (propietario) | Revisar la navegación | Grupos "Configurar" y "Admin" visibles | P0 | Sí (Playwright) | |
-| NAV-02 | Servidor `operador` | Revisar la navegación | Grupos "Configurar" y "Admin" ausentes (ocultos, no deshabilitados) | P0 | Sí (Playwright) | |
+| NAV-02 | Servidor `operador` | Revisar la navegación | Grupos "Configurar" y "Admin" ausentes (ocultos, no deshabilitados). "Catálogo" visible dentro del grupo "Operar" (WS-F: Catálogo pasó de Configurar a Operar) | P0 | Sí (Playwright) | |
 | NAV-03 | Servidor `operador` | Abrir `/admin/health` y `/canales` directamente | No hay acceso (redirección o 403) | P0 | Sí (Playwright) | |
 | NAV-04 | Cualquier rol | Revisar landmarks de navegación | Un único `nav` visible | P1 | Sí (Playwright) | |
 | NAV-05 | Móvil (375 px) | Abrir el menú | Un único `nav` visible, dentro del menú | P1 | Sí (Playwright) | |
@@ -158,11 +158,34 @@ Plan de examen de calidad para la app de mensajería multicanal: lanzador local,
 | REG-01 | Servidor base | Abrir `/inbox?ui=error` | Ningún recuadro de error vacío | P1 | Sí (Playwright) | `?ui=` existe solo en la bandeja |
 | REG-02 | Servidor base | Abrir `/acceso` y el resto de páginas principales | Sin avisos vacíos | P2 | Sí (Playwright) | |
 
+## 13. Comprensión (novato)
+
+Tareas de comprensión para un participante sin experiencia en la herramienta. Se pasan como tarea moderada o como cuestionario de un minuto: el participante responde sin ayuda y el moderador anota la respuesta. Los criterios de superación están en la columna Notas (procedencia: `docs/ux-review/diagnostico-cognitivo.md`, "Tareas de comprensión"). Las tareas marcadas "Sí" se comprueban también con Playwright; las "No" necesitan a una persona.
+
+| ID | Precondición | Pasos | Resultado esperado | Prio | Automatizado | Notas |
+|---|---|---|---|---|---|---|
+| COM-01 | Bandeja con una conversación asignada a ti y otra con IA activa | Preguntar qué significan "Asignada a ti" e "IA activa", y qué cambia cada una | Distingue quién lleva la conversación (asignación) de quién responde al cliente (IA). Criterio: 80% sin ayuda | P1 | No (manual) | Depende de CG-13 (WS-B): frase bajo la cabecera. Sin esa frase, el participante no tiene dónde leerlo |
+| COM-02 | Servidor base, Canales, asistente de WhatsApp en el paso 1 | Leer el paso 1 "Conectar" y decir qué ventana hay que dejar abierta | El texto indica que el gateway debe seguir abierto en ese equipo mientras WhatsApp depende de él. Criterio: 80% | P1 | Sí (Playwright) · pendiente de spec | Depende de CG-17 (WS-C). Buscar el texto del paso 1 en `whatsapp-wizard.tsx` |
+| COM-03 | Servidor `inboxVacia` (sin canales) | Mirar la bandeja vacía y decir qué harías ahora | La bandeja ofrece un siguiente paso ("Conectar WhatsApp") que lleva a `/canales`. Criterio: 90% | P1 | Sí (Playwright) · pendiente de spec | Depende de CG-04 (WS-A). Hoy `bandeja.spec.ts` solo comprueba el texto de vacío |
+| COM-04 | Todas las pantallas de usuario, con el texto de la instalación y de los errores visible | Leer el copy de instalación y de errores, y decir qué tiene que configurar el usuario | Ningún texto de usuario nombra variables de entorno (`SETUP_TOKEN`, `DATABASE_URL`, etc.). Criterio: 100% | P1 | Sí (Playwright) · pendiente de spec | Cubre M-01 (`strings.ts`). Lista blanca justificada solo si el término es el nombre del paso técnico |
+| COM-05 | Servidor `operador` (sin permiso de Fuentes) | Abrir `/sources` y describir lo que ves | Aviso de permiso con texto, no una redirección sin explicación. Criterio: 90% | P1 | Sí (Playwright) · pendiente de spec | Depende de CG-30 (WS-D). Hoy el operador sale redirigido a `/inbox` sin aviso |
+| COM-06 | Servidor base, menú de cuenta abierto | Decir quién está dentro de la app y con qué rol | El menú muestra nombre y rol del usuario activo. Criterio: 90% | P2 | Sí (Playwright) · pendiente de spec | Depende de CG-20 (WS-D). Revisar también que "Cerrar sesión" no sea un control muerto |
+| COM-07 | Servidor `envioFallido` o `conflictoAutomode` | Provocar o ver un error de acción (p. ej. reintentar con fallo) y decir qué pasa y qué harías | El aviso tiene texto y una acción que el usuario puede seguir. Criterio: 80% | P1 | Sí (Playwright) parcial | `ux-mutaciones-error.spec.ts` (M-09) comprueba el texto del aviso. La acción siguiente se revisa a mano (M-16) |
+| COM-08 | Servidor base con `?ui=cargando`, `?ui=error`, `?ui=desconectado` | Ver cada estado de la bandeja y decir qué significa | Cada estado (cargando, error, sin conexión, bandeja vacía) tiene texto visible. Criterio: 100% | P2 | Sí (existente) | `bandeja.spec.ts` (Estados de la bandeja) |
+| COM-09 | Guion de pruebas (`docs/ux-review/guion-pruebas-T1-T7.md`) | Revisar que cada tarea T1 a T7 describe una ruta que existe | Ninguna tarea describe una función inexistente; T6 aparece como no disponible | P2 | Sí (Playwright) | `ux-guion-rutas.spec.ts` (M-15). T3, T5 fallan hasta WS-B, y es lo esperado |
+
 ---
 
 ## Resultados
 
 Entorno: Linux, Next 16.4.6, Playwright (chromium), `E2E_PORT_OFFSET=100`, `--workers=2`. Para los casos con Postgres se usó una base temporal `agency_examen_*` en el servidor de desarrollo (creada para la ejecución y borrada al terminar); la base de desarrollo no se tocó. El `next dev` del puerto 3000 no se modificó.
+
+### Precondiciones y notas de cierre
+
+- **Specs live (P-08).** Los specs que usan `DATABASE_URL` (`examen-login`, `auth-live-session`, `examen-a11y` y `ux-acceso-cuenta`) necesitan una base con la instalación completada. En una base recién migrada la fila `installation` está en `pending`, `/acceso` redirige a `/registro` (primer uso) y los casos fallan por esa precondición, no por la aplicación (las 22 fallas de la primera pasada). `marcarInstalacionCompletada(url)` (`apps/web/tests/e2e/pg-helpers.ts`) pone `status = 'completed'` en la fila singleton de `installation`; cada spec la llama en `beforeAll`. No se llama desde la configuración global ni desde `setup-wizard.spec.ts`, que depende del primer uso (CRE-03 espera `/registro`). Si la fila no existe, la función lanza error y no la crea.
+- **Base temporal.** La base de la ejecución live debe borrarse al terminar (`drop database`). Tras la ejecución, comprobar que no queda ninguna `agency_*` creada para el examen.
+- **M-14 y T0 (P-12).** El informe de T0 solo se mide en live. En mock, `alcanzado: false` es el resultado esperado por diseño: el mock no tiene repositorio de canales. No bloquea el cierre.
+- **Cerrar sesión sin confirmación (P-14, CG-20).** Decisión tomada: "Cerrar sesión" no pide confirmación, porque se puede volver a entrar con la cuenta.
 
 ### Cifras
 
@@ -216,7 +239,7 @@ Los 9 tests del wizard sin ejecutar no se pueden correr hasta que el paso 3 pase
 ### Cambios en tests y plan (sin relajar aserciones)
 
 - Los casos de interfaz de `/acceso` (LOG, RES-01, A11Y-03, A11Y-06, SEG-04, SEG-05) usan el servidor `livePg`, no el base. En mock hay sesión fija y `/acceso` redirige a `/inbox`; el plan decía "servidor base". Estos casos requieren `DATABASE_URL`.
-- NAV-02: el grupo "Configurar" sigue visible para el operador con "Catálogo" (permiso `inbox:read`). El plan decía que el grupo no aparece; el test comprueba que sólo queda ese enlace y que Canales, Fuentes, Ajustes y el grupo Admin están ocultos. Conviene confirmar la intención.
+- NAV-02: el grupo "Configurar" sigue visible para el operador con "Catálogo" (permiso `inbox:read`). El plan decía que el grupo no aparece; el test comprueba que sólo queda ese enlace y que Canales, Fuentes, Ajustes y el grupo Admin están ocultos. Conviene confirmar la intención. **Resuelto (WS-F):** "Catálogo" va en el grupo Operar (CG-36), así que el operador no ve el grupo Configurar y el test comprueba que ese grupo no existe para él. El resultado anterior se conserva como registro.
 - Selector de alertas excluye el anunciador de rutas de Next (`role="alert"`, vacío y oculto).
 - `openAcceso` espera a la hidratación antes de rellenar el formulario (antes había carreras en la primera compilación).
 - Helper de nombre accesible (A11Y-06) sigue `input.labels`.

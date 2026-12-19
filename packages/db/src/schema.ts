@@ -439,6 +439,33 @@ export const gatewayCommands = pgTable(
   (t) => [index("gateway_commands_gateway_status_idx").on(t.gatewayId, t.status, t.createdAt)],
 );
 
+/**
+ * Códigos de dispositivo del gateway (ADR-017). El gateway pide un código corto, lo muestra en su salida
+ * y sondea; el operador lo aprueba en /canales. Solo se guarda el hash (sha256) del código. Un código se
+ * aprueba una vez y su credencial se recoge una sola vez (consumed_at). Sin valores en claro.
+ */
+export const gatewayDeviceCodes = pgTable(
+  "gateway_device_codes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull().unique(),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    approvedByMembershipId: uuid("approved_by_membership_id"),
+    gatewayId: uuid("gateway_id").references(() => gateways.id, { onDelete: "cascade" }),
+    channelId: uuid("channel_id").references(() => channels.id, { onDelete: "cascade" }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("gateway_device_codes_org_expires_idx").on(t.organizationId, t.expiresAt),
+    check("gateway_device_codes_expiry_check", sql`${t.expiresAt} > ${t.requestedAt}`),
+  ],
+);
+
 /* ------------------------------------------------------------------ */
 /*  Sección 3: Contactos y conversaciones                             */
 /* ------------------------------------------------------------------ */
@@ -1349,6 +1376,7 @@ export const schema = {
   channelHealthEvents,
   gateways,
   gatewayCommands,
+  gatewayDeviceCodes,
   contacts,
   contactIdentities,
   conversations,

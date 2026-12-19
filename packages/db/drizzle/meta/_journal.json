@@ -85,6 +85,13 @@
       "when": 1797366392670,
       "tag": "0011_agentes_flujos_herramientas",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797521483330,
+      "tag": "0012_gateway_device_codes",
+      "breakpoints": true
     }
   ]
 }

@@ -10,6 +10,7 @@ export * from "./secrets-port";
 export * from "./instance-repo";
 export * from "./people-repo";
 export * from "./gateway-repo";
+export * from "./device-code-repo";
 export * from "./history-repo";
 export * from "./agent-config";
 export * from "./agents-repo";

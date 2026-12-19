@@ -256,7 +256,7 @@ describe("exportConversations: zona horaria del operador", () => {
 });
 
 describe("exportConversations: tipos y notas de voz", () => {
-  it("nota de voz sin transcripción: tipo nota_de_voz y transcripcion vacía, sin texto inventado", async () => {
+  it("nota de voz sin transcripción: tipo nota_de_voz y transcripcion '[transcripción pendiente]', sin texto inventado", async () => {
     const fx = fixtureBase();
     fx.messages = [
       msg({
@@ -270,11 +270,11 @@ describe("exportConversations: tipos y notas de voz", () => {
     if (!out.ok) throw new Error(out.error.message);
     const [m] = parseJson(out.value.content).mensajes as Array<Record<string, string>>;
     expect(m.tipo).toBe("nota_de_voz");
-    expect(m.transcripcion).toBe("");
+    expect(m.transcripcion).toBe("[transcripción pendiente]");
     expect(m.texto).toBe("");
   });
 
-  it("nota de voz sin transcripción se ve en el TXT como '(sin transcripción)'", async () => {
+  it("nota de voz sin transcripción se ve en el TXT como '[transcripción pendiente]'", async () => {
     const fx = fixtureBase();
     fx.messages = [
       msg({
@@ -289,7 +289,7 @@ describe("exportConversations: tipos y notas de voz", () => {
     ];
     const out = await exportConversations({ organizationId: ORG, conversationIds: [CONV_A], format: "txt", timeZone: "UTC" }, depsDe(fx));
     if (!out.ok) throw new Error(out.error.message);
-    expect(out.value.content).toContain("[2026-12-15 14:00] Operador · nota de voz: (sin transcripción)");
+    expect(out.value.content).toContain("[2026-12-15 14:00] Operador · nota de voz: [transcripción pendiente]");
   });
 
   it("imagen con leyenda, documento, audio que no es nota de voz y mensaje de IA", async () => {
@@ -309,20 +309,54 @@ describe("exportConversations: tipos y notas de voz", () => {
     expect(mensajes[3].enviadoPor).toBe("ia");
   });
 
-  it("usa la transcripción cuando exista en el contenido (no se inventa cuando no)", async () => {
+  const voz = (transcription?: unknown, extra: Record<string, unknown> = {}) =>
+    msg({
+      conversationId: CONV_A,
+      contentType: "audio",
+      body: null,
+      content: {
+        type: "media",
+        media: { kind: "audio", voiceNote: true, mimeType: "audio/ogg", fileName: null, fileSize: 900, sha256: null, objectKey: "media/x/y", unavailableReason: null, caption: null, ...extra, ...(transcription ? { transcription } : {}) },
+      },
+    });
+
+  async function transcripcionDe(messages: Message[]): Promise<string> {
     const fx = fixtureBase();
-    fx.messages = [
-      msg({
-        conversationId: CONV_A,
-        contentType: "audio",
-        body: null,
-        content: { type: "media", media: { kind: "audio", voiceNote: true, mimeType: "audio/ogg", fileName: null, fileSize: null, sha256: null, objectKey: null, unavailableReason: null, caption: null, transcripcion: "quiero dos cajas" } },
-      }),
-    ];
+    fx.messages = messages;
     const out = await exportConversations({ organizationId: ORG, conversationIds: [CONV_A], format: "json", timeZone: "UTC" }, depsDe(fx));
     if (!out.ok) throw new Error(out.error.message);
     const [m] = parseJson(out.value.content).mensajes as Array<Record<string, string>>;
-    expect(m.transcripcion).toBe("quiero dos cajas");
+    return m.transcripcion;
+  }
+
+  it("transcrita: exporta el texto", async () => {
+    const t = await transcripcionDe([voz({ status: "transcrita", text: "quiero dos cajas", model: "whisperx:small", attempts: 1, lastError: null, nextAttemptAt: null, transcribedAt: "2026-12-15T14:31:00.000Z" })]);
+    expect(t).toBe("quiero dos cajas");
+  });
+
+  it("pendiente con reintento programado: sigue marcada como pendiente", async () => {
+    const t = await transcripcionDe([voz({ status: "pendiente", text: null, model: "whisperx:small", attempts: 1, lastError: "tiempo agotado", nextAttemptAt: "2026-12-15T14:32:00.000Z", transcribedAt: null })]);
+    expect(t).toBe("[transcripción pendiente]");
+  });
+
+  it("fallida tras agotar reintentos: se dice fallida, nunca se inventa texto", async () => {
+    const t = await transcripcionDe([voz({ status: "fallida", text: null, model: "whisperx:small", attempts: 4, lastError: "motor de transcripción falló", nextAttemptAt: null, transcribedAt: null })]);
+    expect(t).toBe("[transcripción fallida]");
+  });
+
+  it("transcrita con texto vacío (silencio): se indica sin inventar", async () => {
+    const t = await transcripcionDe([voz({ status: "transcrita", text: "  ", model: "whisperx:small", attempts: 1, lastError: null, nextAttemptAt: null, transcribedAt: "2026-12-15T14:31:00.000Z" })]);
+    expect(t).toBe("[sin voz reconocible]");
+  });
+
+  it("audio no descargado (unavailableReason): se indica como no disponible", async () => {
+    const t = await transcripcionDe([voz(undefined, { objectKey: null, unavailableReason: "demasiado_grande" })]);
+    expect(t).toBe("[audio no disponible]");
+  });
+
+  it("estado guardado con forma no válida: se trata como pendiente, no se lanza error", async () => {
+    const t = await transcripcionDe([voz({ status: "rara" })]);
+    expect(t).toBe("[transcripción pendiente]");
   });
 });
 

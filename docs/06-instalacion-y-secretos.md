@@ -17,16 +17,37 @@ No existe servicio central ni base compartida. El upstream publica código, migr
 
 **Consecuencia para el diseño:** `organization_id` se conserva en todas las tablas por si una instancia gestiona varias marcas, pero la separación entre clientes ya no depende de la base de datos. RLS queda como defensa en profundidad dentro de la instancia.
 
+### 1.0 Instalación (un solo paso, sin comandos para el usuario)
+
+`scripts/launcher/instalar.sh` es el único instalador. Se ejecuta con doble clic o con `bash scripts/launcher/instalar.sh`. Es seguro repetirlo.
+
+1. Comprueba lo esencial: Node.js 22 o superior, pnpm, `curl`, `openssl`, `flock` y `setsid`. Si falta algo, lo dice en un mensaje (y en un aviso de escritorio si no hay terminal). No instala Node ni pnpm por su cuenta.
+2. Prepara la app con `multichatgateway.sh --preparar`: genera las claves que falten (sin mostrarlas), instala dependencias si faltan y aplica las migraciones a la base local.
+3. Crea el acceso directo del menú de aplicaciones y del escritorio (`install-desktop.sh`). El acceso directo **no abre terminal**; los mensajes van al log.
+4. Registra el gateway de WhatsApp como **servicio de usuario** de systemd (`install-gateway-service.sh`, unidad `multichatgateway-gateway.service`). Arranca al iniciar sesión (sin `linger`: si no hay sesión, no arranca). Sin systemd de usuario, avisa y deja el gateway como pendiente.
+
+El servicio no recibe código ni secretos por la línea de comandos. Lee su configuración de `apps/gateway-baileys/data/` (`gateway.json`, cifrado, que deja el emparejamiento desde la app). Mientras no haya emparejamiento, la unidad no arranca (condición `ConditionPathExists`) y no es un fallo. Al emparejar, la app debe arrancar la unidad con `systemctl --user start multichatgateway-gateway.service`. Los registros del gateway están en `journalctl --user -u multichatgateway-gateway`.
+
+**Desinstalación:** `bash scripts/launcher/instalar.sh --desinstalar` quita el servicio y los accesos directos y conserva los datos. Para borrar también la base local y la sesión de WhatsApp: `--desinstalar --borrar-datos`. Pide escribir `BORRAR` en una terminal; sin terminal no borra nada. Las claves de `apps/web/.env.local` no se borran nunca.
+
+**Simulacro:** `instalar.sh --dry-run` muestra lo que haría sin cambiar nada.
+
+**Pruebas:** `bash scripts/launcher/pruebas-instalador.sh` ejecuta el instalador en un directorio temporal con stubs de `pnpm`, `systemctl` y `tsx`. No toca el systemd real. Variables de prueba: `MCG_INSTALL_PREFIX` (carpeta base en lugar de `$HOME`), `MCG_SYSTEMCTL` (binario de systemctl) y `MCG_NO_NOTIFY=1`.
+
+**Pendiente (no implementado, sin verificar):**
+- macOS: LaunchAgent. El instalador avisa y no registra el gateway como servicio.
+- Android/Termux: Termux:Boot. El instalador avisa; el gateway no arranca solo.
+
 ### 1.1 Arranque local (doble clic, puerto 50298)
 
 Para usar la app en el propio equipo sin terminal ni Docker. Puerto propio **50298** (no el 3000 de Next).
 
-- **Lanzador:** `scripts/launcher/multichatgateway.sh`. Acceso directo: `bash scripts/launcher/install-desktop.sh` (menú de aplicaciones y escritorio).
+- **Lanzador:** `scripts/launcher/multichatgateway.sh`. Acceso directo: `scripts/launcher/install-desktop.sh` (lo llama `instalar.sh`; menú de aplicaciones y escritorio, sin terminal).
 - **Primera vez:** el lanzador solo prepara lo técnico: genera las claves que falten en `apps/web/.env.local` (sin mostrarlas), instala dependencias si faltan y aplica las migraciones a la base PGlite de `.pglite-data/`. No pide ningún dato en la terminal. Después arranca la app y abre `http://localhost:50298/`.
 - **Primer uso en el navegador:** mientras la base no tenga ninguna organización, `/` y `/acceso` llevan a `/registro`. Ahí se rellenan el nombre de la organización, tu nombre, el correo y la contraseña (mínimo 12 caracteres). Al crearla se entra con esa cuenta y se llega a `/canales` para enlazar los canales.
 - **Cierre del primer uso:** cuando ya existe una organización, `/registro` no crea otra: redirige a `/acceso` con el aviso "Ya hay una organización en este equipo. Entra con tu correo.", y la API responde 409 sin escribir nada. No hay invitaciones todavía, así que los demás usuarios no se pueden dar de alta desde la app.
 - **Siguientes veces:** no pide nada; si la app ya responde en el puerto, solo abre el navegador.
-- **Parada:** Ctrl+C en la ventana del lanzador, o `scripts/launcher/multichatgateway.sh --stop`.
+- **Parada:** Ctrl+C cierra la app y deja WhatsApp conectado. `scripts/launcher/multichatgateway.sh --stop` para también el gateway (lo arranque la app o el servicio) y marca la parada manual.
 - **Log:** `~/.local/state/multichatgateway/app.log`.
 - **Driver:** el lanzador fuerza `DB_DRIVER=pglite`. Para `pnpm dev` (Postgres de Docker, `pnpm db:up`) se mantiene `DB_DRIVER=postgres` en `apps/web/.env.local`.
 - Un `next dev` ya abierto en `apps/web` impide arrancar otro: páralo antes.

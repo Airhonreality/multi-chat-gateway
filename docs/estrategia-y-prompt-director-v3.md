@@ -136,10 +136,8 @@ Un **pipeline determinista**: misma entrada (cuenta vinculada por QR) → misma 
 - **Regla para el director:** los respaldos que él genera para su propio trabajo se borran al cerrar el ciclo en que se verificó. No se acumulan. Lo que sí se conserva: las capturas de primera conexión (`~/.local/share/multi_chat_gateway/captures/` y su copia en `~/.cache/mcg-backups/captures/`), la copia `terreno-20261218-093917` (original del usuario, 146 MB), las copias de identidad del gateway, el perfil del navegador (`~/.cache/mcg-work/wa-web-profile`) y los informes en `~/.cache/mcg-work/`.
 - **Pendiente de la base viva:** la base del gateway y la de la web (unos 185 MB) se reconstruyen en la ventana de arranque, según D12–D13. No se borran antes, porque el sistema en marcha las usa.
 - **Documentación:** ya archivada lo superado (ver `docs/archivo/README.md`). Lo archivado no se borra. Quedan 52 documentos dudosos, clasificados con su evidencia en `~/.cache/mcg-work/limpieza-19dic/docs.md`. El director los decide en F1, registra cada decisión en `docs/decisiones-director.md` y no pregunta.
-- **Pendiente de decisión del usuario, el director no lo toca:**
-  - Worktrees de `.claude/worktrees/` (unos 17 GB con sus `node_modules`). Uno tiene cambios sin commitear (`integracion`) y varios son ramas `feat/agentes-*` de otro flujo de trabajo.
-  - Versiones antiguas de Chromium en `~/.cache/ms-playwright` (unos 3,3 GB). Solo se usa la versión 1255.
-  - Cambios sin commitear del usuario (ver "Commits").
+- **Retirado en la limpieza final:** los worktrees secundarios (sus cambios sin commitear se guardaron como parche en `~/.cache/mcg-backups/worktrees-19dic/`), las ramas ya fusionadas en `master`, y los navegadores que el repo no usa (Firefox, WebKit y las revisiones de Chromium 1234 y 1243). Quedan 24 ramas no fusionadas: el director no las borra.
+- **Pendiente de decisión del usuario, el director no lo toca:** los cambios sin commitear del usuario (199 entradas en `git status`). Ver "Commits".
   - Copia de `apps/web/.next` (unos 9 GB de caché de Next.js): el director la borra solo con la web parada, como indica la ventana de arranque.
 
 ### Infraestructura disponible

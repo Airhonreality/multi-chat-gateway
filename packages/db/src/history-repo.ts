@@ -456,20 +456,27 @@ export class DrizzleHistoryRepository {
    * Estado de importación de la conversación de un chat (JID) del canal. Lo llama el gateway al completar o
    * parcializar un chat. Devuelve false si el chat aún no tiene conversación (nunca llegó un mensaje suyo).
    */
+  /**
+   * Estado de importación de la conversación de un chat del gateway. Resuelve el chat con el mismo enrutado que la
+   * ingesta y la verificación: un @lid con alias va a la conversación de su número (ver conversacionDelChatTx).
+   * false si el chat no tiene conversación en el canal.
+   */
   async setHistoryStateByChatJid(
     organizationId: string,
     channelId: string,
     chatJid: string,
     state: HistoryImportStateValue,
   ): Promise<boolean> {
-    const rows = await withTenant(this.db, organizationId, (tx) =>
-      tx
+    return withTenant(this.db, organizationId, async (tx) => {
+      const conversacion = await conversacionDelChatTx(tx, channelId, chatJid);
+      if (!conversacion) return false;
+      const rows = await tx
         .update(schema.conversations)
         .set({ historyState: state, updatedAt: new Date() })
-        .where(and(eq(schema.conversations.channelId, channelId), eq(schema.conversations.chatJid, chatJid)))
-        .returning({ id: schema.conversations.id }),
-    );
-    return rows.length > 0;
+        .where(eq(schema.conversations.id, conversacion.id))
+        .returning({ id: schema.conversations.id });
+      return rows.length > 0;
+    });
   }
 
   /** Conversaciones de historial de un canal, para la vista de progreso. */

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { logger } from "@/lib/log/logger";
 
 const setHistoryStateByChatJid = vi.fn();
 const authenticateGateway = vi.fn();
@@ -43,11 +44,12 @@ describe("gateway history chat-state", () => {
     expect(setHistoryStateByChatJid).toHaveBeenCalledWith("org-1", "ch-1", "34600111222@s.whatsapp.net", "complete");
   });
 
-  it("un chat sin conversación responde 200 { updated: false }", async () => {
+  it("un chat sin conversación responde 200 { updated: false, motivo } y queda registrado con su causa", async () => {
     setHistoryStateByChatJid.mockResolvedValue(false);
     const res = await POST(peticion({ chatJid: "ausente@s.whatsapp.net", state: "partial" }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ updated: false });
+    expect(await res.json()).toEqual({ updated: false, motivo: "sin_conversacion" });
+    expect(logger.warn).toHaveBeenCalledWith("history.gateway.chat_state_sin_conversacion", expect.objectContaining({ gatewayId: "gw-1" }));
   });
 
   it("un estado fuera del contrato responde 400 y no toca la base", async () => {

@@ -151,8 +151,12 @@ export const HistoryChatStateRequest = z.object({
 });
 export type HistoryChatStateRequest = z.infer<typeof HistoryChatStateRequest>;
 
+/** Causa por la que el núcleo no aplica el estado: hoy, que el chat no tiene conversación en el canal. */
+export const HISTORY_CHAT_STATE_MOTIVOS = ["sin_conversacion"] as const;
+
 export const HistoryChatStateResponse = z.object({
   updated: z.boolean(),
+  motivo: z.enum(HISTORY_CHAT_STATE_MOTIVOS).optional(),
 });
 export type HistoryChatStateResponse = z.infer<typeof HistoryChatStateResponse>;
 

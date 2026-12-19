@@ -323,6 +323,39 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
       }
     });
 
+    it("estado de importación de un @lid con alias: actualiza la conversación de su número (mismo enrutado que la ingesta)", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        const [contacto] = await db
+          .insert(schema.contacts)
+          .values({ organizationId: f.orgId, displayName: "Alias estado", phoneE164: "+573000000003" })
+          .returning({ id: schema.contacts.id });
+        const lid = "100200300500@lid";
+        await db
+          .insert(schema.contactIdentities)
+          .values({ organizationId: f.orgId, contactId: contacto!.id, channelId: f.channelId, externalId: lid });
+        const conv = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: contacto!.id,
+          chatJid: "573000000003@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "Alias estado",
+        });
+
+        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, lid, "complete")).toBe(true);
+        const [row] = await withTenant(db, f.orgId, (tx) =>
+          tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
+        );
+        expect(row?.state).toBe("complete");
+        // Un @lid sin alias ni conversación no actualiza nada.
+        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "100200300999@lid", "complete")).toBe(false);
+      } finally {
+        await env.dispose();
+      }
+    });
+
     it("progreso: contadores derivados de la base y estado por conversación", async () => {
       const { env, f, repo } = await setup();
       try {

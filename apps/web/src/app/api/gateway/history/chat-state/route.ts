@@ -8,7 +8,8 @@ const PATH = "/api/gateway/history/chat-state";
 
 /**
  * POST /api/gateway/history/chat-state — el gateway informa del estado de importación de un chat
- * (HistoryChatStateRequest). Respuesta: `{ updated }`; false si el chat aún no tiene conversación.
+ * (HistoryChatStateRequest). Respuesta: `{ updated }`; si es false, `motivo: "sin_conversacion"` (el chat no tiene
+ * conversación en el canal). Un @lid se resuelve por su alias, como en la ingesta.
  * Autenticación HMAC del gateway. Usa el repositorio directamente (`historyRepo`): el puerto
  * `HistoryPorts` aún no expone esta operación.
  */
@@ -44,7 +45,11 @@ export async function POST(request: Request): Promise<Response> {
       parsed.data.chatJid,
       parsed.data.state,
     );
-    const response: HistoryChatStateResponse = { updated };
+    if (!updated) {
+      // El núcleo no puede aplicar el estado sin conversación: queda con causa, no en silencio.
+      logger.warn("history.gateway.chat_state_sin_conversacion", { gatewayId: auth.gatewayId });
+    }
+    const response: HistoryChatStateResponse = updated ? { updated } : { updated, motivo: "sin_conversacion" };
     return Response.json(response, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     logger.error("history.gateway.chat_state_failed", {

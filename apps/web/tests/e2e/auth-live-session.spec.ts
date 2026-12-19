@@ -4,7 +4,7 @@ import { hashPassword } from "better-auth/crypto";
 import { openPostgres, organizations, memberships } from "@agency/db";
 import { authSchema } from "@agency/db/auth-schema";
 import { E2E_SERVERS } from "./helpers";
-import { PG_URL } from "./pg-helpers";
+import { PG_URL, marcarInstalacionCompletada } from "./pg-helpers";
 
 /* E12 · sesión real de Better Auth sobre Postgres (DATA_MODE=live, servidor livePg).
    Crea un usuario con membresía directamente en la base, inicia sesión por el formulario de /acceso
@@ -51,6 +51,11 @@ async function createAccount(): Promise<Account> {
 }
 
 test.describe("E12 · sesión live de Better Auth", () => {
+  test.beforeAll(async () => {
+    // Instalación completada: sin ella /acceso redirige a /registro (primer uso). Ver pg-helpers.
+    if (PG_URL) await marcarInstalacionCompletada(PG_URL);
+  });
+
   test("sin sesión, /inbox redirige a /acceso", async ({ page }) => {
     await page.goto(`${LIVE}/inbox`);
     await expect(page).toHaveURL(/\/acceso\?next=%2Finbox|\/acceso\?next=\/inbox/);

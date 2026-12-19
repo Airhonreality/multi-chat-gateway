@@ -18,6 +18,9 @@ import type { HistoryPorts, HistoryIngestResult } from "./ports";
  * almacenamiento de medios (MediaStorageAdapter). Es el único sitio de apps/web que une las tres
  * piezas; las rutas solo ven `HistoryPorts`.
  */
+/** Tiempo sin latido a partir del cual la orden de control se considera pendiente (5 min). */
+export const GATEWAY_SIN_LATIDO_MS = 5 * 60_000;
+
 export interface HistoryWiringOptions {
   container: LiveContainer;
   storage: MediaStorageAdapter;
@@ -111,6 +114,15 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       return { ok: true, duplicate: result.value.isDuplicate };
     },
 
+    async verifyChats({ organizationId, channelId, chats }) {
+      const results = await container.historyRepo.verifyChatsForGateway(
+        organizationId,
+        channelId,
+        chats.map((chat) => ({ chatJid: chat.chatJid, oldestProviderId: chat.oldestProviderId, newestProviderId: chat.newestProviderId })),
+      );
+      return results;
+    },
+
     async reportProgress({ organizationId, channelId, progress }) {
       return importState.saveProgress(organizationId, channelId, progress, now());
     },
@@ -134,7 +146,11 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       if (!result.ok) throw new Error(`applyHistoryControl: ${result.error.code}`);
       const progress = await getHistoryProgress({ organizationId, channelId }, { historyImport: importState });
       if (!progress.ok) throw new Error(`getHistoryProgress: ${progress.error.code}`);
-      return progress.value ?? emptyHistoryProgress(now());
+      // Sin latido reciente el gateway no recoge la orden: se avisa para no dar por aplicada una pausa o reanudación.
+      const gateway = await container.gateways.findByChannel(organizationId, channelId);
+      const ultimoLatido = gateway?.lastHeartbeatAt ?? null;
+      const pendiente = ultimoLatido === null || now().getTime() - ultimoLatido.getTime() > GATEWAY_SIN_LATIDO_MS;
+      return { ...(progress.value ?? emptyHistoryProgress(now())), pendiente };
     },
 
     storage: {

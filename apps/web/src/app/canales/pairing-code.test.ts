@@ -1,13 +1,16 @@
 import { Buffer } from "node:buffer";
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   buildPairingCommand,
   decodePairingCode,
   encodePairingCode,
+  escaparRutaShell,
   hashPairingToken,
   newPairingToken,
   pairingTokenMatches,
   pairingViewOf,
+  rutaRepoDesdeEntorno,
   type PairingRecord,
 } from "./pairing-code";
 
@@ -42,6 +45,16 @@ describe("código de emparejamiento", () => {
     expect(command).toContain("gateway-baileys");
   });
 
+  it("sin ruta conocida el comando es el de siempre (sin cd)", () => {
+    expect(buildPairingCommand("CODIGO", null)).toBe("env GATEWAY_PAIRING_CODE=CODIGO pnpm --filter gateway-baileys dev");
+  });
+
+  it("con ruta conocida el comando entra primero en la carpeta del repositorio", () => {
+    expect(buildPairingCommand("CODIGO", "/home/ana/mcg")).toBe(
+      "cd '/home/ana/mcg' && env GATEWAY_PAIRING_CODE=CODIGO pnpm --filter gateway-baileys dev",
+    );
+  });
+
   it("calcula el estado del emparejamiento", () => {
     const before = new Date("2026-12-02T10:00:00.000Z");
     const after = new Date("2026-12-02T11:00:00.000Z");
@@ -49,5 +62,27 @@ describe("código de emparejamiento", () => {
     expect(pairingViewOf(record, before)).toEqual({ kind: "pending", expiresAt: record.expiresAt });
     expect(pairingViewOf(record, after)).toEqual({ kind: "expired" });
     expect(pairingViewOf({ ...record, usedAt: "2026-12-02T10:05:00.000Z" }, after)).toEqual({ kind: "used" });
+  });
+});
+
+describe("ruta del repositorio (D-17)", () => {
+  it("lee MCG_REPO_DIR solo si es una ruta absoluta", () => {
+    expect(rutaRepoDesdeEntorno({ MCG_REPO_DIR: "/home/ana/mcg" })).toBe("/home/ana/mcg");
+    expect(rutaRepoDesdeEntorno({ MCG_REPO_DIR: "  /home/ana/mcg  " })).toBe("/home/ana/mcg");
+    expect(rutaRepoDesdeEntorno({ MCG_REPO_DIR: "relativa/mcg" })).toBeNull();
+    expect(rutaRepoDesdeEntorno({ MCG_REPO_DIR: "" })).toBeNull();
+    expect(rutaRepoDesdeEntorno({})).toBeNull();
+  });
+
+  it("escapa comillas simples y espacios entre comillas", () => {
+    expect(escaparRutaShell("/home/ana/Mis Proyectos")).toBe("'/home/ana/Mis Proyectos'");
+    expect(escaparRutaShell("/home/ana/it's here")).toBe("'/home/ana/it'\\''s here'");
+  });
+
+  it("la ruta escapada llega intacta a bash, incluso con comillas, espacios y $", () => {
+    const ruta = "/tmp/Mi carpeta/it's $HOME \"x\"";
+    const salida = spawnSync("bash", ["-c", `printf %s ${escaparRutaShell(ruta)}`], { encoding: "utf8" });
+    expect(salida.status).toBe(0);
+    expect(salida.stdout).toBe(ruta);
   });
 });

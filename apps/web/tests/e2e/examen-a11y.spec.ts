@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { E2E_SERVERS } from "./helpers";
-import { PG_URL } from "./pg-helpers";
+import { PG_URL, marcarInstalacionCompletada } from "./pg-helpers";
 
 /* Examen QA (docs/qa/examen-qa.md, secciones 9, 11 y 12). Casos A11Y-01, A11Y-03 a A11Y-06,
    SEG-04, SEG-05 y REG-01. El contraste de los tokens (A11Y-02) va en unit (a11y-contrast.test.ts).
@@ -61,6 +61,11 @@ async function unnamedVisibleButtons(page: Page): Promise<string[]> {
 }
 
 test.describe("Examen · accesibilidad", () => {
+  test.beforeAll(async () => {
+    // Instalación completada: sin ella /acceso redirige a /registro (primer uso). Ver pg-helpers.
+    if (PG_URL) await marcarInstalacionCompletada(PG_URL);
+  });
+
   test("A11Y-01 botones visibles de la bandeja y de canales tienen nombre accesible", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const path of ["/inbox", "/canales", "/sources"]) {

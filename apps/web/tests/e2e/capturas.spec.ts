@@ -57,7 +57,7 @@ test("captura 04: desconectado", async ({ page }) => {
 
 test("captura 05: ventana cerrada", async ({ page }) => {
   await page.goto(`${E2E_SERVERS.ventanaCerrada}/inbox`);
-  await expect(page.getByText("Solo plantillas disponibles", { exact: true })).toBeVisible();
+  await expect(page.getByText("La ventana de 24 h está cerrada: responde cuando el cliente escriba de nuevo.", { exact: true })).toBeVisible();
   await capture(page, "05-ventana-cerrada.png");
 });
 

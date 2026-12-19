@@ -37,6 +37,30 @@ async function fetchView(path: string, init?: RequestInit): Promise<InboxView | 
   return json.view;
 }
 
+type MutationResult = { ok: true; view: InboxView } | { ok: false; message: string };
+
+/**
+ * Mutación de la bandeja. Si falla, devuelve el mensaje del servidor (`error.message`) para mostrarlo
+ * al operador; nunca descarta el error en silencio.
+ */
+async function postView(path: string, body: unknown): Promise<MutationResult> {
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { view: InboxView };
+      return { ok: true, view: json.view };
+    }
+    const json = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+    return { ok: false, message: json?.error?.message || strings.inbox.actionFailed };
+  } catch {
+    return { ok: false, message: strings.inbox.actionFailed };
+  }
+}
+
 /**
  * Bandeja conectada al contenedor mock. Cada acción llama a la API, que delega en un caso de
  * uso; la respuesta trae la vista completa y reemplaza el estado local.
@@ -44,6 +68,9 @@ async function fetchView(path: string, init?: RequestInit): Promise<InboxView | 
 export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
   const [view, setView] = useState<InboxView>(initial);
   const [status, setStatus] = useState<InboxStatus>(() => initialStatus(ui));
+  const [actionError, setActionError] = useState<string | null>(null);
+  // D-15: conversación cuyo último envío manual la pasó a modo humano (aviso con "Deshacer").
+  const [sentModeChangeId, setSentModeChangeId] = useState<string | null>(null);
 
   const reload = useCallback(async (conversationId: string | null) => {
     const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : "";
@@ -68,10 +95,16 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
     void reload(view.activeConversationId);
   });
 
+  /** Aplica una mutación. Si falla, muestra el aviso y relee la bandeja para no quedar desfasados. */
   const mutate = async (path: string, body: unknown) => {
-    const next = await fetchView(path, { method: "POST", body: JSON.stringify(body) });
-    if (next) setView(next);
-    else await reload(view.activeConversationId);
+    const result = await postView(path, body);
+    if (result.ok) {
+      setActionError(null);
+      setView(result.view);
+      return;
+    }
+    setActionError(result.message);
+    await reload(view.activeConversationId);
   };
 
   const handleSelect = (id: string) => {
@@ -97,7 +130,7 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
     };
     setView((prev) => ({ ...prev, messages: [...prev.messages, pending] }));
     // El envío del operador no exige versión: un inbound ajeno no debe hacer perder el texto.
-    void sendAndSync(`/api/inbox/conversations/${convId}/messages`, { text }, pending.id);
+    void sendAndSync(convId, `/api/inbox/conversations/${convId}/messages`, { text }, pending.id);
   };
 
   /**
@@ -105,10 +138,16 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
    * el envío: el mensaje pasa a "Desconocido" en vez de quedarse en "Enviando" sin salida. Después se
    * recarga la bandeja, que trae el estado real del servidor.
    */
-  const sendAndSync = async (path: string, body: unknown, pendingId: string) => {
-    const next = await fetchView(path, { method: "POST", body: JSON.stringify(body) }).catch(() => null);
-    if (next) {
-      setView(next);
+  const sendAndSync = async (convId: string, path: string, body: unknown, pendingId: string) => {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    const sent = res?.ok ? ((await res.json().catch(() => null)) as { view: InboxView; modeChanged: boolean } | null) : null;
+    if (sent) {
+      setSentModeChangeId(sent.modeChanged ? convId : null);
+      setView(sent.view);
       return;
     }
     setView((prev) => ({
@@ -122,11 +161,14 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
     void mutate(`/api/inbox/messages/${messageId}/retry`, {});
   };
 
-  const handleDraftDecision = (draftId: string, decision: "approve" | "reject") => {
-    void mutate(`/api/inbox/drafts/${draftId}/decision`, { decision });
+  const handleDraftDecision = (draftId: string, decision: "approve" | "reject", editedBody?: string) => {
+    // Aprobar con texto corregido: el servidor envía editedBody y el borrador queda "approved".
+    const body = decision === "approve" ? { decision, editedBody: editedBody ?? null } : { decision };
+    void mutate(`/api/inbox/drafts/${draftId}/decision`, body);
   };
 
   const handleToggleAutomode = (id: string, automode: Automode) => {
+    setSentModeChangeId(null);
     void mutate(`/api/inbox/conversations/${id}/automode`, {
       automode,
       expectedVersion: view.versions[id] ?? null,
@@ -184,8 +226,12 @@ export function InboxMockPage({ initial, ui }: InboxMockPageProps) {
       onDismissConflict={handleDismissConflict}
       onReload={() => setStatus("loading")}
       status={status}
+      actionError={actionError}
+      onDismissActionError={() => setActionError(null)}
       onSearchContacts={handleSearchContacts}
       onMoveContactStage={handleMoveContactStage}
+      channel={view.channel}
+      sentModeChangeId={sentModeChangeId}
     />
   );
 }

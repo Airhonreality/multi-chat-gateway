@@ -5,6 +5,9 @@ import { buildInboxView } from "@/lib/inbox-view";
 import { applyUiState, parseUiState } from "@/lib/inbox-ui-states";
 import { decideAccess } from "@/lib/auth/guard";
 import { resolveSession } from "@/lib/auth/session";
+import { mostrarAvisoSinPermiso } from "@/lib/permiso-redireccion";
+import { strings } from "@/lib/strings";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { InboxMockPage } from "./inbox-mock-page";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -27,5 +30,16 @@ export default async function Page({ searchParams }: { searchParams: SearchParam
   const { container } = await getRuntime();
   // La organización es la de la sesión: en mock es la demo; en live, la de la membresía del usuario.
   const view = applyUiState(await buildInboxView(container, null, session.organizationId), ui);
-  return <InboxMockPage initial={view} ui={ui} />;
+  // Llegada desde una sección sin permiso (NAV-03, CG-30): aviso explícito en la bandeja.
+  const sinPermiso = mostrarAvisoSinPermiso(params.motivo);
+  return (
+    <>
+      {sinPermiso ? (
+        <Alert variant="warning" className="mb-4">
+          <AlertDescription>{strings.inbox.sinPermiso}</AlertDescription>
+        </Alert>
+      ) : null}
+      <InboxMockPage initial={view} ui={ui} />
+    </>
+  );
 }

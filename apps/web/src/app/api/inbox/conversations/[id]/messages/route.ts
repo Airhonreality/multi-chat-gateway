@@ -1,9 +1,10 @@
-import { type NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { dispatchMessage, relayOutbox } from "@agency/core";
 import { getRuntime } from "@/lib/runtime";
 import { requireSession } from "@/lib/auth/guard";
-import { readBody, useCaseError, viewAfter } from "@/lib/api";
+import { readBody, useCaseError } from "@/lib/api";
+import { buildInboxView } from "@/lib/inbox-view";
 
 const Body = z.object({
   text: z.string().max(4096),
@@ -13,7 +14,8 @@ const Body = z.object({
 /**
  * POST /api/inbox/conversations/:id/messages
  * Caso de uso: responder desde el operador. Después se ejecuta el relay del outbox, de modo
- * que la respuesta ya trae el estado de entrega (sent, unknown o failed).
+ * que la respuesta ya trae el estado de entrega (sent, unknown o failed). `modeChanged` indica
+ * que el envío pasó la conversación de IA activa a modo humano (D-15), para mostrar el aviso.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const guard = await requireSession(request, "inbox:operate");
@@ -38,5 +40,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!result.ok) return useCaseError(result.error);
 
   await relayOutbox({ workerId: "web", limit: 20 }, container);
-  return viewAfter(container, id, session.organizationId);
+  return NextResponse.json({
+    view: await buildInboxView(container, id, session.organizationId),
+    modeChanged: result.value.modeChanged,
+  });
 }

@@ -12,10 +12,10 @@ test.describe("E12 · /admin/health", () => {
     expect(res.status()).toBe(200);
     const html = await res.text();
     for (const heading of [
-      "Salud de la instancia",
+      "Estado del sistema",
       "Modo de datos",
       "Base de datos",
-      "Cola de jobs (outbox)",
+      "Cola de tareas en segundo plano",
       "Realtime",
       "Presupuesto de IA del día",
     ]) {
@@ -26,7 +26,7 @@ test.describe("E12 · /admin/health", () => {
 
   test("muestra conteos numéricos de pendientes y dead", async ({ page }) => {
     await page.goto(`${BASE}/admin/health`);
-    await expect(page.getByRole("heading", { name: "Cola de jobs (outbox)" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cola de tareas en segundo plano" })).toBeVisible();
     await expect(page.locator('[data-count="dead"]')).toHaveText(/^\d+$/);
     await expect(page.locator('[data-count="pending"]')).toHaveText(/^\d+$/);
     await expect(page.locator('[data-count="dead"]')).toHaveText("0");

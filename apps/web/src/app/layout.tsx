@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 import "./globals.css";
 import { headers } from "next/headers";
 import { resolveSession } from "@/lib/auth/session";
+import { accountIdentity } from "@/lib/auth/account";
 import { cuentaActiva, leerNombreSeguro, type CuentaActiva } from "@/lib/auth/cuenta-activa";
 import { nombreOrganizacionActiva } from "@/lib/auth/organizacion-activa";
-import { LayoutShell } from "./layout-shell";
+import { LayoutShell, type AccountInfo } from "./layout-shell";
 
 export const metadata: Metadata = {
   title: `Agency Core — Bandeja de mensajería multicanal`,
@@ -13,19 +14,19 @@ export const metadata: Metadata = {
 };
 
 /**
- * Solo el rol y la cuenta activa (correo, organización y rol) llegan al cliente: el rol oculta los ítems de
- * navegación que la sesión no puede usar, y la cuenta activa alimenta el bloque fijo del pie. Se lee la
- * sesión UNA vez por petición. La autorización real sigue en cada página y en cada acción. Sin sesión (o
- * si la lectura falla): sin nav ni bloque.
+ * Solo la identidad de la cuenta llega al cliente (rol, nombre y si puede cerrar sesión) para el menú y
+ * la navegación, y la cuenta activa (correo, organización y rol) para el bloque fijo del layout. Se lee la
+ * sesión UNA vez por petición (resolveSession) y de esa misma lectura salen ambos datos. La autorización
+ * real sigue en cada página y en cada acción. Sin sesión (o si la lectura falla): sin nav ni bloque.
  */
-async function readSesionVisible() {
+async function readAccount(): Promise<{ account: AccountInfo | null; cuenta: CuentaActiva | null }> {
   try {
     const session = await resolveSession(process.env, await headers());
     // Nombre de la organización de esa misma sesión. Si la lectura falla, el bloque muestra el id.
     const nombre = session ? await leerNombreSeguro(() => nombreOrganizacionActiva(session.organizationId)) : null;
-    return { role: session?.role ?? null, cuenta: cuentaActiva(session, nombre) };
+    return { account: accountIdentity(session), cuenta: cuentaActiva(session, nombre) };
   } catch {
-    return { role: null, cuenta: null };
+    return { account: null, cuenta: null };
   }
 }
 
@@ -34,11 +35,11 @@ export default async function RootLayout({
 }: Readonly<{
   children: ReactNode;
 }>) {
-  const { role, cuenta } = await readSesionVisible();
+  const { account, cuenta } = await readAccount();
   return (
     <html lang="es">
       <body>
-        <LayoutShell role={role} cuenta={cuenta}>{children}</LayoutShell>
+        <LayoutShell account={account} cuenta={cuenta}>{children}</LayoutShell>
       </body>
     </html>
   );

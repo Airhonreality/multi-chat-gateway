@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { strings } from "@/lib/strings";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +11,10 @@ import { EmptyState, ErrorState } from "@/components/ui/index";
 import { ConversationList } from "./conversation-list";
 import { ConversationView } from "./conversation-view";
 import { ContextPanel } from "./context-panel";
-import { CommandPalette } from "./command-palette";
+import { CommandPalette, type StageMoveTarget } from "./command-palette";
+import { headerConnection, type ChannelState } from "./header-status";
+import { nextVisibleConversationId } from "./keyboard-nav";
+import { filterBySegment, type InboxSegment } from "@/lib/inbox-segment-filter";
 import type { ContactSearchResult } from "./crm-types";
 import type { HistoryImportState } from "@agency/contracts";
 import type { MessageMediaView, MessageQuoteView } from "@/lib/history/view-types";
@@ -18,13 +23,21 @@ export type ConversationStatus = "open" | "snoozed" | "closed";
 export type Automode = "AI_ON" | "HUMAN";
 export type DraftStatus = "pending" | "approved" | "rejected";
 export type InboxStatus = "idle" | "loading" | "error" | "disconnected";
+/**
+ * Motivo de la intervención de la IA en una conversación (CG-11). "escalated": la IA pasó la
+ * conversación a un humano. Null o ausente: no hay motivo que mostrar.
+ */
+export type AiReason = "escalated";
 
 export interface ConversationItem {
   id: string;
   contactName: string;
   contactSegment: string;
   preview: string;
+  /** Hora de la vista (respaldo si falta `lastMessageAt`). */
   time: string;
+  /** Instante ISO del último mensaje; la hora se muestra en la zona del navegador. */
+  lastMessageAt?: string | null;
   unreadCount: number;
   automode: Automode;
   status: ConversationStatus;
@@ -36,6 +49,8 @@ export interface ConversationItem {
   avatar?: string;
   /** Estado de la importación del historial del chat. Distinto de "complete" = "Historial parcial". */
   historyState?: HistoryImportState;
+  /** Motivo de la intervención de la IA, si la hay. Se muestra en la cabecera de la conversación. */
+  aiReason?: AiReason | null;
 }
 
 export interface MessageItem {
@@ -75,15 +90,23 @@ export interface ThreeColumnInboxProps {
   onSelectConversation: (id: string) => void;
   onSendMessage: (text: string) => void;
   onRetryMessage: (messageId: string) => void;
-  onDraftDecision: (messageId: string, decision: "approve" | "reject") => void;
+  /** Aprueba (con `editedBody` si el operador corrigió el texto) o rechaza un borrador. */
+  onDraftDecision: (messageId: string, decision: "approve" | "reject", editedBody?: string) => void;
   onToggleAutomode: (id: string, automode: Automode) => void;
   onAssign: (id: string) => void;
   onDismissConflict: (id: string) => void;
   onReload: () => void;
   status: InboxStatus;
+  /** Aviso de una acción fallida (asignar, modo, borrador, reintento). Se muestra con role="alert". */
+  actionError?: string | null;
+  onDismissActionError?: () => void;
   /** CRM (Cmd+K): búsqueda de contactos y cambio de etapa. Opcionales: sin ellos no hay sección de contactos. */
   onSearchContacts?: (query: string) => Promise<ContactSearchResult>;
   onMoveContactStage?: (contactId: string, toStageId: string, expectedStageId: string | null) => Promise<string | null>;
+  /** Estado real del canal de WhatsApp (CG-03). Sin él, la cabecera no afirma conexión. */
+  channel?: ChannelState;
+  /** Conversación cuyo último envío manual la pasó a modo humano (D-15). Aviso con "Deshacer". */
+  sentModeChangeId?: string | null;
 }
 
 export function ThreeColumnInbox({
@@ -100,12 +123,22 @@ export function ThreeColumnInbox({
   onDismissConflict,
   onReload,
   status,
+  actionError,
+  onDismissActionError,
   onSearchContacts,
   onMoveContactStage,
+  channel = "unchecked",
+  sentModeChangeId = null,
 }: ThreeColumnInboxProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  // listOpen: columna de lista en escritorio (md+). mobileListOpen: lista a pantalla completa en móvil.
   const [listOpen, setListOpen] = useState(true);
+  const [mobileListOpen, setMobileListOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // Chip de segmento compartido con la lista: Alt+flechas recorre solo lo que la lista muestra (CG-05).
+  const [segment, setSegment] = useState<InboxSegment>("all");
+  // Cambio de etapa desde el panel de contexto: abre la paleta directamente en el paso de etapa (CG-24).
+  const [stageTarget, setStageTarget] = useState<StageMoveTarget | null>(null);
 
   const query = searchQuery.trim().toLowerCase();
   const filteredConversations = conversations.filter(
@@ -114,6 +147,9 @@ export function ThreeColumnInbox({
       c.contactName.toLowerCase().includes(query) ||
       c.preview.toLowerCase().includes(query),
   );
+
+  // Lo que la lista muestra con el chip activo (búsqueda y segmento). Base de Alt+flechas.
+  const visibleConversations = filterBySegment(filteredConversations, segment);
 
   const activeConv = conversations.find((c) => c.id === activeConversationId) ?? null;
 
@@ -132,26 +168,40 @@ export function ThreeColumnInbox({
         onToggleAutomode(activeConv.id, activeConv.automode === "AI_ON" ? "HUMAN" : "AI_ON");
         return;
       }
-      if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && conversations.length > 0) {
+      if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        const next = nextVisibleConversationId(
+          visibleConversations.map((c) => c.id),
+          activeConversationId,
+          e.key === "ArrowDown" ? "next" : "previous",
+        );
+        if (next === null) return;
         e.preventDefault();
-        const offset = e.key === "ArrowDown" ? 1 : -1;
-        const index = conversations.findIndex((c) => c.id === activeConversationId);
-        const next = index === -1 ? 0 : (index + offset + conversations.length) % conversations.length;
-        onSelectConversation(conversations[next].id);
+        onSelectConversation(next);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [conversations, activeConversationId, activeConv, onToggleAutomode, onSelectConversation]);
+  }, [visibleConversations, activeConversationId, activeConv, onToggleAutomode, onSelectConversation]);
 
-  const headerStatusLabel =
-    status === "disconnected"
-      ? strings.status.disconnected
-      : status === "loading"
-        ? strings.status.loading
-        : status === "error"
-          ? strings.status.error
-          : strings.status.online;
+  const openStagePalette = () => {
+    if (!contact) return;
+    setStageTarget({ contactId: contact.id, name: contact.name });
+    setPaletteOpen(true);
+  };
+
+  const closePalette = () => {
+    setPaletteOpen(false);
+    setStageTarget(null);
+  };
+
+
+  const connection = headerConnection(status, channel);
+
+  // Al abrir una conversación desde la lista (o la paleta), en móvil se pasa a la vista de conversación.
+  const openConversation = (id: string) => {
+    onSelectConversation(id);
+    setMobileListOpen(false);
+  };
 
   return (
     <div className="flex h-screen flex-col bg-background">
@@ -167,8 +217,8 @@ export function ThreeColumnInbox({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          <Badge variant={status === "disconnected" || status === "error" ? "destructive" : "default"}>
-            {headerStatusLabel}
+          <Badge variant={connection.variant} role="status" aria-live="polite">
+            {connection.label}
           </Badge>
           <Button
             variant="outline"
@@ -182,6 +232,7 @@ export function ThreeColumnInbox({
           <Button
             variant="ghost"
             size="icon"
+            className="hidden md:inline-flex"
             onClick={() => setListOpen((open) => !open)}
             aria-label={strings.common.toggleList}
             aria-expanded={listOpen}
@@ -194,12 +245,30 @@ export function ThreeColumnInbox({
         </div>
       </header>
 
+      {actionError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-destructive/40 bg-destructive/5 px-4 py-2 text-sm text-destructive"
+        >
+          <p>{actionError}</p>
+          {onDismissActionError && (
+            <Button variant="ghost" size="sm" onClick={onDismissActionError}>
+              {strings.inbox.dismissAlert}
+            </Button>
+          )}
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Columna 1: lista de conversaciones (tableta y escritorio) */}
-        {listOpen && (
+        {/* Columna 1: lista de conversaciones. En móvil ocupa la pantalla hasta abrir una conversación. */}
+        {(listOpen || mobileListOpen) && (
           <aside
             aria-label={strings.inbox.listLabel}
-            className="hidden w-[300px] flex-col border-r border-border md:flex xl:w-[360px]"
+            className={cn(
+              "w-full flex-col md:w-[300px] md:border-r md:border-border xl:w-[360px]",
+              mobileListOpen ? "flex" : "hidden",
+              listOpen ? "md:flex" : "md:hidden",
+            )}
           >
             <div className="border-b border-border p-4">
               <div className="relative">
@@ -241,14 +310,34 @@ export function ThreeColumnInbox({
               ) : status === "disconnected" ? (
                 <ErrorState className="m-4 border-0 bg-transparent" title={strings.status.disconnected} description={strings.inbox.disconnectedHint} />
               ) : conversations.length === 0 ? (
-                <EmptyState className="h-full justify-center p-6" title={strings.inbox.empty} description={strings.inbox.emptyHint} />
+                // Sin ningún canal: el siguiente paso es conectarlo. Con canal: solo esperar mensajes.
+                channel === "none" ? (
+                  <EmptyState
+                    className="h-full justify-center p-6"
+                    title={strings.inbox.empty}
+                    description={strings.inbox.emptyNoChannelHint}
+                    action={
+                      <Button asChild>
+                        <Link href="/canales">{strings.inbox.connectChannel}</Link>
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    className="h-full justify-center p-6"
+                    title={strings.inbox.empty}
+                    description={strings.inbox.emptyHint}
+                  />
+                )
               ) : filteredConversations.length === 0 ? (
                 <EmptyState className="h-full justify-center p-6" title={strings.inbox.noResults} description={strings.inbox.noResultsHint} />
               ) : (
                 <ConversationList
                   conversations={filteredConversations}
+                  segment={segment}
+                  onSegmentChange={setSegment}
                   activeId={activeConversationId}
-                  onSelect={onSelectConversation}
+                  onSelect={openConversation}
                   onToggleAutomode={onToggleAutomode}
                   onAssign={onAssign}
                 />
@@ -257,22 +346,37 @@ export function ThreeColumnInbox({
           </aside>
         )}
 
-        {/* Columna 2: conversación */}
-        <div className="flex min-w-0 flex-1 flex-col bg-background">
+        {/* Columna 2: conversación. En móvil solo se ve cuando la lista está oculta. */}
+        <div
+          className={cn(
+            "min-w-0 flex-1 flex-col bg-background",
+            mobileListOpen ? "hidden md:flex" : "flex",
+          )}
+        >
+          {!mobileListOpen && (
+            <div className="shrink-0 border-b border-border p-2 md:hidden">
+              <Button variant="ghost" size="sm" onClick={() => setMobileListOpen(true)}>
+                {strings.inbox.backToList}
+              </Button>
+            </div>
+          )}
           {activeConv ? (
-            <ConversationView
-              conversation={activeConv}
-              messages={messages}
-              onSendMessage={onSendMessage}
-              onRetryMessage={onRetryMessage}
-              onDraftDecision={onDraftDecision}
-              onToggleAutomode={onToggleAutomode}
-              onAssign={onAssign}
-              onDismissConflict={onDismissConflict}
-              contactName={contact?.name ?? activeConv.contactName}
-              contactPhone={contact?.phone ?? null}
-              contactSegment={contact?.segment ?? activeConv.contactSegment}
-            />
+            <div className="flex min-h-0 flex-1 flex-col">
+              <ConversationView
+                conversation={activeConv}
+                messages={messages}
+                onSendMessage={onSendMessage}
+                onRetryMessage={onRetryMessage}
+                onDraftDecision={onDraftDecision}
+                onToggleAutomode={onToggleAutomode}
+                onAssign={onAssign}
+                onDismissConflict={onDismissConflict}
+                contactName={contact?.name ?? activeConv.contactName}
+                contactPhone={contact?.phone ?? null}
+                contactSegment={contact?.segment ?? activeConv.contactSegment}
+                automodeChangedBySend={sentModeChangeId === activeConv.id}
+              />
+            </div>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-muted-foreground">
               <p>{strings.inbox.noSelection}</p>
@@ -286,7 +390,10 @@ export function ThreeColumnInbox({
             aria-label={strings.context.heading}
             className="hidden w-[360px] flex-col border-l border-border bg-background xl:flex"
           >
-            <ContextPanel contact={contact} />
+            <ContextPanel
+              contact={contact}
+              onChangeStage={onSearchContacts && onMoveContactStage ? openStagePalette : undefined}
+            />
           </aside>
         ) : null}
       </div>
@@ -295,8 +402,9 @@ export function ThreeColumnInbox({
         <CommandPalette
           conversations={conversations}
           activeConversation={activeConv}
-          onClose={() => setPaletteOpen(false)}
-          onSelectConversation={onSelectConversation}
+          stageTarget={stageTarget}
+          onClose={closePalette}
+          onSelectConversation={openConversation}
           onToggleAutomode={onToggleAutomode}
           onAssign={onAssign}
           onSearchContacts={onSearchContacts}

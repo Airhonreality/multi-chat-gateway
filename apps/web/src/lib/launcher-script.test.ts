@@ -11,10 +11,28 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
    - un `pnpm` simulado en $HOME/.local/bin que hace de la base (estado y cierre de una instalación a medias).
    El lanzador no pide correo ni contraseña: el primer usuario se crea en el navegador (/registro).
    - procesos de prueba que se paran solo por su PID. Nunca se usa pkill ni se toca el puerto 3000.
-   El puerto 50298 del lanzador debe estar libre; si no lo está, los casos que lo usan se omiten. */
+   Usa un puerto libre que elige el sistema (MCG_APP_PORT), no el 50298 de tu app: así las pruebas no
+   dependen de que tu propia instancia del lanzador esté apagada. */
 
 const SCRIPT = fileURLToPath(new URL("../../../../scripts/launcher/multichatgateway.sh", import.meta.url));
-const APP_PORT = 50298;
+
+/** Puerto libre elegido por el sistema operativo: se reserva y se suelta antes de usarlo. */
+async function puertoDisponible(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+/** Puerto del lanzador de esta prueba: se elige justo antes de cada prueba, no al cargar el módulo (evita la carrera). */
+let APP_PORT = 0;
+/** Procesos de prueba creados en la prueba en curso: se paran en afterEach aunque la prueba falle. */
+const procesosCreados: ChildProcess[] = [];
 const CORREO = "ana@dominio.es";
 const CLAVE = "clave-valida-123";
 
@@ -66,6 +84,7 @@ function entorno(extra: Record<string, string> = {}): typeof process.env {
     MCG_TEST_DIR: sandbox.testDir,
     MCG_NO_BROWSER: "1",
     MCG_NO_WAIT: "1",
+    MCG_APP_PORT: String(APP_PORT),
     ...extra,
   } as typeof process.env;
 }
@@ -107,21 +126,6 @@ function valorEnv(clave: string): string {
   return linea ? linea.slice(clave.length + 1) : "";
 }
 
-/** Puerto libre comprobando la conexión (sin matar nada). */
-async function puertoLibre(port: number): Promise<boolean> {
-  const { connect } = await import("node:net");
-  return new Promise((resolve) => {
-    const socket = connect({ port, host: "127.0.0.1" });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.once("error", () => resolve(true));
-  });
-}
-
-const PUERTO_LIBRE = await puertoLibre(APP_PORT);
-
 /** Servidor HTTP propio en el puerto del lanzador. Lo cerramos siempre al terminar la prueba. */
 function servirEnPuerto(): Promise<Server> {
   return new Promise((resolve, reject) => {
@@ -140,7 +144,9 @@ function cerrar(server: Server): Promise<void> {
 
 /** Proceso de prueba que es líder de su propio grupo (como lo deja el lanzador con setsid). */
 function procesoDePrueba(): ChildProcess {
-  return spawn("sleep", ["120"], { detached: true, stdio: "ignore" });
+  const proceso = spawn("sleep", ["120"], { detached: true, stdio: "ignore" });
+  procesosCreados.push(proceso);
+  return proceso;
 }
 
 function vivo(pid: number): boolean {
@@ -161,11 +167,21 @@ async function esperarParada(pid: number, ms = 5000): Promise<boolean> {
   return !vivo(pid);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  APP_PORT = await puertoDisponible();
   sandbox = makeSandbox();
 });
 
 afterEach(() => {
+  for (const proceso of procesosCreados.splice(0)) {
+    if (proceso.pid !== undefined && vivo(proceso.pid)) {
+      try {
+        process.kill(-proceso.pid, "SIGKILL");
+      } catch {
+        /* ya parado */
+      }
+    }
+  }
   rmSync(sandbox.dir, { recursive: true, force: true });
 });
 
@@ -240,7 +256,7 @@ describe("Lanzador · segunda ejecución y secretos (LAU-05, LAU-09, LAU-10)", (
 });
 
 describe("Lanzador · puerto y procesos (LAU-06 a LAU-08, LAU-11)", () => {
-  it.skipIf(!PUERTO_LIBRE)("LAU-06 puerto ocupado por otra aplicación: aviso claro, sin decir que la app ya está en marcha", async () => {
+  it("LAU-06 puerto ocupado por otra aplicación: aviso claro, sin decir que la app ya está en marcha", async () => {
     const otra = await servirEnPuerto();
     try {
       const res = await runLauncherAsync([]);
@@ -253,7 +269,7 @@ describe("Lanzador · puerto y procesos (LAU-06 a LAU-08, LAU-11)", () => {
     }
   });
 
-  it.skipIf(!PUERTO_LIBRE)("LAU-07 app del lanzador ya en marcha: abre el navegador sin arrancar otra instancia", async () => {
+  it("LAU-07 app del lanzador ya en marcha: abre el navegador sin arrancar otra instancia", async () => {
     const app = procesoDePrueba();
     const pid = app.pid!;
     mkdirSync(sandbox.state, { recursive: true });
@@ -270,7 +286,7 @@ describe("Lanzador · puerto y procesos (LAU-06 a LAU-08, LAU-11)", () => {
     }
   });
 
-  it.skipIf(!PUERTO_LIBRE)("LAU-08 --stop detiene el grupo de procesos que arrancó el lanzador", async () => {
+  it("LAU-08 --stop detiene el grupo de procesos que arrancó el lanzador", async () => {
     const app = procesoDePrueba();
     const pid = app.pid!;
     mkdirSync(sandbox.state, { recursive: true });

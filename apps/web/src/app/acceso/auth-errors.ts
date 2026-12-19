@@ -1,6 +1,16 @@
 import { strings } from "@/lib/strings";
+import type { EstadoPrimerUso } from "@/lib/first-use";
 
 const COPY = strings.auth;
+
+/**
+ * Enlace "Crea una cuenta" de /acceso. Solo tiene sentido sin organización, pero esa situación ya
+ * redirige a /registro (destinoSinOrganizacion). Con organización (o sin base live) el enlace no se
+ * muestra: llevaría a un aviso de "ya hay organización" (CG-19).
+ */
+export function mostrarEnlaceRegistro(estado: EstadoPrimerUso): boolean {
+  return estado === "sin_organizacion";
+}
 
 /**
  * Aviso de la pantalla de acceso. `error` es un fallo que impide entrar (rojo, con icono y título);

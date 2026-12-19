@@ -16,77 +16,20 @@ import {
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { AutoSyncOnOpen } from "@/components/sync/auto-sync-on-open";
 import { Sheet, SheetClose, SheetContent, SheetOverlay, SheetTitle } from "@/components/ui/sheet";
+import type { Role } from "@/lib/auth/policy";
 import type { CuentaActiva } from "@/lib/auth/cuenta-activa";
+import { cuentaEtiqueta, type NavGroup, type NavItem, visibleGroups } from "./nav-groups";
 import { CuentaActivaBloque } from "./cuenta-activa";
-import { can, type Permission, type Role } from "@/lib/auth/policy";
-import {
-  Activity,
-  Building2,
-  HeartPulse,
-  LayoutDashboard,
-  Mail,
-  Menu,
-  Settings,
-  Smartphone,
-  User,
-  Users,
-  X,
-} from "lucide-react";
+import { Menu, User, X } from "lucide-react";
 
-interface NavItem {
-  href: string;
-  label: string;
-  icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
-  /** Permiso que exige la página de destino. Si la sesión no lo tiene, el ítem se OCULTA (no se deshabilita). */
-  permission: Permission;
-}
-
-interface NavGroup {
-  id: string;
-  label: string;
-  items: ReadonlyArray<NavItem>;
-}
-
-/**
- * Navegación agrupada por tarea (2.3). El permiso de cada ítem coincide con el que comprueba su página
- * (`inbox:read` o `admin:manage`), así que nunca aparece un enlace que luego redirige o niega.
- */
-const NAV_GROUPS: ReadonlyArray<NavGroup> = [
-  {
-    id: "nav-operar",
-    label: strings.nav.groupOperate,
-    items: [
-      { href: "/inbox", label: strings.nav.inbox, icon: Mail, permission: "inbox:read" },
-      { href: "/contacts", label: strings.nav.contacts, icon: Users, permission: "inbox:read" },
-      { href: "/projects", label: strings.nav.projects, icon: LayoutDashboard, permission: "inbox:read" },
-    ],
-  },
-  {
-    id: "nav-configurar",
-    label: strings.nav.groupConfigure,
-    items: [
-      { href: "/canales", label: strings.nav.channels, icon: Smartphone, permission: "admin:manage" },
-      { href: "/sources", label: strings.nav.sources, icon: Activity, permission: "admin:manage" },
-      { href: "/catalog", label: strings.nav.catalog, icon: Building2, permission: "inbox:read" },
-      { href: "/settings", label: strings.nav.settings, icon: Settings, permission: "admin:manage" },
-    ],
-  },
-  {
-    id: "nav-admin",
-    label: strings.nav.groupAdmin,
-    items: [{ href: "/admin/health", label: strings.nav.health, icon: HeartPulse, permission: "admin:manage" }],
-  },
-];
-
-/** Grupos con los ítems que el rol puede ver. Sin rol, no hay navegación. */
-function visibleGroups(role: Role | null): ReadonlyArray<NavGroup> {
-  if (!role) return [];
-  return NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => can(role, item.permission)),
-  })).filter((group) => group.items.length > 0);
+/** Datos de la cuenta que muestra el menú. Los resuelve el servidor (layout.tsx); no se inventan aquí. */
+export interface AccountInfo {
+  role: Role;
+  /** Nombre del usuario de la sesión. `null` si la cuenta no tiene nombre. En mock es un fixture. */
+  name: string | null;
+  /** Cerrar sesión solo existe con Better Auth (live). En mock no se ofrece. */
+  canSignOut: boolean;
 }
 
 function NavLink({ item, isActive }: { item: NavItem; isActive: boolean }) {
@@ -127,8 +70,24 @@ function NavList({ pathname, groups }: { pathname: string; groups: ReadonlyArray
   );
 }
 
-/** Control de cuenta: el único del encabezado. No muestra nombre ni estado porque la sesión no los expone. */
-function UserMenu() {
+/** Control de cuenta: nombre y rol de la sesión, y cerrar sesión (Better Auth) cuando la sesión es live. */
+function UserMenu({ account }: { account: AccountInfo | null }) {
+  const [signingOut, setSigningOut] = React.useState(false);
+
+  async function signOut() {
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/sign-out", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+    } finally {
+      // Si el cierre falló, /acceso redirige a la bandeja mientras la sesión siga activa: el estado real manda.
+      window.location.assign("/acceso");
+    }
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -141,15 +100,27 @@ function UserMenu() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[220px]">
-        <DropdownMenuLabel>{strings.account.menuLabel}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem disabled>{strings.account.signOutSoon}</DropdownMenuItem>
+        <DropdownMenuLabel className="space-y-0.5">
+          {account?.name ? <span className="block truncate font-semibold">{account.name}</span> : null}
+          {account ? (
+            <span className="block text-xs font-normal text-muted-foreground">{cuentaEtiqueta(account.role)}</span>
+          ) : null}
+          {!account ? <span className="block font-normal">{strings.account.menuLabel}</span> : null}
+        </DropdownMenuLabel>
+        {account?.canSignOut ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={signingOut} onSelect={() => void signOut()}>
+              {strings.account.signOut}
+            </DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-function Navbar({ setSidebarOpen, hasNav }: { setSidebarOpen: (open: boolean) => void; hasNav: boolean }) {
+function Navbar({ setSidebarOpen, hasNav, account }: { setSidebarOpen: (open: boolean) => void; hasNav: boolean; account: AccountInfo | null }) {
   return (
     <header className="fixed top-0 left-0 right-0 z-40 border-b border-border bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/60">
       <div className="flex items-center justify-between px-4 lg:px-6 h-14">
@@ -165,8 +136,7 @@ function Navbar({ setSidebarOpen, hasNav }: { setSidebarOpen: (open: boolean) =>
           <span className="hidden sm:block font-semibold tracking-tight">{strings.app.title}</span>
         </div>
         <div className="flex items-center gap-2 lg:gap-4">
-          <AutoSyncOnOpen />
-          <UserMenu />
+          <UserMenu account={account} />
         </div>
       </div>
     </header>
@@ -175,23 +145,23 @@ function Navbar({ setSidebarOpen, hasNav }: { setSidebarOpen: (open: boolean) =>
 
 export function LayoutShell({
   children,
-  role,
+  account,
   cuenta,
 }: Readonly<{
   children: React.ReactNode;
-  /** Rol de la sesión (resuelto en el servidor). `null` sin sesión: no hay navegación. */
-  role: Role | null;
+  /** Cuenta de la sesión (resuelta en el servidor). `null` sin sesión: no hay navegación. */
+  account: AccountInfo | null;
   /** Correo, organización y rol de la sesión (resueltos en el servidor). `null` sin sesión: no hay bloque. */
   cuenta: CuentaActiva | null;
 }>) {
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const pathname = usePathname();
-  const groups = visibleGroups(role);
+  const groups = visibleGroups(account?.role ?? null);
   const hasNav = groups.length > 0;
 
   return (
     <div className="min-h-screen bg-background">
-      <Navbar setSidebarOpen={setSidebarOpen} hasNav={hasNav} />
+      <Navbar setSidebarOpen={setSidebarOpen} hasNav={hasNav} account={account} />
       {hasNav ? (
         <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
           <SheetOverlay />

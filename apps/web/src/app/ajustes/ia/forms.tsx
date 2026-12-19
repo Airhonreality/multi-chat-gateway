@@ -6,7 +6,7 @@ import { INITIAL_AI_FORM_STATE } from "./state";
 import { AI_PROFILES, AI_PROVIDERS, type AiSettings } from "./profiles";
 import { strings } from "@/lib/strings";
 import { FormControl, FormField, FormLabel, FormMessage, useFocusFirstInvalid } from "@/components/ui/form";
-import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select";
+import { Select, SelectTrigger, SelectContent, SelectGroup, SelectItem, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
@@ -32,11 +32,13 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {AI_PROVIDERS.map((p) => (
-                <SelectItem key={p.value} value={p.value} disabled={!p.available}>
-                  {p.label}
-                </SelectItem>
-              ))}
+              <SelectGroup>
+                {AI_PROVIDERS.map((p) => (
+                  <SelectItem key={p.value} value={p.value} disabled={!p.available}>
+                    {p.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
             </SelectContent>
           </Select>
         </FormControl>
@@ -53,11 +55,13 @@ export function AiSettingsForm({ settings }: { settings: AiSettings }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(Object.keys(AI_PROFILES) as Array<keyof typeof AI_PROFILES>).map((key) => (
-                <SelectItem key={key} value={key}>
-                  {AI_PROFILES[key].label}
-                </SelectItem>
-              ))}
+              <SelectGroup>
+                {(Object.keys(AI_PROFILES) as Array<keyof typeof AI_PROFILES>).map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {AI_PROFILES[key].label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
             </SelectContent>
           </Select>
         </FormControl>

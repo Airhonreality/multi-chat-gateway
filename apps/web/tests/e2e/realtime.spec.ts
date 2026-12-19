@@ -108,7 +108,7 @@ test.describe("E6 · realtime y jobs", () => {
     const started = Date.now();
     const sent = await simulate(request, conversationId, text);
     expect(sent.messageId).not.toBeNull();
-    await expect(page.getByRole("main").getByText(text)).toBeVisible({ timeout: 1_000 });
+    await expect(page.getByTestId("message-list").getByText(text)).toBeVisible({ timeout: 1_000 });
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
@@ -126,9 +126,9 @@ test.describe("E6 · realtime y jobs", () => {
     expect(second.messageId).toBe(first.messageId);
     expect(second.seq).toBe(first.seq);
 
-    await expect(page.getByRole("main").getByText(text)).toBeVisible({ timeout: 1_000 });
+    await expect(page.getByTestId("message-list").getByText(text)).toBeVisible({ timeout: 1_000 });
     await page.waitForTimeout(300);
-    await expect(page.getByRole("main").getByText(text)).toHaveCount(1);
+    await expect(page.getByTestId("message-list").getByText(text)).toHaveCount(1);
   });
 
   test("un corte del stream se recupera por seq: sin huecos ni duplicados", async ({ request }) => {

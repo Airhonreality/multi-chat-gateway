@@ -15,6 +15,12 @@ export interface SessionEnv {
 export const MOCK_USER_ID = "33333333-3333-4333-8333-333333333333";
 
 /**
+ * Nombre del usuario fijo de mock. ES UN FIXTURE, no un usuario real: el puerto de sesión de mock no
+ * tiene cuenta. Solo aparece con DATA_MODE=mock y nunca en live.
+ */
+export const MOCK_USER_NAME = "Usuario de demostración (mock)";
+
+/**
  * Puerta del puerto de sesión de mock. Igual que la del simulador: solo DATA_MODE=mock y
  * NODE_ENV distinto de production. En cualquier otro caso no existe usuario fijo.
  */
@@ -31,6 +37,7 @@ export function mockSession(env: SessionEnv): Session | null {
     organizationId: DEMO_ORG_ID,
     membershipId: DEMO_MEMBERSHIP_ID,
     role,
+    name: MOCK_USER_NAME,
     source: "mock-session-port",
   };
 }

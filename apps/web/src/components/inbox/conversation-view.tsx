@@ -7,9 +7,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import type { ConversationItem, MessageItem, Automode } from "./three-column-inbox";
+import {
+  UNDO_WINDOW_MS,
+  automodeChangeNotice,
+  type AutomodeChangeNotice,
+  type AutomodeSnapshot,
+} from "./automode-notice";
 import { MessageMedia } from "@/components/history/message-media";
 import { useOlderHistory } from "@/lib/history/use-older-history";
-import { DISPLAY_TIME_ZONE, dayHeading, timelineWithDaySeparators } from "@/lib/history/day-groups";
+import { dayHeading, horaLocal, timelineWithDaySeparators } from "@/lib/history/day-groups";
 
 interface ConversationViewProps {
   conversation: ConversationItem;
@@ -19,7 +25,7 @@ interface ConversationViewProps {
   contactSegment: string;
   onSendMessage: (text: string) => void;
   onRetryMessage: (messageId: string) => void;
-  onDraftDecision: (messageId: string, decision: "approve" | "reject") => void;
+  onDraftDecision: (messageId: string, decision: "approve" | "reject", editedBody?: string) => void;
   onToggleAutomode: (id: string, automode: Automode) => void;
   onAssign: (id: string) => void;
   onDismissConflict: (id: string) => void;
@@ -28,6 +34,8 @@ interface ConversationViewProps {
    * paginación (la conversación carga sus mensajes completos); ver lib/history/use-older-history.ts.
    */
   onLoadOlder?: () => Promise<boolean>;
+  /** true si el último envío manual pasó esta conversación de IA activa a modo humano (D-15). */
+  automodeChangedBySend?: boolean;
 }
 
 export function ConversationView({
@@ -43,9 +51,11 @@ export function ConversationView({
   onAssign,
   onDismissConflict,
   onLoadOlder,
+  automodeChangedBySend = false,
 }: ConversationViewProps) {
   const [inputValue, setInputValue] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
+  const [modeNotice, setModeNotice] = useState<AutomodeChangeNotice | null>(null);
+  const modeSnapshotRef = useRef<AutomodeSnapshot | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
   const windowClosed = conversation.windowStatus === "closed";
@@ -53,14 +63,33 @@ export function ConversationView({
   const lastMessageId = messages.at(-1)?.id;
   const { loading: loadingOlder } = useOlderHistory({ containerRef: messageListRef, loadOlder: onLoadOlder });
   const now = new Date();
-  const timeline = timelineWithDaySeparators(
-    messages.filter((m) => !(m.aiStep && !m.text)),
-    DISPLAY_TIME_ZONE,
-  );
+  const timeline = timelineWithDaySeparators(messages.filter((m) => !(m.aiStep && !m.text)));
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [lastMessageId]);
+
+  // CG-14: tras un cambio de modo (atajo, paleta, lista o cabecera) se ofrece deshacer durante 5 s.
+  // D-15: si el cambio lo causó un envío manual, el mismo aviso dice que pasamos a modo humano.
+  useEffect(() => {
+    const next = { conversationId: conversation.id, automode: conversation.automode };
+    setModeNotice(automodeChangeNotice(modeSnapshotRef.current, next, automodeChangedBySend ? "send" : "toggle"));
+    modeSnapshotRef.current = next;
+  }, [conversation.id, conversation.automode, automodeChangedBySend]);
+
+  useEffect(() => {
+    if (!modeNotice) return;
+    const timer = setTimeout(() => setModeNotice(null), UNDO_WINDOW_MS);
+    return () => clearTimeout(timer);
+  }, [modeNotice]);
+
+  const undoModeChange = () => {
+    if (!modeNotice) return;
+    // Se marca el modo de destino antes de volver, para que la deshacer no genere otro aviso.
+    modeSnapshotRef.current = { conversationId: modeNotice.conversationId, automode: modeNotice.previous };
+    onToggleAutomode(modeNotice.conversationId, modeNotice.previous);
+    setModeNotice(null);
+  };
 
   const handleSend = (e: FormEvent) => {
     e.preventDefault();
@@ -90,10 +119,10 @@ export function ConversationView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className="px-2 text-[10px]">
+          <Badge variant="outline" className="px-2 text-xs">
             {windowClosed ? strings.inbox.windowClosed : strings.inbox.windowOpen}
           </Badge>
-          <Badge variant={conversation.automode === "AI_ON" ? "secondary" : "outline"} className="px-2 text-[10px]">
+          <Badge variant={conversation.automode === "AI_ON" ? "secondary" : "outline"} className="px-2 text-xs">
             {conversation.automode === "AI_ON" ? strings.inbox.aiOn : strings.inbox.human}
           </Badge>
           <Button variant="outline" size="sm" onClick={() => onToggleAutomode(conversation.id, nextAutomode)}>
@@ -103,11 +132,35 @@ export function ConversationView({
             variant="outline"
             size="sm"
             onClick={() => onAssign(conversation.id)}
+            title={strings.conversation.assignHint}
           >
             {conversation.assignedToMe ? strings.inbox.unassign : strings.inbox.assign}
           </Button>
         </div>
       </div>
+      <p className="border-b border-border bg-background px-4 py-2 text-xs text-muted-foreground">
+        {conversation.automode === "AI_ON" ? strings.conversation.modeHintAi : strings.conversation.modeHintHuman}
+      </p>
+      {conversation.automode === "HUMAN" && conversation.aiReason === "escalated" && (
+        <p className="border-b border-border bg-background px-4 py-2 text-xs font-medium text-warning">
+          {strings.ai.escalated}
+        </p>
+      )}
+
+      {modeNotice && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-info/10 px-4 py-2 text-xs text-info">
+          <span>
+            {modeNotice.cause === "send"
+              ? strings.conversation.modeChangedBySend
+              : modeNotice.current === "AI_ON"
+                ? strings.conversation.modeChangedToAi
+                : strings.conversation.modeChangedToHuman}
+          </span>
+          <Button variant="outline" size="sm" onClick={undoModeChange}>
+            {strings.conversation.undoModeChange}
+          </Button>
+        </div>
+      )}
 
       {conversation.automodeConflict && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-3 text-sm text-destructive">
@@ -140,7 +193,8 @@ export function ConversationView({
                 key={item.key}
                 message={item.message}
                 onRetry={() => onRetryMessage(item.message.id)}
-                onDraftDecision={(decision) => onDraftDecision(item.message.id, decision)}
+                onDraftDecision={(decision, editedBody) => onDraftDecision(item.message.id, decision, editedBody)}
+                windowClosed={windowClosed}
               />
             ),
           )}
@@ -162,21 +216,15 @@ export function ConversationView({
         {windowClosed && (
           <p className="mb-2 text-xs text-muted-foreground">{strings.inbox.windowClosedHint}</p>
         )}
+        {!windowClosed && conversation.automode === "AI_ON" && (
+          <p id="compose-ai-hint" className="mb-2 text-xs text-info">
+            {strings.conversation.aiOnComposerHint}
+          </p>
+        )}
         <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setNotice(strings.conversation.attachNotice)}
-            aria-label={strings.conversation.attach}
-            title={strings.conversation.attach}
-          >
-            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          </Button>
           <Input
             aria-label={strings.conversation.placeholder}
+            aria-describedby={!windowClosed && conversation.automode === "AI_ON" ? "compose-ai-hint" : undefined}
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
             placeholder={windowClosed ? strings.conversation.placeholderClosed : strings.conversation.placeholder}
@@ -187,11 +235,6 @@ export function ConversationView({
             {strings.conversation.send}
           </Button>
         </div>
-        {notice && (
-          <p role="status" className="mt-2 text-xs text-muted-foreground">
-            {notice}
-          </p>
-        )}
       </form>
     </div>
   );
@@ -201,11 +244,16 @@ function MessageBubble({
   message,
   onRetry,
   onDraftDecision,
+  windowClosed,
 }: {
   message: MessageItem;
   onRetry: () => void;
-  onDraftDecision: (decision: "approve" | "reject") => void;
+  /** Con `editedBody`, el operador aprueba el texto corregido (CG-10). */
+  onDraftDecision: (decision: "approve" | "reject", editedBody?: string) => void;
+  windowClosed: boolean;
 }) {
+  const [editingDraft, setEditingDraft] = useState(false);
+  const [draftText, setDraftText] = useState(message.text);
   const isOwn = message.author === "human" || message.author === "ai";
   const avatarLabel = isOwn
     ? message.author === "ai"
@@ -257,17 +305,68 @@ function MessageBubble({
         {message.text && <p>{message.text}</p>}
 
         {message.draftStatus === "pending" && (
-          <div className="mt-2 space-y-2 rounded-md border border-muted bg-muted/30 p-2 text-destructive">
-            <p className="text-xs font-medium">{strings.conversation.draftPending}</p>
+          <div className="mt-2 space-y-2 rounded-md border border-warning/40 bg-warning/10 p-2">
+            <p className="text-xs font-medium text-warning">{strings.conversation.draftPending}</p>
             <p className="text-xs">{strings.conversation.draftPendingHint}</p>
-            <div className="flex gap-2">
-              <Button size="sm" variant="default" onClick={() => onDraftDecision("approve")}>
-                {strings.conversation.draftApprove}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => onDraftDecision("reject")}>
-                {strings.conversation.draftReject}
-              </Button>
-            </div>
+            {editingDraft ? (
+              <div className="space-y-2">
+                <label htmlFor={`draft-edit-${message.id}`} className="block text-xs font-medium">
+                  {strings.conversation.draftEditLabel}
+                </label>
+                <textarea
+                  id={`draft-edit-${message.id}`}
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value)}
+                  rows={3}
+                  maxLength={4096}
+                  className="w-full rounded-md border border-input bg-background p-2 text-sm text-foreground"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={!draftText.trim() || windowClosed}
+                    onClick={() => {
+                      onDraftDecision("approve", draftText.trim());
+                      setEditingDraft(false);
+                    }}
+                  >
+                    {strings.conversation.draftApproveEdited}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setDraftText(message.text);
+                      setEditingDraft(false);
+                    }}
+                  >
+                    {strings.conversation.draftEditCancel}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="default" onClick={() => onDraftDecision("approve")}>
+                  {strings.conversation.draftApprove}
+                </Button>
+                {!windowClosed && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setDraftText(message.text);
+                      setEditingDraft(true);
+                    }}
+                  >
+                    {strings.conversation.draftEdit}
+                  </Button>
+                )}
+                <Button size="sm" variant="outline" onClick={() => onDraftDecision("reject")}>
+                  {strings.conversation.draftReject}
+                </Button>
+              </div>
+            )}
           </div>
         )}
         {message.draftStatus === "approved" && (
@@ -279,28 +378,23 @@ function MessageBubble({
 
         {message.status && (
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span className={cn("text-[10px]", statusColors[message.status] ?? "")}>
+            <span className={cn("text-xs", statusColors[message.status] ?? "")}>
               {strings.message.status[message.status]}
             </span>
             {message.status === "failed" && (
               <>
-                <span className="text-[10px] text-destructive">{strings.conversation.sendFailedHint}</span>
-                <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onRetry}>
+                <span className="text-xs text-destructive">{strings.conversation.sendFailedHint}</span>
+                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={onRetry}>
                   {strings.conversation.retry}
                 </Button>
               </>
             )}
             {message.status === "unknown" && (
-              <>
-                <span className="text-[10px] text-muted-foreground">{strings.conversation.sendUnknownHint}</span>
-                <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onRetry}>
-                  {strings.conversation.checkStatus}
-                </Button>
-              </>
+              <span className="text-xs text-muted-foreground">{strings.conversation.sendUnknownHint}</span>
             )}
           </div>
         )}
-        <span className="mt-0.5 block text-[10px] text-muted-foreground">{message.time}</span>
+        <span className="mt-0.5 block text-xs text-muted-foreground" suppressHydrationWarning>{message.occurredAt ? horaLocal(message.occurredAt) : message.time}</span>
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import { anySyncStale, type SyncRecord } from "@/app/canales/sync-policy";
 import type { SyncState } from "./state";
 
 /*
- * Acciones de sincronización de /sources (1.2) y de la sincronización al abrir la app (1.3).
+ * Acciones de sincronización de los canales (tarjeta de /canales) y de la sincronización al abrir la app.
  * Todas exigen `admin:manage` (como /canales) y no devuelven valores de credenciales.
  */
 
@@ -19,7 +19,6 @@ export async function syncChannelAction(_prev: SyncState, formData: FormData): P
   const channel = await ctx.deps.instance.findChannel(ctx.ctx.organizationId, String(formData.get("channelId") ?? ""));
   if (!channel) return { status: "error", reason: "generic" };
   const record = await syncChannel(ctx.deps, ctx.ctx, channel, new Date());
-  revalidatePath("/sources");
   revalidatePath("/canales");
   return toState(record);
 }
@@ -36,7 +35,6 @@ export async function syncAllAction(_prev: SyncState): Promise<SyncState> {
     last = await syncChannel(ctx.deps, ctx.ctx, channel, new Date());
     if (last.ok) ok++;
   }
-  revalidatePath("/sources");
   revalidatePath("/canales");
   const allOk = ok === channels.length;
   return { status: allOk ? "ok" : "error", reason: allOk ? null : "generic", ok, total: channels.length, at: last?.at };
@@ -59,7 +57,6 @@ export async function autoSyncIfStaleAction(): Promise<"skipped" | "fresh" | "ok
     const record = await syncChannel(ctx.deps, ctx.ctx, channel, now);
     if (!record.ok) allOk = false;
   }
-  revalidatePath("/sources");
   revalidatePath("/canales");
   return allOk ? "ok" : "error";
 }

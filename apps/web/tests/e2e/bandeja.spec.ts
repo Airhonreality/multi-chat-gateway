@@ -74,7 +74,9 @@ test.describe("Envío y estados de entrega", () => {
     await expect(attempts.last()).toHaveAttribute("data-status", "sent");
   });
 
-  test("resultado desconocido no se reenvía: Comprobar estado deja el mensaje en Desconocido", async ({ page }) => {
+  // Intención ajustada (CG-01): ya no hay botón "Comprobar estado" en un mensaje que el servidor no puede
+  // consultar. Se comprueba que el aviso explica qué hacer y que el mensaje no se reenvía ni se duplica.
+  test("resultado desconocido no se reenvía: el aviso pide comprobarlo y no hay botón de reenvío", async ({ page }) => {
     await page.goto(`${E2E_SERVERS.envioDesconocido}/inbox`);
     await composer(page).fill("Mensaje sin confirmar");
     const posted = sendResponse(page);
@@ -83,8 +85,8 @@ test.describe("Envío y estados de entrega", () => {
 
     const msg = messageWith(page, "Mensaje sin confirmar");
     await expect(msg).toHaveAttribute("data-status", "unknown");
-    await msg.getByRole("button", { name: "Comprobar estado", exact: true }).click();
-    await expect(msg).toHaveAttribute("data-status", "unknown");
+    await expect(msg.getByRole("button", { name: "Comprobar estado", exact: true })).toHaveCount(0);
+    await expect(msg.getByText("No sabemos si llegó. No lo reenvíes sin comprobarlo en tu teléfono.")).toBeVisible();
     await expect(messageWith(page, "Mensaje sin confirmar")).toHaveCount(1);
   });
 });
@@ -95,9 +97,9 @@ test.describe("Acciones de conversación", () => {
     await page.goto("/inbox");
     await conversationRow(page, "Marina López").click();
     const toggled = mutationResponse(page, /\/api\/inbox\/conversations\/[^/]+\/automode$/);
-    await page.getByRole("button", { name: "Activar IA", exact: true }).click();
+    await page.getByRole("button", { name: "Pasar a modo IA", exact: true }).click();
     await toggled;
-    await expect(page.getByRole("button", { name: "Pasar a humano", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Pasar a modo humano", exact: true })).toBeVisible();
   });
 
   test("un borrador pendiente de la IA se puede aprobar y pasa a mensaje enviado", async ({ page }) => {
@@ -115,7 +117,7 @@ test.describe("Acciones de conversación", () => {
   test("ventana cerrada deshabilita el composer y explica por qué", async ({ page }) => {
     await page.goto(`${E2E_SERVERS.ventanaCerrada}/inbox`);
     await expect(composer(page)).toBeDisabled();
-    await expect(page.getByText("Solo plantillas disponibles", { exact: true })).toBeVisible();
+    await expect(page.getByText("La ventana de 24 h está cerrada: responde cuando el cliente escriba de nuevo.", { exact: true })).toBeVisible();
   });
 
   test("la IA escribiendo muestra el paso en curso", async ({ page }) => {

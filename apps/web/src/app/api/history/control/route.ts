@@ -23,11 +23,15 @@ export async function POST(request: Request): Promise<Response> {
     const parsed = HistoryControlCommand.safeParse(raw);
     if (!parsed.success) return historyError(400, "BAD_REQUEST", "action debe ser pause, resume o retry_failed");
 
-    const progress = await ports.control({
+    const { pendiente, ...progress } = await ports.control({
       organizationId: session.organizationId,
       channelId: channelParam,
       command: parsed.data,
     });
-    return Response.json(progress, { headers: { "Cache-Control": "no-store" } });
+    // 202 cuando la orden queda pendiente de que el gateway vuelva a conectarse.
+    return Response.json(
+      { ...progress, pendiente },
+      { status: pendiente ? 202 : 200, headers: { "Cache-Control": "no-store" } },
+    );
   });
 }

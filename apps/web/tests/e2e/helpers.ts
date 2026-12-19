@@ -71,6 +71,8 @@ export const E2E_SERVERS = {
   // en orden, así que no puede compartirse con las pruebas funcionales en paralelo.
   capturaEnvioFallido: e2eUrl(3006),
   capturaEnvioDesconocido: e2eUrl(3007),
+  // Servidor propio de reintento (ux-mutaciones-error): la cola de envio-fallido no se comparte con bandeja.
+  envioFallidoReintento: e2eUrl(3012),
   // Subida local de medios grandes (ver media-local-tamano.spec.ts): servidor con MEDIA_HMAC_SECRET.
   mediaLocal: e2eUrl(3013),
   // Rol operador (MOCK_SESSION_ROLE): debe recibir 403 en acciones de admin.

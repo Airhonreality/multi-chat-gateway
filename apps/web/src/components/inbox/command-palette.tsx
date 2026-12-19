@@ -1,14 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Command } from "cmdk";
 import { strings } from "@/lib/strings";
 import type { Automode, ConversationItem } from "./three-column-inbox";
 import type { ContactHit, ContactSearchResult, CrmStageOption } from "./crm-types";
 
+/** Contacto del que se abre directamente el paso "mover etapa" (botón del panel de contexto, CG-24). */
+export interface StageMoveTarget {
+  contactId: string;
+  name: string;
+}
+
 export interface CommandPaletteProps {
   conversations: ConversationItem[];
   activeConversation: ConversationItem | null;
+  /**
+   * Si se pasa, la paleta abre buscando ese contacto y, al encontrarlo, entra en el paso de etapa.
+   * Es la misma ruta que buscar el contacto y elegir "Mover etapa", sin el paso intermedio.
+   */
+  stageTarget?: StageMoveTarget | null;
   onClose: () => void;
   onSelectConversation: (id: string) => void;
   onToggleAutomode: (id: string, automode: Automode) => void;
@@ -30,6 +41,7 @@ const SEARCH_DEBOUNCE_MS = 150;
 export function CommandPalette({
   conversations,
   activeConversation,
+  stageTarget = null,
   onClose,
   onSelectConversation,
   onToggleAutomode,
@@ -37,7 +49,8 @@ export function CommandPalette({
   onSearchContacts,
   onMoveContactStage,
 }: CommandPaletteProps) {
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(stageTarget?.name ?? "");
+  const stageJumpDone = useRef(false);
   const [contacts, setContacts] = useState<ContactSearchResult | null>(null);
   const [searching, setSearching] = useState(false);
   const [contactError, setContactError] = useState(false);
@@ -71,6 +84,17 @@ export function CommandPalette({
       onSearchContacts(query)
         .then((result) => {
           if (cancelled) return;
+          if (stageTarget && !stageJumpDone.current) {
+            const hit = result.hits.find((h) => h.contactId === stageTarget.contactId);
+            if (hit) {
+              stageJumpDone.current = true;
+              setStages(result.stages);
+              setMoveError(null);
+              setSelected(hit);
+              setSearch("");
+              return;
+            }
+          }
           setContacts(result);
           setContactError(false);
         })
@@ -88,7 +112,7 @@ export function CommandPalette({
       clearTimeout(timer);
     };
     // onSearchContacts se toma en el momento de la consulta: depende solo del texto y del modo.
-  }, [query, selected]);
+  }, [query, selected, stageTarget]);
 
   const runAndClose = (action: () => void) => {
     action();
@@ -289,9 +313,16 @@ export function CommandPalette({
             {nothingToShow && <p className="px-3 py-6 text-center text-sm text-muted-foreground">{strings.palette.empty}</p>}
           </Command.List>
         </Command>
-        <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
-          {strings.palette.shortcutsHint}
-        </p>
+        <div className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
+          <p className="font-medium">{strings.palette.shortcuts}</p>
+          <ul>
+            {strings.palette.shortcutList.map((shortcut) => (
+              <li key={shortcut.keys}>
+                <kbd className="font-mono">{shortcut.keys}</kbd> {shortcut.action}
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
     </div>
   );

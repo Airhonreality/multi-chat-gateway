@@ -143,7 +143,7 @@ test.describe("E13 · primer uso: organización y primer usuario en el navegador
       const p = await anon.newPage();
       await p.goto(`${BASE}/registro`);
       await expect(p).toHaveURL(/\/acceso\?motivo=organizacion-existente$/);
-      await expect(p.getByText("Ya hay una organización en este equipo. Entra con tu correo.")).toBeVisible();
+      await expect(p.getByText("Ya hay una organización en esta instalación. Entra con tu correo.")).toBeVisible();
       await expect(p.getByRole("form", { name: "Primer uso: organización y primer usuario", exact: true })).toHaveCount(0);
 
       // La API tampoco crea nada: 409 y sin filas nuevas.
@@ -166,8 +166,8 @@ test.describe("E13 · primer uso: organización y primer usuario en el navegador
       const p = await anon.newPage();
       await p.goto(`${BASE}/setup`);
       // Sigue detrás del token de instalación, pero ya no ofrece crear un propietario.
-      await expect(p.getByRole("form", { name: "Token de instalación", exact: true })).toBeVisible();
-      await expect(p.getByRole("form", { name: "Propietario de la instancia" })).toHaveCount(0);
+      await expect(p.getByRole("form", { name: "Código de instalación", exact: true })).toBeVisible();
+      await expect(p.getByRole("form", { name: "Propietario de la organización" })).toHaveCount(0);
     } finally {
       await anon.close();
     }

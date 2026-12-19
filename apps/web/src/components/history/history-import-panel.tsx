@@ -52,6 +52,7 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
   const [pendingAction, setPendingAction] = useState<HistoryControlCommand["action"] | null>(null);
+  const [controlPending, setControlPending] = useState(false);
   const shouldPoll = progress === null || shouldPollHistory(progress.state);
 
   useEffect(() => {
@@ -82,6 +83,7 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
   const runAction = async (action: HistoryControlCommand["action"]) => {
     setPendingAction(action);
     setActionFailed(false);
+    setControlPending(false);
     try {
       const response = await fetch(`/api/history/control${query}`, {
         method: "POST",
@@ -90,9 +92,14 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
         cache: "no-store",
         credentials: "same-origin",
       });
-      const parsed = response.ok ? HistoryProgress.safeParse(await response.json()) : null;
-      if (parsed?.success) setProgress(parsed.data);
-      else setActionFailed(true);
+      const body: unknown = response.ok ? await response.json() : null;
+      const parsed = body === null ? null : HistoryProgress.safeParse(body);
+      if (parsed?.success) {
+        setProgress(parsed.data);
+        setControlPending(response.status === 202);
+      } else {
+        setActionFailed(true);
+      }
     } catch {
       setActionFailed(true);
     } finally {
@@ -135,6 +142,11 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
           <h3 id={titleId} className="text-sm font-semibold">{strings.history.panel.title}</h3>
           <Badge variant={badge.variant} data-state={progress.state}>{badge.label}</Badge>
         </div>
+        {controls.resume ? (
+          <Button size="sm" onClick={() => void runAction("resume")} disabled={busy}>
+            {strings.history.panel.resumeNow}
+          </Button>
+        ) : null}
         {hasMenu ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -183,6 +195,12 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
         </div>
       </details>
 
+      {controls.resume ? <p className="text-sm text-muted-foreground">{strings.history.panel.pausedHint}</p> : null}
+      {controlPending ? (
+        <Alert variant="info">
+          <AlertDescription>{strings.history.panel.pendingControl}</AlertDescription>
+        </Alert>
+      ) : null}
       {actionFailed && (
         <Alert variant="destructive">
           <AlertTitle>{strings.history.panel.actionError}</AlertTitle>

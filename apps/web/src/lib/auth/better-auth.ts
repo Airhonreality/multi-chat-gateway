@@ -3,11 +3,12 @@ import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { authSchema } from "@agency/db/auth-schema";
 import { findActiveMembershipsForUser } from "@agency/db/auth-membership";
-import type { LiveContainer } from "@agency/db";
+import { mustChangePasswordFor, type Db, type LiveContainer } from "@agency/db";
 import { getRuntime } from "@/lib/runtime";
 import { logger } from "@/lib/log/logger";
 import { MEMBERSHIP_ROLE_MAP } from "./policy";
 import type { Session } from "./types";
+import { displayName } from "./account";
 
 /**
  * Better Auth 1.7.18 (E12, hallazgo B; versión exacta en apps/web/package.json).
@@ -39,10 +40,14 @@ export interface AuthMembership {
 
 export type MembershipLookup = (userId: string) => Promise<AuthMembership[]>;
 
-/** Lo que necesita la autenticación de una instancia: adaptador de Better Auth y búsqueda de membresías. */
+/** ¿Tiene el usuario una contraseña temporal pendiente de cambio (D-02)? */
+export type PasswordStateLookup = (userId: string) => Promise<boolean>;
+
+/** Lo que necesita la autenticación de una instancia: adaptador de Better Auth, membresías y cambio pendiente. */
 export interface AuthStore {
   database: BetterAuthOptions["database"];
   lookupMemberships: MembershipLookup;
+  mustChangePassword: PasswordStateLookup;
 }
 
 export interface AuthConfig {
@@ -81,17 +86,19 @@ export function authStoreFor(db: AuthDb): AuthStore {
   return {
     database: drizzleAuthDatabase(db),
     lookupMemberships: (userId) => findActiveMembershipsForUser(db, userId),
+    mustChangePassword: (userId) => mustChangePasswordFor(db as Db, userId),
   };
 }
 
 /**
  * Sesión de aplicación para un usuario autenticado. Devuelve null si el usuario no tiene exactamente
  * una membresía activa con un rol de aplicación. Varias membresías se rechazan hasta que exista un
- * selector de organización.
+ * selector de organización. El nombre (opcional) viene del mismo registro de usuario que ya se leyó.
  */
 export async function toAppSession(
   userId: string,
   lookup: MembershipLookup,
+  name: string | null = null,
   email: string | null = null,
 ): Promise<Session | null> {
   const rows = await lookup(userId);
@@ -105,21 +112,49 @@ export async function toAppSession(
     organizationId: row.organizationId,
     membershipId: row.membershipId,
     role,
+    name: displayName(name),
     email,
     source: "better-auth",
   };
 }
 
-/** Lee la sesión de Better Auth de las cabeceras y la traduce a sesión de aplicación. */
-export async function readSession(auth: AppAuth, headers: Headers, lookup: MembershipLookup): Promise<Session | null> {
+/**
+ * Lee la sesión de Better Auth de las cabeceras y la traduce a sesión de aplicación.
+ * D-02: si el usuario tiene una contraseña temporal pendiente, no hay sesión de aplicación (null). Así
+ * todas las rutas y páginas que usan resolveSession deniegan el acceso hasta que cambie la contraseña.
+ * El flujo de cambio lee la identidad con `pendingPasswordChangeUserId`.
+ */
+export async function readSession(
+  auth: AppAuth,
+  headers: Headers,
+  lookup: MembershipLookup,
+  mustChange?: PasswordStateLookup,
+): Promise<Session | null> {
   const result = await auth.api.getSession({ headers });
-  return result ? toAppSession(result.user.id, lookup, result.user.email) : null;
+  if (!result) return null;
+  if (mustChange && (await mustChange(result.user.id))) return null;
+  return toAppSession(result.user.id, lookup, result.user.name, result.user.email);
+}
+
+/**
+ * Identidad de la sesión de Better Auth cuando hay un cambio de contraseña pendiente. Null si no hay
+ * sesión o si no hay nada pendiente. Solo lo usan /acceso y /cambiar-contrasena.
+ */
+export async function readPendingPasswordChange(
+  auth: AppAuth,
+  headers: Headers,
+  mustChange: PasswordStateLookup,
+): Promise<string | null> {
+  const result = await auth.api.getSession({ headers });
+  if (!result) return null;
+  return (await mustChange(result.user.id)) ? result.user.id : null;
 }
 
 /** Better Auth y búsqueda de membresías de una instancia live, ligados a su contenedor (una vez). */
 interface LiveAuthentication {
   auth: AppAuth;
   lookup: MembershipLookup;
+  mustChange: PasswordStateLookup;
 }
 
 const LIVE_AUTH = new WeakMap<LiveContainer, LiveAuthentication>();
@@ -141,6 +176,7 @@ export function liveAuthFor(
     entry = {
       auth: createAuth({ secret: env.AUTH_SECRET, baseURL: env.APP_URL, database: store.database }),
       lookup: store.lookupMemberships,
+      mustChange: store.mustChangePassword,
     };
     LIVE_AUTH.set(container, entry);
   }
@@ -170,15 +206,37 @@ export async function betterAuthSession(headers: Headers): Promise<Session | nul
   try {
     const runtime = await getRuntime();
     if (runtime.mode !== "live") return null;
-    const { auth, lookup } = liveAuthFor(runtime.container, {
+    const { auth, lookup, mustChange } = liveAuthFor(runtime.container, {
       AUTH_SECRET: process.env.AUTH_SECRET,
       APP_URL: process.env.APP_URL,
     });
-    return await readSession(auth, headers, lookup);
+    return await readSession(auth, headers, lookup, mustChange);
   } catch (error) {
     logger.error("auth.live_session_failed", {
       reason: error instanceof AuthNotConfiguredError ? "not_configured" : "error",
       message: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/**
+ * Usuario con cambio de contraseña pendiente en la petición (D-02), o null. Misma política fail-closed
+ * que betterAuthSession: cualquier fallo responde null y no concede nada.
+ */
+export async function pendingPasswordChangeUserId(headers: Headers): Promise<string | null> {
+  if (!hasSessionCookie(headers)) return null;
+  try {
+    const runtime = await getRuntime();
+    if (runtime.mode !== "live") return null;
+    const { auth, mustChange } = liveAuthFor(runtime.container, {
+      AUTH_SECRET: process.env.AUTH_SECRET,
+      APP_URL: process.env.APP_URL,
+    });
+    return await readPendingPasswordChange(auth, headers, mustChange);
+  } catch (error) {
+    logger.error("auth.pending_password_check_failed", {
+      reason: error instanceof AuthNotConfiguredError ? "not_configured" : "error",
     });
     return null;
   }

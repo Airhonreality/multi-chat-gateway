@@ -8,14 +8,16 @@ import { Button } from "@/components/ui/button";
 import { PAGE_TITLE_CLASS } from "@/components/ui/control-size";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { destinoSinPermiso } from "@/lib/permiso-redireccion";
 import {
   FormControl,
   FormField,
   FormLabel,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import { PersonasSection } from "./personas/section";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
@@ -23,9 +25,9 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage({ searchParams }: { searchParams: SearchParams }) {
   const session = await resolveSession(process.env, await headers());
-  if (!session || !decideAccess(session, "admin:manage").allowed) {
-    redirect("/acceso?next=" + encodeURIComponent("/settings"));
-  }
+  if (!session) redirect("/acceso?next=" + encodeURIComponent("/settings"));
+  // Sin permiso no se sirve nada de admin: se lleva a la bandeja con el motivo (NAV-03, CG-30).
+  if (!decideAccess(session, "admin:manage").allowed) redirect(destinoSinPermiso());
 
   await getRuntime();
 
@@ -75,12 +77,14 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectLabel>{strings.settings.timezone}</SelectLabel>
-                    <SelectItem value="UTC">UTC</SelectItem>
-                    <SelectItem value="America/Mexico_City">Ciudad de México</SelectItem>
-                    <SelectItem value="America/Bogota">Bogotá</SelectItem>
-                    <SelectItem value="America/Argentina/Buenos_Aires">Buenos Aires</SelectItem>
-                    <SelectItem value="Europe/Madrid">Madrid</SelectItem>
+                    <SelectGroup>
+                      <SelectLabel>{strings.settings.timezone}</SelectLabel>
+                      <SelectItem value="UTC">UTC</SelectItem>
+                      <SelectItem value="America/Mexico_City">Ciudad de México</SelectItem>
+                      <SelectItem value="America/Bogota">Bogotá</SelectItem>
+                      <SelectItem value="America/Argentina/Buenos_Aires">Buenos Aires</SelectItem>
+                      <SelectItem value="Europe/Madrid">Madrid</SelectItem>
+                    </SelectGroup>
                   </SelectContent>
                 </Select>
               </FormControl>
@@ -93,10 +97,12 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectLabel>{strings.settings.language}</SelectLabel>
-                    <SelectItem value="es">Español</SelectItem>
-                    <SelectItem value="en">Inglés</SelectItem>
-                    <SelectItem value="pt">Portugués</SelectItem>
+                    <SelectGroup>
+                      <SelectLabel>{strings.settings.language}</SelectLabel>
+                      <SelectItem value="es">Español</SelectItem>
+                      <SelectItem value="en">Inglés</SelectItem>
+                      <SelectItem value="pt">Portugués</SelectItem>
+                    </SelectGroup>
                   </SelectContent>
                 </Select>
               </FormControl>
@@ -105,6 +111,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
           </form>
         </CardContent>
       </Card>
+      <Separator />
+      <PersonasSection />
     </div>
   );
 }

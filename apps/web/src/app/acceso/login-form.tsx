@@ -34,7 +34,7 @@ function NoticeBox({ notice }: { notice: LoginNotice }) {
       <div className="min-w-0 space-y-1">
         <AlertTitle>{notice.title}</AlertTitle>
         <AlertDescription className="leading-snug">{notice.message}</AlertDescription>
-        {notice.code ? <p className="text-xs opacity-80">{COPY.supportCode(notice.code)}</p> : null}
+        {notice.code ? <p className="text-xs opacity-80">{COPY.errorCode(notice.code)}</p> : null}
         {notice.action ? (
           <a href={notice.action.href} className="inline-block pt-1 text-sm font-medium underline underline-offset-4">
             {notice.action.label}
@@ -45,17 +45,22 @@ function NoticeBox({ notice }: { notice: LoginNotice }) {
   );
 }
 
-/** Formulario de acceso con Better Auth (correo y contraseña). El registro público está deshabilitado. */
+/**
+ * Formulario de acceso con Better Auth (correo y contraseña). El registro no es público: solo existe el
+ * primer uso (sin organización). El enlace a crear cuenta se muestra solo si `showRegisterLink` lo indica.
+ */
 export function LoginForm({
   next,
   installationPending = false,
   sessionExpired = false,
   organizationExists = false,
+  showRegisterLink = false,
 }: {
   next: string;
   installationPending?: boolean;
   sessionExpired?: boolean;
   organizationExists?: boolean;
+  showRegisterLink?: boolean;
 }) {
   const [notice, setNotice] = useState<LoginNotice | null>(null);
   const [fieldErrors, setFieldErrors] = useState<LoginFieldErrors>({});
@@ -157,12 +162,14 @@ export function LoginForm({
           <Button type="submit" disabled={pending} aria-busy={pending} className="w-full">
             {pending ? COPY.loginPending : COPY.loginSubmit}
           </Button>
-          <p className="mt-4 text-center text-xs text-muted-foreground">
-            {COPY.noAccount}{" "}
-            <a href="/registro" className="underline underline-offset-4 hover:text-primary">
-              {COPY.createAccount}
-            </a>
-          </p>
+          {showRegisterLink ? (
+            <p className="mt-4 text-center text-xs text-muted-foreground">
+              {COPY.noAccount}{" "}
+              <a href="/registro" className="underline underline-offset-4 hover:text-primary">
+                {COPY.createAccount}
+              </a>
+            </p>
+          ) : null}
         </form>
       </div>
     </Card>

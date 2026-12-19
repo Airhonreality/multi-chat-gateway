@@ -31,8 +31,18 @@ async function unifyInvalidEmailAsCredentials(request: Request, response: Respon
   );
 }
 
+/**
+ * El alta pública por HTTP está cerrada: los operadores se invitan desde Ajustes (D-02) y el primer
+ * usuario se crea en /registro. Sin esto, cualquiera podría crear una cuenta de Better Auth sin membresía.
+ * El caso de uso de pruebas sigue llamando a la API directamente, que no pasa por esta ruta.
+ */
+function isPublicSignUp(request: Request): boolean {
+  return request.method === "POST" && new URL(request.url).pathname.startsWith("/api/auth/sign-up");
+}
+
 async function handle(request: Request, method: "GET" | "POST"): Promise<Response> {
   if (mockSessionEnabled(process.env)) return NextResponse.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  if (isPublicSignUp(request)) return NextResponse.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
   try {
     const { auth } = await liveAuthentication();
     const handlers = toNextJsHandler(auth);

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getRuntime } from "@/lib/runtime";
 import { crearPrimeraOrganizacion, primerUso, RegistroPrimerUsoInput } from "@/lib/first-use";
 import { strings } from "@/lib/strings";
+import { erroresPorCampo } from "@/app/registro/registro-errors";
 
 const COPY = strings.auth;
 
@@ -23,7 +24,12 @@ export async function POST(request: Request): Promise<Response> {
     const body: unknown = await request.json().catch(() => null);
     const parsed = RegistroPrimerUsoInput.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: parsed.error.issues.map((i) => i.message).join(", ") }, { status: 400 });
+      // `fieldErrors` asocia cada mensaje a su campo. `error` es un resumen corto (el cliente antiguo
+      // lo mostraba tal cual); ya no concatena los mensajes.
+      return NextResponse.json(
+        { error: COPY.registerFieldsInvalid, fieldErrors: erroresPorCampo(parsed.error.issues) },
+        { status: 400 },
+      );
     }
 
     const runtime = await getRuntime();

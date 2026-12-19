@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { openPostgres, migrateDatabase, OWNER_CONTEXT_KEY, type DbClient, type LiveContainer } from "@agency/db";
+import { openPostgres, migrateDatabase, schema, OWNER_CONTEXT_KEY, type DbClient, type LiveContainer } from "@agency/db";
 import { ORG_CARPINTERIA } from "@agency/mock";
 import { WHATSAPP_SECRET_NAMES } from "../../src/lib/webhooks/whatsapp";
 
@@ -57,4 +57,29 @@ export async function seedWhatsappConfig(c: LiveContainer, values: { appSecret: 
   if (!admin) throw new Error("seedWhatsappConfig: el contenedor no tiene clave maestra");
   await admin.put({ organizationId: ORG_CARPINTERIA.id, name: WHATSAPP_SECRET_NAMES.appSecret }, values.appSecret, { membershipId: null });
   await admin.put({ organizationId: ORG_CARPINTERIA.id, name: WHATSAPP_SECRET_NAMES.verifyToken }, values.verifyToken, { membershipId: null });
+}
+
+/**
+ * Deja la instalación en `completed` en la base de `url` (la que usa DATABASE_URL del servidor livePg).
+ * Sin esto, /acceso redirige a /registro (primer uso) y los specs live no llegan a iniciar sesión.
+ * Usa la tabla `installation` (fila singleton id = 1, columna `status`, ver packages/db/src/schema.ts).
+ * La fila la crea la aplicación al migrar/arrancar: esta función NO la inventa. Si no existe, lanza error.
+ * Solo la llaman los specs que necesitan instalación completada, nunca la configuración global
+ * ni setup-wizard.spec.ts (que depende del primer uso).
+ */
+export async function marcarInstalacionCompletada(url: string): Promise<void> {
+  const client = openPostgres(url, { max: 1 });
+  try {
+    const now = new Date();
+    const filas = await client.db
+      .update(schema.installation)
+      .set({ status: "completed", completedAt: now, updatedAt: now })
+      .where(undefined)
+      .returning({ id: schema.installation.id });
+    if (filas.length === 0) {
+      throw new Error("marcarInstalacionCompletada: no hay fila en installation (la aplicación debe migrar y arrancar antes)");
+    }
+  } finally {
+    await client.close();
+  }
 }

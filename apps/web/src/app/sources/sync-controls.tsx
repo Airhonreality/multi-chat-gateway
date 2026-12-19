@@ -1,13 +1,13 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useId } from "react";
 import { Check, RefreshCw, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { strings } from "@/lib/strings";
 import { syncAllAction, syncChannelAction } from "./actions";
 import { INITIAL_SYNC_STATE, type SyncState } from "./state";
 
-const SYNC = strings.sources.sync;
+const SYNC = strings.canales.sync;
 
 function reasonText(state: SyncState): string {
   if (state.reason && state.reason !== "generic") return SYNC.reason[state.reason];
@@ -20,7 +20,7 @@ function allResultText(state: SyncState): string {
   return state.status === "ok" ? summary : `${summary} ${SYNC.allError}`;
 }
 
-/** Sincronizar una fuente. Estados: en curso, listo, error con reintento. */
+/** Sincronizar un canal (dentro de su tarjeta). Estados: en curso, listo, error con reintento. */
 export function SyncRowControl({ channelId }: { channelId: string }) {
   const [state, action, pending] = useActionState(syncChannelAction, INITIAL_SYNC_STATE);
   return (
@@ -48,15 +48,21 @@ export function SyncRowControl({ channelId }: { channelId: string }) {
   );
 }
 
-/** Sincronizar todas las fuentes de la organización. */
+/** Sincronizar todos los canales de la organización. Solo se muestra con más de un canal. */
 export function SyncAllControl({ disabled }: { disabled: boolean }) {
   const [state, action, pending] = useActionState(syncAllAction, INITIAL_SYNC_STATE);
+  const hintId = useId();
   return (
     <form action={action} className="flex flex-col items-end gap-1">
-      <Button type="submit" disabled={disabled || pending}>
+      <Button type="submit" disabled={disabled || pending} aria-describedby={disabled ? hintId : undefined}>
         <RefreshCw className={pending ? "h-4 w-4 animate-spin" : "h-4 w-4"} aria-hidden="true" />
         {pending ? SYNC.syncing : SYNC.all}
       </Button>
+      {disabled ? (
+        <span id={hintId} className="text-xs text-muted-foreground">
+          {SYNC.noChannel}
+        </span>
+      ) : null}
       {!pending && state.status !== "idle" ? (
         <span role={state.status === "error" ? "alert" : "status"} className={state.status === "error" ? "text-xs text-destructive" : "text-xs text-success"}>
           {allResultText(state)}

@@ -42,7 +42,7 @@ function toState(result: StepResult): ActionState {
 /** Paso 2: token de instalación. Límite de 5 intentos por minuto; éxito = cookie firmada de 30 minutos. */
 export async function submitSetupToken(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const token = process.env.SETUP_TOKEN;
-  if (!token) return { ok: false, error: "Esta instancia no usa token de instalación." };
+  if (!token) return { ok: false, error: "Esta instalación no pide código de instalación." };
   if (!setupAttempts().tryAttempt(Date.now())) {
     return { ok: false, error: "Demasiados intentos. Espera un minuto y vuelve a probar." };
   }

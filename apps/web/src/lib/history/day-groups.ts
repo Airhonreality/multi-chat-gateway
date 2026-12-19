@@ -1,6 +1,7 @@
 /**
- * Separadores de día para la conversación. Lógica pura: los mensajes llegan en orden cronológico y
- * un separador se inserta antes del primer mensaje de cada día (según `timeZone`).
+ * Separadores de día para la conversación. Lógica pura: los mensajes se ordenan por fecha (el historial
+ * puede llegar desordenado) y un separador se inserta antes del primer mensaje de cada día (según `timeZone`).
+ * Cada clave de separador aparece una sola vez: React exige claves únicas.
  */
 
 export interface DayGroupable {
@@ -23,28 +24,49 @@ export function timelineWithDaySeparators<T extends DayGroupable>(
   timeZone?: string,
 ): TimelineItem<T>[] {
   const timeline: TimelineItem<T>[] = [];
+  const emitted = new Set<string>();
   let currentDay: string | null = null;
-  for (const message of items) {
-    if (message.occurredAt) {
-      const at = new Date(message.occurredAt);
-      if (!Number.isNaN(at.getTime())) {
-        const dayKey = dayKeyOf(at, timeZone);
-        if (dayKey !== currentDay) {
-          timeline.push({ kind: "separator", key: `day-${dayKey}`, dayKey, at });
-          currentDay = dayKey;
-        }
+  const sorted = sortKeepingUndated(items);
+  for (const message of sorted) {
+    const at = message.occurredAt ? new Date(message.occurredAt) : null;
+    if (at && !Number.isNaN(at.getTime())) {
+      const dayKey = dayKeyOf(at, timeZone);
+      if (dayKey !== currentDay && !emitted.has(dayKey)) {
+        timeline.push({ kind: "separator", key: `day-${dayKey}`, dayKey, at });
+        emitted.add(dayKey);
       }
+      currentDay = dayKey;
     }
     timeline.push({ kind: "message", key: message.id, message });
   }
   return timeline;
+
 }
 
-/** Zona de visualización de la bandeja (la misma que las horas de los mensajes). */
-export const DISPLAY_TIME_ZONE = "Europe/Madrid";
+/** Ordena por fecha solo los mensajes con fecha válida; los demás se quedan en su posición. */
+function sortKeepingUndated<T extends DayGroupable>(items: readonly T[]): T[] {
+  const time = (m: T): number | null => {
+    if (!m.occurredAt) return null;
+    const t = new Date(m.occurredAt).getTime();
+    return Number.isNaN(t) ? null : t;
+  };
+  const dated = items.filter((m) => time(m) !== null).sort((x, y) => (time(x) ?? 0) - (time(y) ?? 0));
+  let next = 0;
+  return items.map((m) => (time(m) === null ? m : dated[next++]));
+}
+
+/**
+ * Hora HH:MM en la zona del entorno (en el navegador, la del usuario). Sin `timeZone` no se fija
+ * ninguna zona: horas y separadores de día usan la misma.
+ */
+export function horaLocal(at: Date | string, timeZone?: string): string {
+  const date = typeof at === "string" ? new Date(at) : at;
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit", timeZone }).format(date);
+}
 
 /** Encabezado de un separador: "Hoy" si es el día actual; si no, fecha larga en español. */
-export function dayHeading(at: Date, now: Date, todayLabel: string, timeZone: string = DISPLAY_TIME_ZONE): string {
+export function dayHeading(at: Date, now: Date, todayLabel: string, timeZone?: string): string {
   if (dayKeyOf(at, timeZone) === dayKeyOf(now, timeZone)) return todayLabel;
   return new Intl.DateTimeFormat("es-ES", {
     weekday: "long",

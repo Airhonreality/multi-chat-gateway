@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeSignInFailure, installationPendingNotice, validateLoginFields } from "./auth-errors";
+import { describeSignInFailure, installationPendingNotice, mostrarEnlaceRegistro, validateLoginFields } from "./auth-errors";
 
 describe("describeSignInFailure", () => {
   it("todo aviso tiene título y mensaje no vacíos", () => {
@@ -51,5 +51,13 @@ describe("validateLoginFields", () => {
     });
     expect(validateLoginFields("ana@", "x").email).toBe("Revisa el correo: debe tener la forma nombre@dominio.com.");
     expect(validateLoginFields("ana@dominio.es", "x")).toEqual({});
+  });
+});
+
+describe("mostrarEnlaceRegistro (CG-19)", () => {
+  it("solo sin organización; con organización o sin base live no se ofrece crear cuenta", () => {
+    expect(mostrarEnlaceRegistro("sin_organizacion")).toBe(true);
+    expect(mostrarEnlaceRegistro("con_organizacion")).toBe(false);
+    expect(mostrarEnlaceRegistro("no_live")).toBe(false);
   });
 });

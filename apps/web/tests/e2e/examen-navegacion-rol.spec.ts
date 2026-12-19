@@ -23,10 +23,10 @@ test.describe("Examen · navegación por rol", () => {
     await page.goto(`${OPERADOR}/inbox`);
     const nav = page.getByRole("navigation", { name: "Navegación principal" });
     await expect(nav.getByRole("link", { name: "Bandeja" })).toBeVisible();
-    // "Catálogo" es de lectura (inbox:read), así que el grupo Configurar queda con ese único enlace.
-    const configurar = page.getByRole("group", { name: "Configurar" });
-    await expect(configurar.getByRole("link")).toHaveCount(1);
-    await expect(configurar.getByRole("link", { name: "Catálogo" })).toBeVisible();
+    // Catálogo es de lectura (inbox:read) y va en el grupo Operar (CG-36). Como ningún ítem de
+    // Configurar es de lectura, el grupo entero se oculta para el operador.
+    await expect(page.getByRole("group", { name: "Operar" }).getByRole("link", { name: "Catálogo" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Configurar" })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Admin" })).toHaveCount(0);
     // Ocultos del todo: ni siquiera aparecen deshabilitados.
     await expect(nav.getByRole("link", { name: "Canales" })).toHaveCount(0);

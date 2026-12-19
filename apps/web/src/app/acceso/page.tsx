@@ -2,8 +2,10 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { resolveSession } from "@/lib/auth/session";
 import { getRuntime } from "@/lib/runtime";
+import { pendingPasswordChangeUserId } from "@/lib/auth/better-auth";
 import { destinoSinOrganizacion, MOTIVO_ORGANIZACION_EXISTENTE, primerUso } from "@/lib/first-use";
 import { LoginForm } from "./login-form";
+import { mostrarEnlaceRegistro } from "./auth-errors";
 
 /**
  * Página de acceso (E12, hallazgo B). El formulario entra con Better Auth (live). Si ya hay sesión de
@@ -46,11 +48,14 @@ export default async function AccesoPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  // D-02: con contraseña temporal pendiente, el único destino es el cambio obligatorio.
+  if (await pendingPasswordChangeUserId(await headers())) redirect("/cambiar-contrasena");
   const session = await resolveSession(process.env, await headers());
   if (session) redirect("/inbox");
   const params = await searchParams;
   const motivo = Array.isArray(params.motivo) ? params.motivo[0] : params.motivo;
-  const destino = destinoSinOrganizacion(await primerUsoSeguro());
+  const estado = await primerUsoSeguro();
+  const destino = destinoSinOrganizacion(estado);
   if (destino) redirect(destino);
   const installationPending = await isInstallationPending();
   return (
@@ -60,6 +65,7 @@ export default async function AccesoPage({
         installationPending={installationPending}
         sessionExpired={motivo === "caducada"}
         organizationExists={motivo === MOTIVO_ORGANIZACION_EXISTENTE}
+        showRegisterLink={mostrarEnlaceRegistro(estado)}
       />
     </div>
   );

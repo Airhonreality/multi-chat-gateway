@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { AUTO_SYNC_STALE_MS, anySyncStale, gatewayIsOnline, isSyncStale, minutesSince } from "./sync-policy";
-import { wizardStepOf } from "./wizard-step";
 
 const now = new Date("2026-12-02T12:00:00.000Z");
 
@@ -30,17 +29,5 @@ describe("política de sincronización", () => {
   it("calcula minutos transcurridos sin negativos", () => {
     expect(minutesSince(new Date(now.getTime() - 16 * 60_000).toISOString(), now)).toBe(16);
     expect(minutesSince(new Date(now.getTime() + 60_000).toISOString(), now)).toBe(0);
-  });
-});
-
-describe("paso del asistente", () => {
-  it("sin canal o sin latido, el paso es conectar", () => {
-    expect(wizardStepOf({ hasChannel: false, hasHeartbeat: false, online: false })).toBe("connect");
-    expect(wizardStepOf({ hasChannel: true, hasHeartbeat: false, online: false })).toBe("connect");
-  });
-
-  it("con latido y sin conexión, escanear; conectado, listo", () => {
-    expect(wizardStepOf({ hasChannel: true, hasHeartbeat: true, online: false })).toBe("scan");
-    expect(wizardStepOf({ hasChannel: true, hasHeartbeat: true, online: true })).toBe("done");
   });
 });

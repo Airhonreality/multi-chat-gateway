@@ -19,7 +19,7 @@ const FIRST_NAMES = ["Ana", "Luis", "Marta", "Pablo", "Sofía", "Javier", "Lucí
 const LAST_NAMES = ["García", "López", "Sánchez", "Ruiz", "Fernández", "Gómez", "Torres", "Díaz"];
 
 /** 500 conversaciones sintéticas para probar la lista virtualizada. Solo UI. */
-function volumeView(): InboxView {
+function volumeView(channel: InboxView["channel"]): InboxView {
   const conversations: ConversationItem[] = [];
   const versions: Record<string, number> = {};
   for (let i = 0; i < VOLUME_CONVERSATIONS; i++) {
@@ -37,12 +37,12 @@ function volumeView(): InboxView {
     });
     versions[id] = 1;
   }
-  return { conversations, versions, activeConversationId: null, messages: [], contact: null };
+  return { conversations, versions, activeConversationId: null, messages: [], contact: null, channel };
 }
 
 /** Aplica el estado de interfaz a la vista ya construida desde el contenedor. */
 export function applyUiState(view: InboxView, ui: UiState): InboxView {
-  if (ui === "volumen") return volumeView();
+  if (ui === "volumen") return volumeView(view.channel);
   if (ui === "ia-escribiendo" && view.activeConversationId) {
     const step: MessageItem = { id: "ui-ai-step", author: "ai", text: "", time: "", aiStep: "generator" };
     return { ...view, messages: [...view.messages, step] };

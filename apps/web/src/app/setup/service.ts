@@ -43,8 +43,8 @@ export function isValidTimezone(value: string): boolean {
 }
 
 export const InstanceInput = z.object({
-  instanceName: z.string().trim().min(2, "Pon un nombre a la instancia.").max(120),
-  agencyName: z.string().trim().min(2, "Escribe el nombre de la agencia.").max(120),
+  instanceName: z.string().trim().min(2, "Pon un nombre a la instalación.").max(120),
+  agencyName: z.string().trim().min(2, "Escribe el nombre de la organización.").max(120),
   timezone: z.string().trim().refine(isValidTimezone, "Zona horaria no válida."),
   language: z.enum(["es", "en"], { error: "Idioma no válido." }),
 });
@@ -91,7 +91,7 @@ export async function createOwnerStep(deps: SetupDeps, raw: unknown): Promise<St
   const installation = await deps.instance.getInstallation();
   if (!installation) return { ok: false, error: "La base no está preparada: ejecuta las migraciones." };
   if (installation.status !== "pending") {
-    return { ok: false, error: "Esta instancia ya tiene propietario. Inicia sesión en /acceso." };
+    return { ok: false, error: "Esta instalación ya tiene propietario. Inicia sesión en /acceso." };
   }
   try {
     const owner = await deps.instance.createOwner({
@@ -104,7 +104,7 @@ export async function createOwnerStep(deps: SetupDeps, raw: unknown): Promise<St
     return { ok: true, value: { organizationId: owner.organizationId } };
   } catch (error) {
     if (error instanceof InstallationStateError) {
-      return { ok: false, error: "Esta instancia ya tiene propietario. Inicia sesión en /acceso." };
+      return { ok: false, error: "Esta instalación ya tiene propietario. Inicia sesión en /acceso." };
     }
     throw error;
   }
@@ -153,7 +153,7 @@ export async function completeStep(deps: SetupDeps): Promise<StepResult> {
   const state = await readSetupState(deps);
   if (!state || !state.ownerContext) return { ok: false, error: "Primero crea el propietario." };
   if (state.status === "completed") return { ok: false, error: "La instalación ya está cerrada." };
-  if (!state.instanceConfigured) return { ok: false, error: "Completa los datos de la instancia antes de cerrar." };
+  if (!state.instanceConfigured) return { ok: false, error: "Completa los datos de la instalación antes de cerrar." };
   try {
     await deps.instance.completeInstallation(state.ownerContext.organizationId, null);
   } catch (error) {

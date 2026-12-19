@@ -1,11 +1,11 @@
 /*
- * Proveedores y perfiles de modelo de IA que ofrece la pantalla (docs/05, F4 ítem 1). Los nombres de
+ * Proveedores y perfiles de modelo de IA que ofrece la pantalla. Los nombres de
  * modelo coinciden con DEFAULT_MODELS de packages/llm-provider; si cambian allí, cambian aquí.
  * Solo Anthropic está implementado: el resto se muestra como pendiente.
  */
 export const AI_PROVIDERS = [
   { value: "anthropic", label: "Anthropic", available: true },
-  { value: "deepseek", label: "DeepSeek (pendiente: sin adaptador, ver docs/decisions/e9-motor-ia.md)", available: false },
+  { value: "deepseek", label: "DeepSeek (pendiente: aún no disponible)", available: false },
 ] as const;
 
 export type AiProvider = (typeof AI_PROVIDERS)[number]["value"];

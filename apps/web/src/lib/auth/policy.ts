@@ -20,11 +20,13 @@ export const PERMISSIONS = [
   "inbox:operate",
   /** Acciones de administración de la instancia. */
   "admin:manage",
+  /** Invitar operadores y restablecer su contraseña (D-02). Solo propietario. */
+  "people:manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 const GRANTS: Record<Role, ReadonlySet<Permission>> = {
-  admin: new Set<Permission>(["inbox:read", "inbox:operate", "admin:manage"]),
+  admin: new Set<Permission>(["inbox:read", "inbox:operate", "admin:manage", "people:manage"]),
   operador: new Set<Permission>(["inbox:read", "inbox:operate"]),
 };
 

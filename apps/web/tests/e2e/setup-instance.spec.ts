@@ -187,7 +187,7 @@ test.describe("E12 · pnpm setup:instance en un directorio temporal fuera del re
       expect(output).not.toContain(line.slice(line.indexOf("=") + 1));
     }
     expect(output).toContain("Pasos del titular");
-    expect(output).toContain("[pendiente] Cuenta de Inngest");
+    expect(output).toContain("[pendiente] Servicio de tareas en segundo plano");
   });
 
   test("--check con variables incompletas devuelve error y la misma lista", () => {

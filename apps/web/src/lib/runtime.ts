@@ -63,6 +63,8 @@ async function buildRuntime(): Promise<AppRuntime> {
       masterKey: parseMasterKey(env.data.ENCRYPTION_MASTER_KEY),
       // sse: el contenedor usa su bus en proceso. ably: adaptador de Ably (docs/03-mensajeria.md §6).
       realtime: realtimeFromEnv(realtimeMode, { DATA_MODE: env.data.DATA_MODE, ABLY_API_KEY: env.data.ABLY_API_KEY }),
+      // Modo real: ningún simulador responde (canal sin adaptador, IA simulada, documentos, fuente de datos).
+      realMode: true,
     });
     // Historial: puertos conectados a la base y al almacenamiento de medios (MEDIA_STORAGE, por defecto fs).
     ensureLocalMediaSecret();

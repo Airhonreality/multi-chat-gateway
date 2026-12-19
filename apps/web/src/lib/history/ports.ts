@@ -2,6 +2,8 @@ import type {
   HistoryControlCommand,
   HistoryEventV2,
   HistoryProgress,
+  HistoryVerifyChat,
+  HistoryVerifyResult,
   MediaUploadAbort,
   MediaUploadComplete,
   MediaUploadPlan,
@@ -64,15 +66,28 @@ export interface HistoryPorts {
     progress: HistoryProgress;
   }): Promise<{ pendingControl: HistoryControlCommand["action"] | null }>;
 
+  /**
+   * Comprobación de solo lectura para la reconciliación del gateway: por chat, si existe la conversación,
+   * cuántos mensajes tiene y si están sus dos anclas. No modifica nada.
+   */
+  verifyChats(input: {
+    organizationId: string;
+    channelId: string;
+    chats: HistoryVerifyChat[];
+  }): Promise<HistoryVerifyResult[]>;
+
   /** Progreso agregado para la UI. `channelId` null = todos los canales de la organización. */
   progress(input: { organizationId: string; channelId: string | null }): Promise<HistoryProgress>;
 
-  /** Encola una orden de control para el gateway y devuelve el progreso resultante. */
+  /**
+   * Encola una orden de control para el gateway y devuelve el progreso resultante. `pendiente` es true si el
+   * gateway no ha reportado en los últimos minutos: la orden se aplicará cuando vuelva a conectarse.
+   */
   control(input: {
     organizationId: string;
     channelId: string | null;
     command: HistoryControlCommand;
-  }): Promise<HistoryProgress>;
+  }): Promise<HistoryProgress & { pendiente: boolean }>;
 
   /** Almacenamiento de medios (puerto `MediaStorage`, docs/08 §3.4). */
   storage: {

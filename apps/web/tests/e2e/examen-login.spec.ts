@@ -4,7 +4,7 @@ import { hashPassword } from "better-auth/crypto";
 import { openPostgres, organizations, memberships } from "@agency/db";
 import { authSchema } from "@agency/db/auth-schema";
 import { E2E_SERVERS } from "./helpers";
-import { PG_URL } from "./pg-helpers";
+import { PG_URL, marcarInstalacionCompletada } from "./pg-helpers";
 
 /* Examen QA (docs/qa/examen-qa.md, sección 3 · Login). Casos LOG-01 a LOG-16 y CRE-01.
    Los casos de interfaz responden a la petición de inicio de sesión con respuestas simuladas
@@ -49,6 +49,11 @@ async function openAcceso(page: Page, url: string) {
     return !!el && Object.keys(el).some((k) => k.startsWith("__reactProps"));
   });
 }
+
+test.beforeAll(async () => {
+  // Instalación completada: sin ella /acceso redirige a /registro (primer uso). Ver pg-helpers.
+  if (PG_URL) await marcarInstalacionCompletada(PG_URL);
+});
 
 test.beforeEach(() => {
   // /acceso necesita base de datos: en mock hay sesión fija y redirige a /inbox.
@@ -138,7 +143,7 @@ test.describe("Examen · login: mensajes de error (LOG-01 a LOG-08)", () => {
     const alert = page.locator(ALERT);
     await expect(alert).toContainText("Base de datos no disponible");
     await expect(alert).toContainText("La base de datos no responde");
-    await expect(alert).toContainText("Código de soporte: DATABASE_UNAVAILABLE");
+    await expect(alert).toContainText("Código del error: DATABASE_UNAVAILABLE");
   });
 
   test("LOG-07 configuración incompleta (503 reason=not_configured): título distinto", async ({ page }) => {
@@ -148,7 +153,7 @@ test.describe("Examen · login: mensajes de error (LOG-01 a LOG-08)", () => {
     const alert = page.locator(ALERT);
     await expect(alert).toContainText("Acceso no disponible");
     await expect(alert).not.toContainText("Base de datos no disponible");
-    await expect(alert).toContainText("Código de soporte: AUTH_NOT_CONFIGURED");
+    await expect(alert).toContainText("Código del error: AUTH_NOT_CONFIGURED");
   });
 
   test("LOG-08 error 500 con detalle interno: código corto, sin stack ni SQL en la página", async ({ page }) => {
@@ -163,7 +168,7 @@ test.describe("Examen · login: mensajes de error (LOG-01 a LOG-08)", () => {
     await fillAndSubmit(page, EMAIL, PASSWORD);
     const alert = page.locator(ALERT);
     await expect(alert).toContainText("Error inesperado");
-    await expect(alert).toContainText("Código de soporte: AUTH-500");
+    await expect(alert).toContainText("Código del error: AUTH-500");
     const text = await alert.innerText();
     expect(text).not.toMatch(/stack|SELECT|relation|\/srv\//i);
   });

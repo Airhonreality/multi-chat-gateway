@@ -11,6 +11,10 @@ import type {
 } from "@/components/inbox/three-column-inbox";
 import { strings } from "@/lib/strings";
 import type { MessageMediaView, MessageQuoteView } from "@/lib/history/view-types";
+import { channelStateOf, type ChannelReading, type ChannelState } from "@/components/inbox/header-status";
+import { gatewayIsOnline } from "@/app/canales/sync-policy";
+import { leerEstadoBaileys } from "@/app/canales/estado-canal-lectura";
+import { rutaRepoDesdeEntorno } from "@/app/canales/pairing-code";
 
 /*
  * Campos de historial que el núcleo puede exponer en conversaciones y mensajes (docs/08 §3.3, §13.5).
@@ -36,13 +40,47 @@ export interface InboxView {
   activeConversationId: string | null;
   messages: MessageItem[];
   contact: ContactContext | null;
+  /** Estado real del canal de WhatsApp de la organización (CG-03), calculado en el servidor. */
+  channel: ChannelState;
 }
 
-const TIME_FORMAT = new Intl.DateTimeFormat("es-ES", {
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "Europe/Madrid",
-});
+/**
+ * Lectura del canal de WhatsApp. Con base real: canales de la organización y latido del gateway
+ * Baileys (misma fuente que /canales). El contenedor mock no tiene repositorio de canales: se
+ * reporta "sin canal" en vez de afirmar una conexión que no se ha comprobado.
+ */
+/** Proveedor de cada canal de la organización (id de canal → proveedor). Vacío sin base live. */
+async function channelProvidersOf(container: AppContainer, organizationId: string): Promise<Map<string, string>> {
+  if (!("instance" in container) || !("gateways" in container)) return new Map();
+  const channels = await container.instance.channelsOf(organizationId);
+  return new Map(channels.map((c) => [c.id, c.provider]));
+}
+
+async function channelReadingOf(
+  container: AppContainer,
+  organizationId: string,
+  now: Date,
+): Promise<ChannelReading> {
+  if (!("instance" in container) || !("gateways" in container)) return { hasChannel: false, gatewayOnline: null };
+  const channels = await container.instance.channelsOf(organizationId);
+  if (channels.length === 0) return { hasChannel: false, gatewayOnline: null };
+  const baileys = channels.find((c) => c.provider === "baileys-gateway") ?? null;
+  // Sin canal Baileys (p. ej. solo Cloud API) no hay latido que mirar: se reporta sin comprobar.
+  if (!baileys) return { hasChannel: true, gatewayOnline: null };
+  // Mismo estado único que Canales y /sources (leerEstadoBaileys → estadoDelCanal).
+  const lectura = await leerEstadoBaileys({
+    instance: container.instance,
+    gateways: container.gateways,
+    organizationId,
+    channels,
+    now,
+    repoDir: rutaRepoDesdeEntorno(process.env),
+  });
+  return { hasChannel: true, gatewayOnline: lectura.entradas.estadoGateway === "online", estado: lectura.decision.estado };
+}
+
+// Respaldo en la zona del servidor; la UI muestra la hora en la zona del navegador (horaLocal).
+const TIME_FORMAT = new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit" });
 
 function timeLabel(at: Date | null): string {
   return at ? TIME_FORMAT.format(at) : "";
@@ -98,8 +136,33 @@ function toMessageItem(m: Message): MessageItem {
   return base;
 }
 
-function previewOf(messages: Message[]): string {
-  const last = messages.at(-1);
+/**
+ * Motivo de la intervención de la IA (CG-11). El dominio guarda `automodeReason = "escalation"`
+ * cuando la IA escala; otros valores son texto libre del operador y no son motivo de la IA.
+ */
+export function aiReasonOf(automodeReason: string | null): "escalated" | null {
+  return automodeReason === "escalation" ? "escalated" : null;
+}
+
+/** Instante de un mensaje para ordenarlo: fecha original si existe, si no la de creación. */
+function instanteDe(m: Message): number {
+  return (m.occurredAt ?? m.createdAt).getTime();
+}
+
+/**
+ * Vista previa: el mensaje más reciente por tiempo (no por `seq`, que puede no seguir al reloj
+ * cuando llega historial o un entrante con fecha anterior). `seq` solo desempata.
+ */
+export function previewOf(messages: Message[]): string {
+  let last: Message | undefined;
+  for (const m of messages) {
+    if (!last) {
+      last = m;
+      continue;
+    }
+    const diff = instanteDe(m) - instanteDe(last);
+    if (diff > 0 || (diff === 0 && m.seq > last.seq)) last = m;
+  }
   return last?.body ?? "";
 }
 
@@ -113,10 +176,12 @@ export async function buildInboxView(
   organizationId: string = DEMO_ORG_ID,
 ): Promise<InboxView> {
   const now = container.clock.now();
+  const channel = channelStateOf(await channelReadingOf(container, organizationId, now));
   const conversations = (await container.conversations.listByOrganization(organizationId)).sort(
     (a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0),
   );
   const conflicts = new Set((await container.findAutomodeConflicts()).map((c) => c.conversationId));
+  const providerOfChannel = await channelProvidersOf(container, organizationId);
 
   const items: ConversationItem[] = [];
   const versions: Record<string, number> = {};
@@ -131,21 +196,26 @@ export async function buildInboxView(
       contactSegment: contact?.segment ?? "other",
       preview: previewOf(msgs),
       time: timeLabel(conv.lastMessageAt),
+      lastMessageAt: conv.lastMessageAt ? conv.lastMessageAt.toISOString() : null,
       unreadCount: conv.unreadCount,
       automode: conv.automode as Automode,
       status: conv.status,
-      windowStatus: isCustomerWindowOpen(conv.lastInboundAt, now) ? "open" : "closed",
+      // baileys-gateway no tiene ventana de 24 h: el compositor queda abierto (domain.ts).
+      windowStatus: isCustomerWindowOpen(conv.lastInboundAt, now, providerOfChannel.get(conv.channelId) ?? null)
+        ? "open"
+        : "closed",
       assignedToMe: conv.assigneeMembershipId !== null,
       automodeConflict: conflicts.has(conv.id),
       historyState: (conv as Conversation & HistoryConversationFields).historyState ?? undefined,
+      aiReason: aiReasonOf(conv.automodeReason),
     });
   }
 
   const activeId = conversationId ?? items[0]?.id ?? null;
-  if (!activeId) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null };
+  if (!activeId) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null, channel };
 
   const active = conversations.find((c) => c.id === activeId) ?? null;
-  if (!active) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null };
+  if (!active) return { conversations: items, versions, activeConversationId: null, messages: [], contact: null, channel };
 
   const messages = (await container.messages.findByConversation(active.id, organizationId)).map(toMessageItem);
   const drafts = await container.aiDrafts.listByConversation(active.id, organizationId);
@@ -165,6 +235,7 @@ export async function buildInboxView(
     activeConversationId: active.id,
     messages,
     contact: await contactContext(container, active, organizationId),
+    channel,
   };
 }
 

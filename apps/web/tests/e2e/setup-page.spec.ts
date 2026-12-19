@@ -10,7 +10,7 @@ test.describe("E12 · /setup en modo mock", () => {
     expect(res.status()).toBe(200);
     const body = await res.text();
     expect(body).toContain("Asistente de instalación");
-    expect(body).toContain("pnpm setup:instance");
+    expect(body).toContain("Las claves y la conexión a la base de datos las prepara quien instaló la aplicación");
     expect(body).toContain('data-step="neon"');
     expect(body).toContain('data-step="ably"');
   });

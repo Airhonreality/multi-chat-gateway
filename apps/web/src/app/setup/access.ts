@@ -7,14 +7,28 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  *   la página y el servidor responde con una cookie firmada (ver gate.ts), así el token no viaja en
  *   la URL ni en cada formulario.
  * - Sin SETUP_TOKEN: fuera de producción el asistente está libre; en producción no existe (404).
+ * - Lanzador local (MCG_REPO_DIR, fuera de producción): no genera SETUP_TOKEN y el novato no puede
+ *   introducirlo, así que no se exige aunque el .env.local lo tenga. La app solo escucha en localhost.
+ *   En producción el token sigue siendo obligatorio.
  */
 export type SetupAccess = "allowed" | "token_required" | "not_found";
 
+/** ¿El asistente exige SETUP_TOKEN en este entorno? Único punto de decisión para página y acciones. */
+export function setupTokenExigido(env: {
+  NODE_ENV?: string | undefined;
+  SETUP_TOKEN?: string | undefined;
+  MCG_REPO_DIR?: string | undefined;
+}): boolean {
+  if (!env.SETUP_TOKEN) return false;
+  const lanzadorLocal = env.NODE_ENV !== "production" && Boolean(env.MCG_REPO_DIR);
+  return !lanzadorLocal;
+}
+
 export function decideSetupAccess(
-  env: { NODE_ENV?: string | undefined; SETUP_TOKEN?: string | undefined },
+  env: { NODE_ENV?: string | undefined; SETUP_TOKEN?: string | undefined; MCG_REPO_DIR?: string | undefined },
   gateOpen: boolean,
 ): SetupAccess {
-  if (env.SETUP_TOKEN) return gateOpen ? "allowed" : "token_required";
+  if (setupTokenExigido(env)) return gateOpen ? "allowed" : "token_required";
   return env.NODE_ENV === "production" ? "not_found" : "allowed";
 }
 

@@ -299,6 +299,84 @@ describe("medio antes de conversación", () => {
   });
 });
 
+describe("subida de medios: rechazo del almacén", () => {
+  it("un PUT rechazado con 422 (contenido distinto del sha256) no se reintenta: un intento y error", async () => {
+    const put = vi.fn(async () => {
+      throw new Error("PUT de medio rechazado: 422");
+    });
+    const sleep = vi.fn(async () => undefined);
+    const deps = { core: coreWithPlan("http://127.0.0.1:1/objeto") as unknown as HistoryCore, uploader: { put }, sleep, partRetries: 3, retryBaseMs: 1 };
+
+    await expect(uploadMedia(deps, { bytes: BYTES, sha256: "abc", mimeType: "image/jpeg" })).rejects.toThrow("422");
+
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("un rechazo de infraestructura (InfraError) sí se reintenta dentro de la subida", async () => {
+    const put = vi
+      .fn()
+      .mockRejectedValueOnce(new InfraError("PUT de medio rechazado: 503"))
+      .mockResolvedValueOnce({ etag: '"ok"' });
+    const deps = {
+      core: coreWithPlan("http://127.0.0.1:1/objeto") as unknown as HistoryCore,
+      uploader: { put },
+      sleep: async () => undefined,
+      partRetries: 3,
+      retryBaseMs: 1,
+    };
+
+    const resultado = await uploadMedia(deps, { bytes: BYTES, sha256: "abc", mimeType: "image/jpeg" });
+
+    expect(resultado.uploaded).toBe(true);
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("medio sin URL en el historial", () => {
+  it("una imagen de 'ver una vez' sin url ni clave se cierra como sin_url_en_historial, sin descargar ni reintentar", async () => {
+    const h = makeHarness();
+    // WhatsApp no envía url, directPath ni mediaKey para este medio en el historial (el evento original ya viene así).
+    const sinUrl = waMessage({
+      id: "VER-UNA-VEZ",
+      sinUrl: true,
+      message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18, viewOnce: true } },
+    });
+
+    h.service.captureSync(syncBatch({ messages: [sinUrl] }));
+    await h.service.drain();
+
+    expect(h.net.downloadMedia).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.store.queueCounts()).toMatchObject({ done: 1, dead: 0, pending: 0 });
+    expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
+      type: "media",
+      media: { objectKey: null, unavailableReason: "sin_url_en_historial" },
+    });
+  });
+
+  it("un medio envuelto en associatedChildMessage con url sigue descargándose (no es sin url)", async () => {
+    const h = makeHarness();
+    const envuelto = waMessage({
+      id: "ENVUELTO",
+      message: {
+        associatedChildMessage: {
+          message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18, url: "https://cdn.test/x", directPath: "/x", mediaKey: "AAAA" } },
+        },
+      },
+    });
+
+    h.service.captureSync(syncBatch({ messages: [envuelto] }));
+    await h.service.drain();
+
+    expect(h.net.downloadMedia).toHaveBeenCalledTimes(1);
+    expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
+      type: "media",
+      media: { unavailableReason: null, objectKey: expect.any(String) },
+    });
+  });
+});
+
 beforeEach(() => {
   delete process.env.GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS;
 });

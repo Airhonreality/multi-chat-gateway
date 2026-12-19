@@ -12,7 +12,7 @@ import type { HistoryConfig } from "../config";
 import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
 import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
-import { mapWAMessage, messageSeconds, type MapContext } from "./mapper";
+import { mapWAMessage, messageSeconds, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { RateGuard } from "./rate-guard";
 import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
@@ -756,6 +756,13 @@ export class HistoryService {
     // conversación. La versión con el medio resuelto se publica al final, con la misma clave del proveedor.
     await this.postHistory(payload.event);
 
+    // Sin url ni thumbnailDirectPath no hay de dónde descargar (WhatsApp no lo envía en algunos medios del historial,
+    // p. ej. "ver una vez"). No es un fallo que reintentar: se cierra al instante con su motivo.
+    if (!tieneUrlDeDescarga(raw)) {
+      await this.cerrarSinMedio(item, payload.event, "sin_url_en_historial");
+      return;
+    }
+
     let bytes: Buffer | null = null;
     let unavailableReason: string | null = null;
     try {
@@ -792,10 +799,7 @@ export class HistoryService {
     }
 
     if (bytes === null) {
-      await this.postHistory(withMediaPatch(payload.event, { unavailableReason: unavailableReason ?? "no_disponible" }));
-      store.complete(item.id);
-      store.increment("media_unavailable");
-      store.increment("messages_imported");
+      await this.cerrarSinMedio(item, payload.event, unavailableReason ?? "no_disponible");
       return;
     }
 
@@ -821,6 +825,14 @@ export class HistoryService {
     store.complete(item.id);
     store.increment("messages_imported");
     if (upload.uploaded) store.increment("media_uploaded");
+  }
+
+  /** Cierra un medio que no se puede obtener: publica el motivo, marca el elemento como hecho y lo cuenta. */
+  private async cerrarSinMedio(item: QueueItem, event: HistoryEventV2, motivo: string): Promise<void> {
+    await this.postHistory(withMediaPatch(event, { unavailableReason: motivo }));
+    this.store.complete(item.id);
+    this.store.increment("media_unavailable");
+    this.store.increment("messages_imported");
   }
 
   /** Descarga de un medio con tiempo límite (ver conLimite). */

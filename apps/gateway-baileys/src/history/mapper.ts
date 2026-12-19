@@ -1,4 +1,5 @@
 import {
+  extractMessageContent,
   getContentType,
   normalizeMessageContent,
   WAMessageStubType,
@@ -69,6 +70,19 @@ function toNumber(value: unknown): number | null {
 /** Timestamp del mensaje en segundos (WhatsApp lo entrega como number o Long). */
 export function messageSeconds(message: WAMessage): number {
   return toNumber(message.messageTimestamp) ?? 0;
+}
+
+/**
+ * True si el medio tiene de dónde descargarse. Es el mismo criterio que aplica Baileys antes de pedir la descarga
+ * (contenido desenvuelto, con `url` o `thumbnailDirectPath`). WhatsApp no envía esos campos en algunos medios del
+ * historial, como las imágenes de "ver una vez": sin ellos no hay nada que descargar ni que reintentar.
+ */
+export function tieneUrlDeDescarga(message: WAMessage): boolean {
+  const contenido = extractMessageContent(message.message ?? undefined);
+  const tipo = contenido ? getContentType(contenido) : undefined;
+  const media: unknown = contenido && tipo ? (contenido as Record<string, unknown>)[tipo] : undefined;
+  if (!media || typeof media !== "object") return false;
+  return "url" in media || "thumbnailDirectPath" in media;
 }
 
 /** Segundos de WhatsApp a ISO 8601. */

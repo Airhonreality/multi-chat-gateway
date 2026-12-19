@@ -174,6 +174,8 @@ export function waMessage(params: {
   stubParams?: string[];
   /** Alias del chat (remoteJidAlt de Baileys): el número cuando el chat es @lid, o viceversa. */
   remoteJidAlt?: string;
+  /** Medio sin url, directPath ni mediaKey, como las imágenes de "ver una vez" del historial. Por defecto los medios traen url. */
+  sinUrl?: boolean;
 }): WAMessage {
   const base = {
     key: {
@@ -188,7 +190,34 @@ export function waMessage(params: {
     ...(params.stubType !== undefined ? { messageStubType: params.stubType } : {}),
     ...(params.stubParams ? { messageStubParameters: params.stubParams } : {}),
   };
-  return { ...base, message: params.message ?? undefined } as unknown as WAMessage;
+  return { ...base, message: conDescarga(params.message, params.sinUrl ?? false) } as unknown as WAMessage;
+}
+
+const TIPOS_DE_MEDIO = ["imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage"];
+
+/**
+ * Por defecto, cada medio trae url, directPath y mediaKey (como en WhatsApp), para que sea descargable. Con `sinUrl`
+ * se quitan esos campos; el contenido restante no cambia.
+ */
+function conDescarga(message: Record<string, unknown> | null | undefined, sinUrl: boolean): Record<string, unknown> | undefined {
+  if (!message) return undefined;
+  const salida: Record<string, unknown> = { ...message };
+  for (const tipo of TIPOS_DE_MEDIO) {
+    const medio = salida[tipo];
+    if (!medio || typeof medio !== "object") continue;
+    const copia: Record<string, unknown> = { ...(medio as Record<string, unknown>) };
+    if (sinUrl) {
+      delete copia.url;
+      delete copia.directPath;
+      delete copia.mediaKey;
+    } else {
+      if (!("url" in copia)) copia.url = `https://mmg.test/${tipo}`;
+      if (!("directPath" in copia)) copia.directPath = `/v/${tipo}`;
+      if (!("mediaKey" in copia)) copia.mediaKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    }
+    salida[tipo] = copia;
+  }
+  return salida;
 }
 
 /** Batch de historial (sincronización inicial o ON_DEMAND). */

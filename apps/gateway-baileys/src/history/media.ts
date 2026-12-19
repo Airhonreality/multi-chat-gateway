@@ -81,6 +81,9 @@ async function putWithRetry(
       return etag;
     } catch (error) {
       lastError = error;
+      // Solo se reintenta la infraestructura (red, tiempo límite, 5xx, 429). Un rechazo del almacén (4xx, p. ej. 422
+      // por contenido distinto del sha256) no es transitorio: se lanza enseguida, sin repetir el PUT.
+      if (!(error instanceof InfraError)) throw error;
       if (attempt < deps.partRetries) {
         await deps.sleep(deps.retryBaseMs * 2 ** attempt);
       }

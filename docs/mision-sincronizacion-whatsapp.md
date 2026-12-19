@@ -4,6 +4,19 @@ Documento de estado del director técnico. Se actualiza al cerrar cada fase.
 
 > **Estado del diseño:** la estrategia del 2026-12-18 (`docs/archivo/estrategia-sincronizacion-determinista.md`) está archivada. Desde el 2026-12-19 el plan de trabajo es la misión pegada por el usuario (fases F1 a F6, criterios C1 a C10, decisiones D1 a D13); este documento recoge el estado y las cifras.
 
+## Estado al salir del director (2026-12-19, 11:25 hora local)
+
+Plan vigente: fases F1 a F6 de la misión pegada por el usuario el 2026-12-19. La tabla "Fases" de más abajo es del 2026-12-18 y se conserva como histórico.
+
+- Vinculación del gateway: confirmada a las 11:01:52 (D25). Visor de QR parado.
+- Captura en curso `2026-12-19-primera-conexion`: 2.574 registros y 0 fallos a las 11:21. Sigue abierta: cerrarla es decisión del usuario.
+- F1 entregada: `docs/diagnostico-orden-y-lectura.md` (commit 834a775).
+- F2 en curso: `docs/diseno-pipeline.md` lo escribe un sub-agente. Pendiente de revisión y commit.
+- F3 a F6 pendientes, en el orden de la misión: medios uniformes; nombres como etapa; historial sin atajos (cursor en segundos, D27); corrección del orden mediante el pipeline (D8); informe con contador de intervenciones (C10); eliminación de scripts de un solo uso (D9 y D28).
+- Commits de hoy: d72b8c4 y d339865 (reinicio y visor), bf97d82 (registro), 7bdaeab y 5a0a3f9 (documentos y enlaces), ef87698 (TMPDIR y espera al parar el gateway), e3ffae3 (decisiones), 834a775 (F1).
+- Riesgos que se vigilan en cada ciclo: restricción, aviso o cierre de sesión de WhatsApp (`estado.log` del navegador y log del gateway). Hasta ahora ninguno. Un diálogo de WhatsApp Web se leyó y era benigno (D36).
+- Pendientes humanos no bloqueantes: `docs/pendientes-humanos.md`.
+
 ## Objetivo
 
 - Todos los chats del teléfono importados, con mensajes e historial.

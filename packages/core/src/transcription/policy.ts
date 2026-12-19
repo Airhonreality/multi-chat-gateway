@@ -14,10 +14,38 @@ export const TRANSCRIPTION_MAX_RETRIES = TRANSCRIPTION_RETRY_DELAYS_MS.length;
 
 const MAX_ERROR_LENGTH = 200;
 
+/** Rutas absolutas del servidor (POSIX, ~/ o unidad Windows) que no deben quedar guardadas. */
+const ABSOLUTE_PATH = /(^|[\s'"(=])(?:\/|~\/|[A-Za-z]:\\)[^\s'"]*/g;
+
+/** Texto de una línea sin rutas del servidor. Sirve para motivos de error, no para datos del usuario. */
+export function sanitizeDetail(text: string): string {
+  return text.replace(/\s+/g, " ").replace(ABSOLUTE_PATH, "$1<ruta>").trim();
+}
+
 /** Error corto y sin datos personales para guardar en el mensaje. */
 export function shortError(message: string): string {
-  const oneLine = message.replace(/\s+/g, " ").trim();
+  const oneLine = sanitizeDetail(message);
   return oneLine.length > MAX_ERROR_LENGTH ? `${oneLine.slice(0, MAX_ERROR_LENGTH - 1)}…` : oneLine;
+}
+
+/**
+ * Motivo real de un error cualquiera: su mensaje y, si no aparece ya en él, su código (p. ej.
+ * "EACCES: permiso denegado"). Nunca un texto genérico que oculte la causa.
+ */
+export function describeError(error: unknown): string {
+  return sanitizeDetail(rawMotive(error));
+}
+
+function rawMotive(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    const codeText = typeof code === "string" || typeof code === "number" ? String(code) : null;
+    const message = error.message.trim();
+    if (message === "") return codeText ?? "error sin mensaje";
+    return codeText && !message.includes(codeText) ? `${codeText}: ${message}` : message;
+  }
+  if (typeof error === "string" && error.trim() !== "") return error;
+  return "error sin mensaje";
 }
 
 /** Estado tras un intento exitoso. */

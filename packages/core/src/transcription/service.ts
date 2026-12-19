@@ -1,6 +1,6 @@
 import type { VoiceNoteTranscription } from "@agency/contracts";
 import type { Clock } from "../ports";
-import { failedState, transcribedState } from "./policy";
+import { describeError, failedState, transcribedState } from "./policy";
 
 /* ------------------------------------------------------------------ */
 /*  Puertos de la transcripción de notas de voz                       */
@@ -72,8 +72,8 @@ export async function transcribeVoiceNote(
     const { text } = await deps.transcriber.transcribe({ bytes, mimeType: candidate.mimeType });
     state = transcribedState(candidate.transcription, text.trim(), model, now);
   } catch (error) {
-    const message = error instanceof TranscriptionError ? error.message : "fallo inesperado al transcribir";
-    state = failedState(candidate.transcription, message, model, now);
+    // El motivo real se conserva (describeError saca el código y quita las rutas); nunca un texto genérico.
+    state = failedState(candidate.transcription, describeError(error), model, now);
   }
   await deps.queue.saveTranscription(candidate.organizationId, candidate.messageId, state);
   return state.status;

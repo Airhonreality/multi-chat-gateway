@@ -129,6 +129,13 @@ function toChat(row: Row): ChatRow {
   };
 }
 
+/** Trozos de como mucho `tamano` elementos: SQLite limita los parámetros de una sentencia. */
+function porLotes<T>(lista: readonly T[], tamano = 500): T[][] {
+  const salida: T[][] = [];
+  for (let i = 0; i < lista.length; i += tamano) salida.push(lista.slice(i, i + tamano));
+  return salida;
+}
+
 export class HistoryStore {
   private readonly db: DatabaseSync;
 
@@ -285,6 +292,45 @@ export class HistoryStore {
       )
       .run(now, desde);
     return Number(result.changes);
+  }
+
+  /** Estado de los elementos con esas ids (solo las que existen). Trocea la consulta para no pasar del límite de parámetros. */
+  queueItemsByIds(ids: readonly number[]): Array<{ id: number; kind: QueueKind; status: QueueStatus }> {
+    const salida: Array<{ id: number; kind: QueueKind; status: QueueStatus }> = [];
+    for (const lote of porLotes(ids)) {
+      const marcas = lote.map(() => "?").join(", ");
+      const rows = this.db.prepare(`SELECT id, kind, status FROM history_queue WHERE id IN (${marcas})`).all(...lote) as Row[];
+      for (const row of rows) {
+        salida.push({ id: Number(row.id), kind: row.kind as QueueKind, status: row.status as QueueStatus });
+      }
+    }
+    return salida;
+  }
+
+  /**
+   * Vuelve a pendiente los medios con esas ids que estén `done` o `dead` (sin contar intentos). Cualquier otra fila
+   * (mensajes, pendientes, en curso) no se toca. Devuelve cuántas cambiaron. Una transacción para todos los lotes.
+   */
+  requeueMediaByIds(ids: readonly number[], now: number): number {
+    let cambiados = 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const lote of porLotes(ids)) {
+        const marcas = lote.map(() => "?").join(", ");
+        const result = this.db
+          .prepare(
+            `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL
+             WHERE kind = 'media' AND status IN ('done', 'dead') AND id IN (${marcas})`,
+          )
+          .run(now, ...lote);
+        cambiados += Number(result.changes);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return cambiados;
   }
 
   queueCounts(): Record<QueueStatus, number> {

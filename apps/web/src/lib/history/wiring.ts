@@ -1,6 +1,7 @@
 import {
   abortMediaUpload,
   applyHistoryControl,
+  cerrarLoteHistorial,
   completeMediaUpload,
   getHistoryProgress,
   ingestHistoryEvent,
@@ -10,6 +11,7 @@ import {
 import type { HistoryProgress } from "@agency/contracts";
 import type { LiveContainer } from "@agency/db";
 import { esEstadoWhatsapp } from "@/lib/estados-whatsapp";
+import { logger } from "@/lib/log/logger";
 import type { MediaStorageAdapter } from "@agency/media-storage";
 import type { HistoryPorts, HistoryIngestResult } from "./ports";
 
@@ -111,7 +113,18 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
         },
       );
       if (!result.ok) return { ok: false, code: result.error.code };
-      return { ok: true, duplicate: result.value.isDuplicate };
+      return { ok: true, duplicate: result.value.isDuplicate, conversationId: result.value.conversationId };
+    },
+
+    async cerrarLoteHistorial({ organizationId, conversationIds }) {
+      if (conversationIds.length === 0) return;
+      // El contenedor es el UowPorts que usa reorderConversationHistory (etapa g, D97).
+      const result = await cerrarLoteHistorial({ organizationId, conversationIds: [...conversationIds] }, container);
+      if (!result.ok) throw new Error(`cerrarLoteHistorial: ${result.error.code}`);
+      // Un chat que no se cerró se reintenta en el siguiente lote que lo toque; aquí queda constancia.
+      if (result.value.fallidos > 0) {
+        logger.warn("history.batch.close_partial", { chats: result.value.chats, fallidos: result.value.fallidos });
+      }
     },
 
     async verifyChats({ organizationId, channelId, chats }) {

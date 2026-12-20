@@ -9,6 +9,7 @@
     "lint": "eslint src --ext .ts,.tsx",
     "typecheck": "tsc --noEmit",
     "check:strings": "tsx ../../scripts/check-strings-unused.ts",
+    "pipeline": "tsx src/lib/pipeline/cli.ts",
     "test": "playwright test",
     "test:unit": "vitest run",
     "storybook": "storybook dev -p 6006",

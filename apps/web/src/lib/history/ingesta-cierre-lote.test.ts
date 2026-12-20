@@ -1,0 +1,139 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HistoryEventV2 } from "@agency/contracts";
+import { channels, createLiveContainer, messages, openDatabase, organizations, parseMasterKey, conversations, type LiveContainer } from "@agency/db";
+import type { MediaStorageAdapter } from "@agency/media-storage";
+import { createHistoryPorts } from "./wiring";
+import type { HistoryPorts } from "./ports";
+import type { GatewayHistoryContext } from "./gateway-route";
+
+// La autenticación HMAC de la ruta tiene sus propias pruebas: aquí se prueba el cierre de lote tras el bucle de eventos.
+const enRuta = vi.hoisted(() => ({ ports: null as HistoryPorts | null, organizationId: "", channelId: "" }));
+vi.mock("./gateway-route", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./gateway-route")>();
+  return {
+    ...real,
+    withGatewayHistory: async (request: Request, _path: string, handler: (ctx: GatewayHistoryContext) => Promise<Response>) =>
+      handler({ ports: enRuta.ports!, organizationId: enRuta.organizationId, channelId: enRuta.channelId, body: await request.json() }),
+  };
+});
+
+const SIN_MEDIOS = {} as MediaStorageAdapter;
+const CHAT_A = "573000000000@s.whatsapp.net";
+const CHAT_B = "573111111111@s.whatsapp.net";
+
+function evento(orgId: string, channelId: string, overrides: Partial<HistoryEventV2>): HistoryEventV2 {
+  return {
+    schemaVersion: 2,
+    organizationId: orgId,
+    channelId,
+    provider: "baileys-gateway",
+    providerMessageId: `MSG-${randomUUID()}`,
+    chatJid: CHAT_A,
+    chatKind: "individual",
+    chatDisplayName: null,
+    direction: "inbound",
+    senderJid: CHAT_A,
+    senderDisplayName: null,
+    occurredAt: "2026-12-18T10:00:00.000Z",
+    quotedProviderMessageId: null,
+    editedAt: null,
+    deletedAt: null,
+    content: { type: "text", text: "hola" },
+    origin: "history",
+    ...overrides,
+  };
+}
+
+describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D97)", () => {
+  let container: LiveContainer;
+  let orgId: string;
+  let channelId: string;
+
+  beforeEach(async () => {
+    container = await createLiveContainer({
+      pglite: await openDatabase(),
+      masterKey: parseMasterKey(randomBytes(32).toString("base64")),
+      realMode: true,
+    });
+    orgId = randomUUID();
+    channelId = randomUUID();
+    const db = container.client.db;
+    await db.insert(organizations).values({ id: orgId, name: "HG", timezone: "Europe/Madrid" });
+    await db.insert(channels).values({
+      id: channelId,
+      organizationId: orgId,
+      provider: "simulated",
+      displayName: "Canal de prueba",
+      externalAccountId: randomUUID(),
+      status: "active",
+      capabilities: {},
+    });
+    enRuta.ports = createHistoryPorts({ container, storage: SIN_MEDIOS });
+    enRuta.organizationId = orgId;
+    enRuta.channelId = channelId;
+  });
+
+  afterEach(async () => {
+    await container.close();
+  }, 60_000);
+
+  async function postLote(eventos: HistoryEventV2[]): Promise<Response> {
+    const { POST } = await import("@/app/api/gateway/events/route");
+    return POST(new Request("http://localhost/api/gateway/events", { method: "POST", body: JSON.stringify({ events: eventos }) }));
+  }
+
+  /** IDs de mensaje de un chat ordenados por seq (orden de la base). */
+  async function ordenDelChat(chatJid: string): Promise<string[]> {
+    const db = container.client.db;
+    const filasMensajes = await db
+      .select({ seq: messages.seq, providerMessageId: messages.providerMessageId, conversationId: messages.conversationId })
+      .from(messages);
+    const chats = await db.select({ id: conversations.id, chatJid: conversations.chatJid }).from(conversations);
+    const id = chats.find((c) => c.chatJid === chatJid)?.id;
+    return filasMensajes
+      .filter((m) => m.conversationId === id)
+      .sort((a, b) => Number(a.seq) - Number(b.seq))
+      .map((m) => m.providerMessageId ?? "");
+  }
+
+  it("tras el lote, el orden de cada chat sigue la hora del mensaje y no la llegada", async () => {
+    // Llegan desordenados: el de las 10:00 primero, luego el de las 09:00 y el de las 11:00.
+    const lote = [
+      evento(orgId, channelId, { providerMessageId: "P-10", occurredAt: "2026-12-18T10:00:00.000Z" }),
+      evento(orgId, channelId, { providerMessageId: "P-09", occurredAt: "2026-12-18T09:00:00.000Z" }),
+      evento(orgId, channelId, { providerMessageId: "P-11", occurredAt: "2026-12-18T11:00:00.000Z" }),
+      evento(orgId, channelId, { chatJid: CHAT_B, senderJid: CHAT_B, providerMessageId: "B-1", occurredAt: "2026-12-18T08:00:00.000Z" }),
+    ];
+
+    const res = await postLote(lote);
+
+    expect(res.status).toBe(200);
+    expect(await ordenDelChat(CHAT_A)).toEqual(["P-09", "P-10", "P-11"]);
+    expect(await ordenDelChat(CHAT_B)).toEqual(["B-1"]);
+  });
+
+  it("repetir el mismo lote no cambia el orden ni la hora del último mensaje", async () => {
+    const lote = [
+      evento(orgId, channelId, { providerMessageId: "R-10", occurredAt: "2026-12-18T10:00:00.000Z" }),
+      evento(orgId, channelId, { providerMessageId: "R-09", occurredAt: "2026-12-18T09:00:00.000Z" }),
+    ];
+    await postLote(lote);
+    const antes = await ordenDelChat(CHAT_A);
+
+    const res = await postLote(lote);
+
+    expect(res.status).toBe(200);
+    const cuerpo = (await res.json()) as { results: Array<{ duplicate?: boolean }> };
+    expect(cuerpo.results.every((r) => r.duplicate === true)).toBe(true);
+    expect(await ordenDelChat(CHAT_A)).toEqual(antes);
+    expect(antes).toEqual(["R-09", "R-10"]);
+  });
+
+  it("un lote solo de estados no crea chats y no falla el cierre", async () => {
+    const res = await postLote([evento(orgId, channelId, { chatJid: "status@broadcast", senderJid: CHAT_A })]);
+
+    expect(res.status).toBe(200);
+    expect(await ordenDelChat(CHAT_A)).toEqual([]);
+  });
+});

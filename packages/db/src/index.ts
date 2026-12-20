@@ -16,6 +16,7 @@ export * from "./agent-config";
 export * from "./agents-repo";
 
 export * from "./history-tx";
+export * from "./pipeline-informe";
 export * from "./history-import-state";
 export * from "./media-objects-port";
 export * from "./voice-note-queue";

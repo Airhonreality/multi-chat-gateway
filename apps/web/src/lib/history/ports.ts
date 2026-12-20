@@ -23,7 +23,7 @@ import type {
 
 export type HistoryIngestResult =
   /** `skipped` indica que el evento se aceptó sin crear nada (p. ej. un estado de WhatsApp). */
-  | { ok: true; duplicate: boolean; skipped?: "estado" }
+  | { ok: true; duplicate: boolean; skipped?: "estado"; conversationId?: string }
   /** `code` es un código de UseCaseError de core (INVALID_INPUT, SCOPE_MISMATCH, ...). */
   | { ok: false; code: string };
 
@@ -55,6 +55,12 @@ export interface HistoryPorts {
     channelId: string;
     event: HistoryEventV2;
   }): Promise<HistoryIngestResult>;
+
+  /**
+   * Cierre de un lote de historial (etapa g, D97): reordena cada conversación que tocó el lote, una vez por chat.
+   * Idempotente: repetirlo con el mismo lote no cambia nada. Un chat que falla no impide cerrar el resto.
+   */
+  cerrarLoteHistorial(input: { organizationId: string; conversationIds: readonly string[] }): Promise<void>;
 
   /**
    * Registra el progreso que envía el gateway. Devuelve la orden de control pendiente (pausa,

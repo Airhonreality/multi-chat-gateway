@@ -26,8 +26,9 @@ describe("nombreVisibleContacto: lo que la UI muestra para un contacto", () => {
     expect(nombreVisibleContacto({ displayName: "1234", phoneE164: TELEFONO })).toBe(TELEFONO);
   });
 
-  it("sin nombre real ni teléfono, cadena vacía (el texto lo decide el director)", () => {
-    expect(nombreVisibleContacto({ displayName: null, phoneE164: null })).toBe("");
-    expect(nombreVisibleContacto({ displayName: "@usuario", phoneE164: null })).toBe("");
+  it("(I-N2) sin nombre real ni teléfono se muestra '(sin nombre)'", () => {
+    expect(nombreVisibleContacto({ displayName: null, phoneE164: null })).toBe("(sin nombre)");
+    expect(nombreVisibleContacto({ displayName: "@usuario", phoneE164: null })).toBe("(sin nombre)");
+    expect(nombreVisibleContacto({ displayName: "", phoneE164: null })).toBe("(sin nombre)");
   });
 });

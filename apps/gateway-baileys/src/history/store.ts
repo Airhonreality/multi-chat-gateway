@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE } from "@agency/core/src/pipeline/nombres";
+import type { ContadoresCola } from "@agency/core/src/pipeline/informe";
 import { type ContactName, type ContactNameSource } from "./contact-names";
 import { parseFase, type FaseMedio } from "./medios";
 
@@ -684,6 +685,33 @@ export class HistoryStore {
       counts[row.status as QueueStatus] = Number(row.n);
     }
     return counts;
+  }
+
+  /**
+   * Contadores de la cola para el informe de pasada (D59, D60). Se cuentan en cada llamada, sin guardar nada:
+   * - errores graves: elementos en estado dead, por tipo (D59 a);
+   * - fallos: medios con causa final. Un detalle infra_agotada es fallo de infraestructura y no entra en los del
+   *   teléfono (D59 b). Un medio en curso o disponible no es un fallo.
+   */
+  contadoresInforme(): ContadoresCola {
+    const porTipo: ContadoresCola["colaDeadPorTipo"] = { message: 0, media: 0, backfill_chat: 0 };
+    const muertos = this.db.prepare("SELECT kind, COUNT(*) AS n FROM history_queue WHERE status = 'dead' GROUP BY kind").all() as Row[];
+    for (const fila of muertos) porTipo[fila.kind as QueueKind] = Number(fila.n);
+    const medios = this.db
+      .prepare(
+        `SELECT
+           COUNT(CASE WHEN json_extract(fase, '$.detalle') = 'infra_agotada' THEN 1 END) AS infra,
+           COUNT(CASE WHEN coalesce(json_extract(fase, '$.detalle'), '') <> 'infra_agotada' THEN 1 END) AS telefono
+         FROM history_queue
+         WHERE kind = 'media' AND fase IS NOT NULL AND json_valid(fase) AND json_extract(fase, '$.causa') IS NOT NULL`,
+      )
+      .get() as Row;
+    return {
+      colaDead: porTipo.message + porTipo.media + porTipo.backfill_chat,
+      colaDeadPorTipo: porTipo,
+      fallosTelefono: Number(medios.telefono),
+      fallosInfraestructura: Number(medios.infra),
+    };
   }
 
   /**

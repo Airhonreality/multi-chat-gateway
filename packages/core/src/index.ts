@@ -7,6 +7,8 @@ export * from "./env";
 export * from "./jobs";
 export * from "./identity";
 export * from "./pipeline/nombres";
+export * from "./pipeline/intervenciones";
+export * from "./pipeline/informe";
 export * from "./ai";
 export * from "./crm";
 export * from "./sources";

@@ -527,8 +527,7 @@ export interface ReorderConversationHistoryOutput {
  * (plan §3.3, decisión recomendada). Llamarlo al cerrar un lote o un chat. Es idempotente: si el
  * orden ya es el correcto no escribe nada. La reasignación y la actualización de la conversación van
  * en la misma unidad de trabajo. Cierra también la etapa (g) de la conversación: la hora del último
- * mensaje (§3.7). El cierre del lote la llama para cada chat; hasta que exista ese cierre no tiene
- * llamadores de producción.
+ * mensaje (§3.7). La llama cerrarLoteHistorial, una vez por chat del lote (D97).
  */
 export async function reorderConversationHistory(
   input: ReorderConversationHistoryInput,
@@ -567,6 +566,42 @@ export async function reorderConversationHistory(
     await history.recalcularUltimoMensaje(conversationId, organizationId);
     return { messageCount: messages.length, reassigned: changed.length };
   });
+}
+
+export interface CerrarLoteHistorialInput {
+  organizationId: string;
+  /** Conversaciones que tocó el lote. Pueden repetirse: cada chat se cierra una sola vez. */
+  conversationIds: readonly string[];
+}
+
+export interface CerrarLoteHistorialOutput {
+  /** Chats distintos del lote. */
+  chats: number;
+  /** Mensajes reasignados en total. Cero si el lote ya estaba cerrado. */
+  reassigned: number;
+  /** Chats cuyo cierre falló. El siguiente cierre de ese chat lo reintenta (reorderConversationHistory es idempotente). */
+  fallidos: number;
+}
+
+/**
+ * Cierre de un lote de historial (etapa g, D97). Llama a reorderConversationHistory una vez por cada chat distinto
+ * del lote. Un chat que falla no corta el cierre del resto: se cuenta en `fallidos`. Repetir el cierre del mismo
+ * lote no cambia nada. Lo llama la ruta de lotes de historial (apps/web/src/app/api/gateway/events) tras ingerir.
+ */
+export async function cerrarLoteHistorial(
+  input: CerrarLoteHistorialInput,
+  deps: UowPorts,
+  reordenar: typeof reorderConversationHistory = reorderConversationHistory,
+): Promise<UseCaseResult<CerrarLoteHistorialOutput>> {
+  const chats = [...new Set(input.conversationIds)];
+  let reassigned = 0;
+  let fallidos = 0;
+  for (const conversationId of chats) {
+    const resultado = await reordenar({ organizationId: input.organizationId, conversationId }, deps);
+    if (resultado.ok) reassigned += resultado.value.reassigned;
+    else fallidos += 1;
+  }
+  return { ok: true, value: { chats: chats.length, reassigned, fallidos } };
 }
 
 /* ------------------------------------------------------------------ */

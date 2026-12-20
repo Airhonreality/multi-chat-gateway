@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type * as http from "node:http";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -27,6 +27,8 @@ const GW = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TSX = path.join(GW, "node_modules", ".bin", "tsx");
 const CLI = path.join(GW, "scripts", "control-token.ts");
 const REPO = path.resolve(GW, "..", "..");
+// Root puede leer carpetas sin permiso: las pruebas de carpeta ilegible no se pueden simular y se saltan.
+const esRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
 const carpetas: string[] = [];
 const servidores: http.Server[] = [];
@@ -283,3 +285,87 @@ describe("token de control: configuración, rutas y lanzador (D47)", () => {
     expect(readFileSync(controlTokenPath(dir), "utf8")).toBe(token);
   });
 });
+
+describe("token de control: asegurar y casos límite (D47)", () => {
+  it("asegurar crea el token si falta (salida 3), lo escribe en stdout y en la segunda llamada sale con 0 sin cambiarlo", () => {
+    const dir = carpetaTemporal();
+    const primera = cli("asegurar", dir);
+    expect(primera.status).toBe(3);
+    const token = readFileSync(controlTokenPath(dir), "utf8");
+    expect(primera.stdout).toBe(token);
+    expect(statSync(controlTokenPath(dir)).mode & 0o777).toBe(0o600);
+    expect(token.length).toBeGreaterThanOrEqual(32);
+    expect(primera.stderr).toMatch(/creado/);
+    expect(primera.stderr).not.toContain(token);
+    const segunda = cli("asegurar", dir);
+    expect(segunda.status).toBe(0);
+    expect(segunda.stdout).toBe(token);
+    expect(segunda.stderr).toBe("");
+    expect(readFileSync(controlTokenPath(dir), "utf8")).toBe(token);
+  });
+
+  it("asegurar nunca corrige un token existente que no es utilizable: se niega y lo deja como está", () => {
+    const dir = carpetaTemporal();
+    const ruta = escribirToken(dir, "k".repeat(31));
+    const corto = cli("asegurar", dir);
+    expect(corto.status).toBe(1);
+    expect(corto.stdout).toBe("");
+    expect(corto.stderr).toMatch(/32 caracteres/);
+    expect(readFileSync(ruta, "utf8")).toBe("k".repeat(31));
+    const otro = tokenNuevo();
+    escribirToken(dir, otro, 0o644);
+    const permisos = cli("asegurar", dir);
+    expect(permisos.status).toBe(1);
+    expect(permisos.stdout).toBe("");
+    expect(permisos.stderr).toMatch(/permisos/);
+    expect(statSync(ruta).mode & 0o777).toBe(0o644);
+    expect(readFileSync(ruta, "utf8")).toBe(otro);
+  });
+
+  it("asegurar no sigue un enlace simbólico en lugar del token: se niega y no lo sustituye", () => {
+    const dir = carpetaTemporal();
+    const fuera = escribirToken(carpetaTemporal(), tokenNuevo());
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(fuera, controlTokenPath(dir));
+    const r = cli("asegurar", dir);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toMatch(/no es un fichero normal/);
+    expect(lstatSync(controlTokenPath(dir)).isSymbolicLink()).toBe(true);
+  });
+
+  it.skipIf(esRoot)("leer con la carpeta sin permiso de entrada devuelve ilegible y no toca nada", () => {
+    const dir = carpetaTemporal();
+    const token = tokenNuevo();
+    escribirToken(dir, token);
+    chmodSync(dir, 0o000);
+    try {
+      expect(leerTokenControl(dir)).toMatchObject({ estado: "no_utilizable", motivo: "ilegible" });
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(readFileSync(controlTokenPath(dir), "utf8")).toBe(token);
+  });
+
+  it.skipIf(esRoot)("asegurar con la carpeta sin permiso de entrada se niega y no crea nada", () => {
+    const dir = carpetaTemporal();
+    chmodSync(dir, 0o000);
+    try {
+      const r = cli("asegurar", dir);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toBe("");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(existsSyncSafe(controlTokenPath(dir))).toBe(false);
+  });
+});
+
+/** true si la ruta existe; false también si no es accesible (la carpeta de la prueba puede estar sin permiso). */
+function existsSyncSafe(ruta: string): boolean {
+  try {
+    return lstatSync(ruta, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
+}

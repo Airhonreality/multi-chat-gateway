@@ -11,6 +11,7 @@
 #   capture-close  Pide al gateway vivo que selle la captura de la primera conexión (cierre explícito con operador).
 #            Deja una petición en la raíz de capturas y espera la respuesta del gateway. Nunca cierra por silencio.
 #   token-init  Crea <GATEWAY_DATA_DIR>/control-token si falta (32 bytes aleatorios, 0600). Nunca lo sobrescribe ni lo imprime.
+#            Ya no hace falta antes de start: start, restart, takeover y run crean el token si falta.
 #   takeover <pid>  Toma el control del gateway. Con el lock tomado (gestionado por este script), el pid debe estar en
 #            el grupo de procesos del gateway y se manda SIGTERM al grupo entero (pnpm y su node hijo). Sin lock
 #            (legado, lanzado fuera de este script), el pid debe ser el gateway de este repo (cwd y línea de comando)
@@ -20,10 +21,10 @@
 # Lock: flock sobre $MCG_RUN_DIR/gateway.lock (por defecto ~/.cache/mcg-run). Lo tiene el proceso "run" durante toda
 # su vida (el descriptor se hereda por exec). Así, dos arranques simultáneos no pueden tener dos gateways.
 #
-# Token de control (D47): <GATEWAY_DATA_DIR>/control-token (0600, 32 caracteres o más). start, restart, takeover y run no
-# paran ni arrancan nada sin un token utilizable: el motivo se muestra y el valor nunca se imprime. run exporta
-# GATEWAY_CONTROL_TOKEN desde ese fichero si la variable no está definida. La lectura la hace scripts/control-token.ts,
-# el mismo módulo que usa el gateway.
+# Token de control (D47): <GATEWAY_DATA_DIR>/control-token (0600, 32 caracteres o más). start, restart, takeover y run lo
+# crean si falta, con el mismo módulo que usa el gateway (scripts/control-token.ts). Si el fichero existe pero no es
+# utilizable, no paran ni arrancan nada: muestran el motivo y no lo corrigen. El valor nunca se imprime. run exporta
+# GATEWAY_CONTROL_TOKEN desde ese fichero si la variable no está definida.
 #
 # Variables:
 #   MCG_OPERATOR           Obligatoria en start, restart y run: quién arranca. Se registra en el log de control.
@@ -45,6 +46,7 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${MCG_ROOT:-$(cd -- "$SCRIPT_DIR/../../.." && pwd)}"
 GW_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+TOKEN_CONTROL=""
 export GATEWAY_DATA_DIR="${GATEWAY_DATA_DIR:-$ROOT/apps/gateway-baileys/data}"
 # Temporales fuera de /tmp (es RAM, D11): tsx y pnpm escriben ahí si no hay TMPDIR. Si el entorno no lo trae o apunta a
 # /tmp, se usa la carpeta de trabajo. Vale para todos los subcomandos, también para la lectura del token.
@@ -78,9 +80,9 @@ requerir_operador() {
   fi
 }
 
-# Token de control (D47). El lector es scripts/control-token.ts, el mismo módulo que usa el gateway: este script no abre
-# el fichero. El CLI escribe el token solo en su salida estándar (que se captura) y los motivos de fallo en stderr, sin
-# contenido. Si falta tsx (no hay dependencias instaladas), falla con un mensaje.
+# Token de control (D47). El creador y el lector son scripts/control-token.ts, el mismo módulo que usa el gateway: este
+# script no abre el fichero. El CLI escribe el token solo en su salida estándar (que se captura) y los avisos y motivos
+# en stderr, sin contenido. Si falta tsx (no hay dependencias instaladas), falla con un mensaje.
 token_cli() {
   local tsx="$GW_DIR/node_modules/.bin/tsx"
   if [[ ! -x "$tsx" ]]; then
@@ -91,9 +93,20 @@ token_cli() {
   "$tsx" "$SCRIPT_DIR/control-token.ts" "$@"
 }
 
-# Sin token utilizable no se para ni se arranca nada. El CLI ya ha dicho por qué.
-comprobar_token_control() {
-  token_cli leer >/dev/null
+# Asegura el token antes de parar o arrancar nada (D47): lo crea si falta, con el mismo módulo que usa el gateway, y se
+# niega si el fichero existe pero no es utilizable (no lo corrige ni lo sustituye). Deja TOKEN_CONTROL con el token
+# (solo lo usa run). Si lo crea, lo registra en el log de control con la acción que lo pidió ($1). Devuelve 1 si no es
+# utilizable; el CLI ya ha dicho por qué.
+asegurar_token_control() {
+  local accion="$1" salida codigo
+  salida="$(token_cli asegurar)"
+  codigo=$?
+  case "$codigo" in
+    0) ;;
+    3) registrar token-init "$MCG_OPERATOR" ok "estado=creado desde=$accion" ;;
+    *) return 1 ;;
+  esac
+  TOKEN_CONTROL="$salida"
 }
 
 # Exporta GATEWAY_CONTROL_TOKEN desde el fichero si la variable no está definida. Si está definida y no coincide, avisa
@@ -144,9 +157,8 @@ procesos_sin_lock() {
 # Proceso del gateway en primer plano. Lo lanza start con setsid, o la app web directamente.
 cmd_run() {
   requerir_operador run || return 2
-  # Sin token de control utilizable no hay gateway que arrancar (D47). Se lee antes de tomar el lock.
-  local token
-  if ! token="$(token_cli leer)"; then
+  # Se asegura el token antes de tomar el lock: sin token utilizable no hay gateway que arrancar (D47).
+  if ! asegurar_token_control run; then
     registrar run "$MCG_OPERATOR" rechazado "sin token de control utilizable"
     return 1
   fi
@@ -167,7 +179,7 @@ cmd_run() {
   printf '%s\n' "$$" >"$PIDFILE"
   registrar run "$MCG_OPERATOR" ok "pid=$$"
   cd "$ROOT" || return 1
-  exportar_token_control "$token"
+  exportar_token_control "$TOKEN_CONTROL"
   # Raíz de capturas fijada para la vinculación en curso (D19). Si el entorno no la define, se usa la del fichero,
   # para que cualquier arranque (también el de la app web) reanude la misma captura y no la antigua.
   if [[ -z "${MCG_CAPTURE_DIR:-}" && -s "$GATEWAY_DATA_DIR/captura-raiz" ]]; then
@@ -185,7 +197,7 @@ cmd_run() {
 
 cmd_start() {
   requerir_operador start || return 2
-  if ! comprobar_token_control; then
+  if ! asegurar_token_control start; then
     registrar start "$MCG_OPERATOR" rechazado "sin token de control utilizable"
     return 1
   fi
@@ -263,8 +275,8 @@ cmd_stop() {
 
 cmd_restart() {
   requerir_operador restart || return 2
-  # Se comprueba antes de parar: sin token, el restart dejaría el gateway parado (D47).
-  if ! comprobar_token_control; then
+  # Se asegura antes de parar: con un token no utilizable, el restart dejaría el gateway parado (D47).
+  if ! asegurar_token_control restart; then
     registrar restart "$MCG_OPERATOR" rechazado "sin token de control utilizable"
     return 1
   fi
@@ -383,8 +395,8 @@ cmd_takeover() {
     echo "Uso: $(basename "$0") takeover <pid>" >&2
     return 2
   fi
-  # Antes de señalizar nada: si el arranque posterior no puede tener token, el proceso antiguo no se toca (D47).
-  if ! comprobar_token_control; then
+  # Antes de señalizar nada: si el arranque posterior no puede tener token utilizable, el proceso antiguo no se toca (D47).
+  if ! asegurar_token_control takeover; then
     registrar takeover "$MCG_OPERATOR" rechazado "sin token de control utilizable"
     return 1
   fi

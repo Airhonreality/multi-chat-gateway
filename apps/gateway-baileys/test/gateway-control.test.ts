@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -467,6 +467,12 @@ describe("gateway-control.sh: token de control desde data/control-token (D47)", 
   };
   /** Arranque de prueba que deja en un fichero lo que ve el gateway en GATEWAY_CONTROL_TOKEN, y luego duerme. */
   const cmdExporta = () => `printf '%s' "$GATEWAY_CONTROL_TOKEN" > '${exportado()}'; exec sleep 300`;
+  /** Igual, pero sale al terminar: para `run`, que ejecuta el comando de arranque en primer plano. */
+  const cmdExportaYSale = () => `printf '%s' "$GATEWAY_CONTROL_TOKEN" > '${exportado()}'`;
+  /** Líneas del log de control de creación del token (accion=token-init). */
+  const lineasToken = () => logCtl().filter((l) => l.includes("accion=token-init"));
+  // Root se salta las pruebas de permisos: puede leer carpetas sin permiso y no se puede simular el caso.
+  const esRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
   it("start exporta GATEWAY_CONTROL_TOKEN desde el fichero y no lo imprime en ninguna salida", async () => {
     const r = ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta() });
@@ -488,58 +494,155 @@ describe("gateway-control.sh: token de control desde data/control-token (D47)", 
     expect(log).not.toContain(tokenPrueba);
   });
 
-  it("start sin fichero de token no arranca: falla con un mensaje claro, sin proceso ni pidfile", () => {
+  it("start sin fichero crea el token (0600, 32 caracteres o más), arranca con él y no lo imprime", async () => {
     rmSync(rutaToken());
-    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
-    expect(r.status).not.toBe(0);
-    expect(r.stderr).toMatch(/token de control/i);
-    expect(r.stderr).toMatch(/token-init/);
-    expect(pidArchivo()).toBeNull();
-    expect(logCtl().some((l) => l.includes("accion=start") && l.includes("resultado=rechazado"))).toBe(true);
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta() });
+    expect(r.status).toBe(0);
+    expect(vivo(pidArchivo()!)).toBe(true);
+    const creado = readFileSync(rutaToken(), "utf8");
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o600);
+    expect(creado.length).toBeGreaterThanOrEqual(32);
+    await esperarHasta(() => existsSync(exportado()) && readFileSync(exportado(), "utf8").length > 0);
+    expect(readFileSync(exportado(), "utf8")).toBe(creado);
+    expect([r.stdout, r.stderr, leerLog("gateway.log"), leerLog("gateway-control.log")].join("\n")).not.toContain(creado);
+    expect(lineasToken()).toHaveLength(1);
+    expect(lineasToken()[0]).toMatch(/resultado=ok.*estado=creado desde=start/);
+  }, 15_000);
+
+  it("una segunda llamada a start no cambia el token ya creado", () => {
+    rmSync(rutaToken());
+    expect(ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta() }).status).toBe(0);
+    const primero = readFileSync(rutaToken(), "utf8");
+    expect(ctl(["stop"]).status).toBe(0);
+    expect(ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta() }).status).toBe(0);
+    expect(readFileSync(rutaToken(), "utf8")).toBe(primero);
+    expect(lineasToken()).toHaveLength(1);
+  }, 15_000);
+
+  it("run sin fichero crea el token y arranca con él", () => {
+    rmSync(rutaToken());
+    const r = ctl(["run"], { MCG_GATEWAY_START_CMD: cmdExportaYSale() });
+    expect(r.status).toBe(0);
+    const creado = readFileSync(rutaToken(), "utf8");
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o600);
+    expect(creado.length).toBeGreaterThanOrEqual(32);
+    expect(readFileSync(exportado(), "utf8")).toBe(creado);
+    expect(r.stdout + r.stderr).not.toContain(creado);
+    expect(lineasToken().some((l) => l.includes("estado=creado desde=run"))).toBe(true);
   });
 
-  it("run tampoco arranca sin token utilizable", () => {
-    rmSync(rutaToken());
-    const r = ctl(["run"], { MCG_GATEWAY_START_CMD: "true" });
+  it("run con un token existente no utilizable se niega y no ejecuta el arranque", () => {
+    chmodSync(rutaToken(), 0o644);
+    const r = ctl(["run"], { MCG_GATEWAY_START_CMD: cmdExportaYSale() });
     expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/permisos/);
     expect(pidArchivo()).toBeNull();
+    expect(existsSync(exportado())).toBe(false);
   });
 
-  it("permisos distintos de 0600: no arranca, lo dice y no muestra el token", () => {
+  it("permisos distintos de 0600: no arranca, lo dice, no muestra el token y no corrige el fichero", () => {
     chmodSync(rutaToken(), 0o644);
     const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/permisos/);
     expect(r.stdout + r.stderr).not.toContain(tokenPrueba);
     expect(pidArchivo()).toBeNull();
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o644);
+    expect(readFileSync(rutaToken(), "utf8")).toBe(tokenPrueba);
   });
 
-  it("token de menos de 32 caracteres: no arranca y lo dice", () => {
+  it("token de menos de 32 caracteres: no arranca, lo dice y no lo sustituye", () => {
     writeFileSync(rutaToken(), "x".repeat(31));
     chmodSync(rutaToken(), 0o600);
     const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/32 caracteres/);
     expect(pidArchivo()).toBeNull();
+    expect(readFileSync(rutaToken(), "utf8")).toBe("x".repeat(31));
   });
 
-  it("restart no para el gateway en marcha si no hay token utilizable", () => {
+  it("restart sin fichero crea el token nuevo y reinicia el gateway con él", async () => {
+    expect(ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta() }).status).toBe(0);
+    const anterior = pidArchivo()!;
+    const tokenAnterior = readFileSync(rutaToken(), "utf8");
+    rmSync(rutaToken());
+    const r = ctl(["restart"], { MCG_OPERATOR: "operador-reinicio", MCG_GATEWAY_START_CMD: cmdExporta() });
+    expect(r.status).toBe(0);
+    expect(vivo(anterior)).toBe(false);
+    expect(pidArchivo()).not.toBe(anterior);
+    expect(vivo(pidArchivo()!)).toBe(true);
+    const creado = readFileSync(rutaToken(), "utf8");
+    expect(creado).not.toBe(tokenAnterior);
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o600);
+    expect(creado.length).toBeGreaterThanOrEqual(32);
+    await esperarHasta(() => existsSync(exportado()) && readFileSync(exportado(), "utf8") === creado);
+    expect(lineasToken().some((l) => l.includes("estado=creado desde=restart"))).toBe(true);
+  }, 15_000);
+
+  it("restart con un token existente no utilizable no para el gateway ni lo corrige", () => {
     expect(ctl(["start"]).status).toBe(0);
     const pid = pidArchivo()!;
-    rmSync(rutaToken());
+    chmodSync(rutaToken(), 0o644);
     const r = ctl(["restart"], { MCG_OPERATOR: "operador-token" });
     expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/permisos/);
     expect(vivo(pid)).toBe(true);
     expect(pidArchivo()).toBe(pid);
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o644);
+    expect(readFileSync(rutaToken(), "utf8")).toBe(tokenPrueba);
   });
 
-  it("takeover no señaliza el proceso antiguo si no hay token utilizable", async () => {
+  it("takeover sin fichero crea el token y toma el control del proceso antiguo", async () => {
     rmSync(rutaToken());
+    const antiguo = procesoFalso(path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys"), 'exec -a "node src/index.ts" sleep 60');
+    await pausa(300);
+    const r = ctl(["takeover", String(antiguo)], { MCG_OPERATOR: "operador-takeover", MCG_GATEWAY_START_CMD: cmdExporta() });
+    expect(r.status).toBe(0);
+    expect(vivoNoZombi(antiguo)).toBe(false);
+    expect(vivoNoZombi(pidArchivo()!)).toBe(true);
+    const creado = readFileSync(rutaToken(), "utf8");
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o600);
+    expect(creado.length).toBeGreaterThanOrEqual(32);
+    expect(lineasToken().some((l) => l.includes("estado=creado desde=takeover"))).toBe(true);
+  }, 15_000);
+
+  it("takeover con un token existente no utilizable no señaliza el proceso antiguo", async () => {
+    chmodSync(rutaToken(), 0o644);
     const antiguo = procesoFalso(path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys"), 'exec -a "node src/index.ts" sleep 60');
     await pausa(300);
     const r = ctl(["takeover", String(antiguo)]);
     expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/permisos/);
     expect(vivoNoZombi(antiguo)).toBe(true);
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o644);
+  });
+
+  it("start no sustituye un enlace simbólico en lugar del token: se niega y lo deja como está", () => {
+    const destino = path.join(base, "destino-ajeno");
+    writeFileSync(destino, tokenPrueba);
+    chmodSync(destino, 0o600);
+    rmSync(rutaToken());
+    symlinkSync(destino, rutaToken());
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/no es un fichero normal/);
+    expect(lstatSync(rutaToken()).isSymbolicLink()).toBe(true);
+    expect(readFileSync(destino, "utf8")).toBe(tokenPrueba);
+    expect(pidArchivo()).toBeNull();
+  });
+
+  it.skipIf(esRoot)("start no arranca si la carpeta de datos no permite leer el token (ilegible) y no cambia nada", () => {
+    const dataDir = path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys", "data");
+    chmodSync(dataDir, 0o000);
+    try {
+      const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/No se pudo leer o crear el token de control/);
+      expect(pidArchivo()).toBeNull();
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
+    expect(readFileSync(rutaToken(), "utf8")).toBe(tokenPrueba);
   });
 
   it("token-init crea el fichero una vez, con 0600, y no imprime el token", () => {

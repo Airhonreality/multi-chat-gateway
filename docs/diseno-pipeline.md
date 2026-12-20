@@ -95,7 +95,7 @@ Fuente de las cifras: recalculadas el 2026-12-19 sobre el prefijo fijo con los p
 
 ### 2.1 Chat
 
-Estados: `pending`, `importing`, `complete`, `partial` y `pendiente_de_red` (este último, nuevo por D38). Los cuatro primeros ya existen en `history_chats.state` (store.ts:17, :93) y en el enum de la base (schema.ts:71). `pendiente_de_red` se queda en el gateway (DP13). Se añade un motivo obligatorio cuando el estado no es `pending` ni `complete`: `sin_ancla_valida`, `limite_mensajes`, `cursor_no_avanza`, `error_persistente`, `pausa_whatsapp`, `sin_bloque_on_demand`. `complete` lleva el motivo `completo_segun_whatsapp` (D3 de la misión). `sin_ancla_valida` significa que el chat no tiene ningún mensaje recibido (fromMe false) con marca válida (I-C3), incluidos los chats sin mensajes; el ancla propia no cuenta (D50).
+Estados: `pending`, `importing`, `complete`, `partial` y `pendiente_de_red` (este último, nuevo por D38). Los cuatro primeros ya existen en `history_chats.state` (store.ts:17, :93) y en el enum de la base (schema.ts:71). `pendiente_de_red` se queda en el gateway (DP13). Se añade un motivo obligatorio cuando el estado es `partial` o `pendiente_de_red` (D96: `importing` es transitorio y no lleva motivo): `sin_ancla_valida`, `limite_mensajes`, `cursor_no_avanza`, `error_persistente`, `pausa_whatsapp`, `sin_bloque_on_demand`. `complete` lleva el motivo `completo_segun_whatsapp` (D3 de la misión). `sin_ancla_valida` significa que el chat no tiene ningún mensaje recibido (fromMe false) con marca válida (I-C3), incluidos los chats sin mensajes; el ancla propia no cuenta (D50).
 
 | Desde | Hasta | Condición |
 |---|---|---|

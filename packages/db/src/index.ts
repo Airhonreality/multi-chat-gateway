@@ -20,3 +20,4 @@ export * from "./history-import-state";
 export * from "./media-objects-port";
 export * from "./voice-note-queue";
 export * from "./nombre-whatsapp";
+export * from "./ultimo-mensaje";

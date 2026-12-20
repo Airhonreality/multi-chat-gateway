@@ -4,6 +4,7 @@ import { phoneJidOfE164 } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 import { asignacionesNombre, nombreCandidato } from "./nombre-whatsapp";
+import { sqlSiEnRango } from "./ultimo-mensaje";
 
 /*
  * Repositorio de historial (docs/08-plan-historial-completo.md, §3.3, §3.4, §13.3).
@@ -226,7 +227,8 @@ export class DrizzleHistoryRepository {
         .update(schema.conversations)
         .set({
           lastSeq: sql`${schema.conversations.lastSeq} + 1`,
-          lastMessageAt: sql`greatest(coalesce(${schema.conversations.lastMessageAt}, ${input.occurredAt.toISOString()}::timestamptz), ${input.occurredAt.toISOString()}::timestamptz)`,
+          // Solo una marca en rango avanza la hora (D69): una de 1970 o fuera de rango no entra.
+          lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, ${sqlSiEnRango(sql`${input.occurredAt.toISOString()}::timestamptz`)})`,
         })
         .where(eq(schema.conversations.id, input.conversationId))
         .returning({ lastSeq: schema.conversations.lastSeq });

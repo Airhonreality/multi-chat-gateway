@@ -1,7 +1,7 @@
 import { ORG_CARPINTERIA } from "@agency/mock";
 import { nombreVisibleContacto } from "@/lib/contacto-nombre";
 import type { AppContainer } from "@/lib/runtime";
-import { isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
+import { conversationSortAt, isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
 import type { HistoryImportState, HistoryMedia } from "@agency/contracts";
 import type {
   Automode,
@@ -167,6 +167,20 @@ export function previewOf(messages: Message[]): string {
 }
 
 /**
+ * Orden de la bandeja: el contrato de ConversationRepository (conversationSortAt desc, luego id desc). Sin último
+ * mensaje, la clave es la creación: la conversación no se manda al final. La vista no usa otra clave que el repositorio.
+ */
+export function ordenarBandeja<T extends Pick<Conversation, "id" | "lastMessageAt" | "createdAt">>(
+  conversations: readonly T[],
+): T[] {
+  return [...conversations].sort((a, b) => {
+    const porFecha = conversationSortAt(b).getTime() - conversationSortAt(a).getTime();
+    if (porFecha !== 0) return porFecha;
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+  });
+}
+
+/**
  * Lee la bandeja del contenedor. Sin `conversationId` se abre la conversación más reciente.
  * Los borradores pendientes de la IA se muestran como mensajes con `draftStatus`.
  */
@@ -177,9 +191,7 @@ export async function buildInboxView(
 ): Promise<InboxView> {
   const now = container.clock.now();
   const channel = channelStateOf(await channelReadingOf(container, organizationId, now));
-  const conversations = (await container.conversations.listByOrganization(organizationId)).sort(
-    (a, b) => (b.lastMessageAt?.getTime() ?? 0) - (a.lastMessageAt?.getTime() ?? 0),
-  );
+  const conversations = ordenarBandeja(await container.conversations.listByOrganization(organizationId));
   const conflicts = new Set((await container.findAutomodeConflicts()).map((c) => c.conversationId));
   const providerOfChannel = await channelProvidersOf(container, organizationId);
 

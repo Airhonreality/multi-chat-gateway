@@ -1,4 +1,5 @@
 import { eq, and, sql, ilike, or, lt, asc, desc, type AnyColumn, type SQL } from "drizzle-orm";
+import { fechaContable, sqlSiEnRango } from "./ultimo-mensaje";
 import type {
   AiDraftReads,
   ConversationRepository,
@@ -160,7 +161,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
           automodeReason: conversation.automodeReason,
           version: conversation.version,
           lastSeq: conversation.lastSeq,
-          lastMessageAt: conversation.lastMessageAt,
+          lastMessageAt: fechaContable(conversation.lastMessageAt),
           lastInboundAt: conversation.lastInboundAt,
           assigneeMembershipId: conversation.assigneeMembershipId,
           status: conversation.status,
@@ -181,8 +182,8 @@ export class DrizzleConversationRepository implements ConversationRepository {
             automodeReason: conversation.automodeReason,
             version: conversation.version,
             lastSeq: conversation.lastSeq,
-            // Nunca retrocede: un objeto leído antes de un entrante más nuevo no pisa su hora.
-            lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, excluded.last_message_at)`,
+            // Nunca retrocede ni toma una marca fuera de rango (D69): un objeto leído antes no pisa su hora.
+            lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, ${sqlSiEnRango(sql`excluded.last_message_at`)})`,
             lastInboundAt: conversation.lastInboundAt,
             assigneeMembershipId: conversation.assigneeMembershipId,
             status: conversation.status,

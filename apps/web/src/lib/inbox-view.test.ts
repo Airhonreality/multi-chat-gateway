@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { aiReasonOf, previewOf } from "./inbox-view";
-import type { Message } from "@agency/core";
+import { aiReasonOf, ordenarBandeja, previewOf } from "./inbox-view";
+import type { Conversation, Message } from "@agency/core";
 
 describe("aiReasonOf", () => {
   it("solo el escalado de la IA es motivo mostrable", () => {
@@ -39,5 +39,37 @@ describe("previewOf", () => {
     const msgs = [m(1, "a", "2026-12-14T10:00:00Z"), m(2, "b", "2026-12-14T10:00:00Z")];
     expect(previewOf(msgs)).toBe("b");
     expect(previewOf([])).toBe("");
+  });
+});
+
+describe("ordenarBandeja (D8, C8: contrato de ConversationRepository)", () => {
+  const conv = (id: string, lastMessageAt: string | null, createdAt: string) =>
+    ({
+      id,
+      lastMessageAt: lastMessageAt ? new Date(lastMessageAt) : null,
+      createdAt: new Date(createdAt),
+    }) as unknown as Conversation;
+  const ids = (cs: Conversation[]) => cs.map((c) => c.id);
+
+  it("ordena por último mensaje descendente, sea cual sea el orden de llegada", () => {
+    const a = conv("a", "2026-12-10T10:00:00Z", "2026-12-01T00:00:00Z");
+    const b = conv("b", "2026-12-15T08:30:00Z", "2026-12-01T00:00:00Z");
+    const c = conv("c", "2026-12-12T09:00:00Z", "2026-12-01T00:00:00Z");
+    expect(ids(ordenarBandeja([a, c, b]))).toEqual(["b", "c", "a"]);
+    expect(ids(ordenarBandeja([b, a, c]))).toEqual(["b", "c", "a"]);
+  });
+
+  it("sin último mensaje se ordena por su creación y no al final", () => {
+    const x = conv("x", "2026-12-15T08:30:00Z", "2026-12-01T00:00:00Z");
+    const n = conv("n", null, "2026-12-12T00:00:00Z");
+    const y = conv("y", "2026-12-10T10:00:00Z", "2026-12-01T00:00:00Z");
+    expect(ids(ordenarBandeja([y, n, x]))).toEqual(["x", "n", "y"]);
+  });
+
+  it("los empates de último mensaje siguen id descendente, con cualquier orden de entrada", () => {
+    const p = conv("p", "2026-12-15T08:30:00Z", "2026-12-01T00:00:00Z");
+    const q = conv("q", "2026-12-15T08:30:00Z", "2026-12-01T00:00:00Z");
+    expect(ids(ordenarBandeja([p, q]))).toEqual(["q", "p"]);
+    expect(ids(ordenarBandeja([q, p]))).toEqual(["q", "p"]);
   });
 });

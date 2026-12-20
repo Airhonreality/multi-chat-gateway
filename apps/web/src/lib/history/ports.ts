@@ -1,4 +1,5 @@
 import type {
+  HistoryAnchor,
   HistoryControlCommand,
   HistoryEventV2,
   HistoryProgress,
@@ -87,6 +88,12 @@ export interface HistoryPorts {
     channelId: string;
     chats: HistoryVerifyChat[];
   }): Promise<HistoryVerifyResult[]>;
+
+  /**
+   * Ancla inferior por chat del canal (D115): el último mensaje con id de WhatsApp de cada conversación. Solo lectura.
+   * El gateway la usa para resincronizar cada chat tras un apagón.
+   */
+  listLastAnchors(input: { organizationId: string; channelId: string }): Promise<HistoryAnchor[]>;
 
   /** Progreso agregado para la UI. `channelId` null = todos los canales de la organización. */
   progress(input: { organizationId: string; channelId: string | null }): Promise<HistoryProgress>;

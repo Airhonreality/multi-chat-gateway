@@ -171,6 +171,15 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       return results;
     },
 
+    async listLastAnchors({ organizationId, channelId }) {
+      const filas = await container.historyRepo.listLastAnchorsForGateway(organizationId, channelId);
+      return filas.map((fila) => ({
+        chatKey: fila.chatKey,
+        providerMessageId: fila.providerMessageId,
+        occurredAt: fila.occurredAt.toISOString(),
+      }));
+    },
+
     async reportProgress({ organizationId, channelId, progress }) {
       return importState.saveProgress(organizationId, channelId, progress, now());
     },

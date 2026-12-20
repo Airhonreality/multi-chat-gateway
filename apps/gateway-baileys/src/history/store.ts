@@ -90,8 +90,11 @@ export interface ChatCounts {
 }
 
 /**
- * Definición de la tabla de chats. Se usa al crear la base y al reconstruirla al migrar: SQLite no cambia un CHECK, así
- * que una base anterior a pendiente_de_red se copia a una tabla nueva con esta definición (ver reconstruirChats).
+ * Definición de la tabla de chats. Se usa al crear la base y al reconstruirla al migrar (ver migrarEsquema): SQLite no
+ * cambia un CHECK, así que una base anterior se copia a una tabla nueva con esta definición.
+ * El CHECK de motivo exige motivo a partial y a pendiente_de_red (docs/diseno-pipeline.md §2.1). No lo exige a pending
+ * ni a importing (un recorrido en curso no tiene motivo: service.ts, pending→importing), ni a complete, que lleva
+ * completo_segun_whatsapp por convención y que la migración siempre escribe.
  */
 function definicionChats(nombre: string): string {
   return `CREATE TABLE IF NOT EXISTS ${nombre} (
@@ -104,7 +107,8 @@ function definicionChats(nombre: string): string {
   newest_ts INTEGER,
   state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'importing', 'complete', 'partial', 'pendiente_de_red')),
   messages_imported INTEGER NOT NULL DEFAULT 0,
-  motivo TEXT
+  motivo TEXT,
+  CHECK (state IN ('pending', 'importing', 'complete') OR motivo IS NOT NULL)
 );`;
 }
 
@@ -193,8 +197,92 @@ export function esClavePropia(keyJson: string): boolean {
 }
 
 /** Ancla válida (DP6, D50): el cursor es un mensaje recibido con marca válida. El mensaje propio no cuenta como ancla. */
-export function tieneAnclaValida(chat: ChatRow): boolean {
+export function tieneAnclaValida(chat: Pick<ChatRow, "oldestKey" | "oldestTs">): boolean {
   return chat.oldestKey !== null && chat.oldestTs !== null && !esClavePropia(chat.oldestKey);
+}
+
+/** Lo que la migración sabe de un chat antes de reevaluarlo (ver decidirMigracionChat). */
+export interface ChatAntiguo {
+  state: ChatState;
+  motivo: string | null;
+  oldestKey: string | null;
+  oldestTs: number | null;
+  /** Hay una respuesta de recorrido: su fila backfill|jid está hecha (cerrarRecorrido la marca junto al cierre). */
+  recorrido: boolean;
+  /** Hay mensajes en cuarentena de hora (sin_hora) de este chat (D71, P2). */
+  incidenciaHora: boolean;
+}
+
+/** Resultado de la reevaluación. `recorrer` indica que el chat necesita su backfill en la cola. */
+export interface DecisionMigracion {
+  state: ChatState;
+  motivo: string | null;
+  recorrer: boolean;
+}
+
+/**
+ * Reevaluación de un chat al migrar (unidad 3a2; DP6, I-C1, D3, D50, D71). Reglas:
+ *  - Sin ancla válida no hay recorrido posible: partial con sin_ancla_valida (DP6). Vale para complete, partial y
+ *    pendiente_de_red. Sus filas se conservan.
+ *  - complete exige ancla válida y una respuesta de recorrido (I-C1). Sin respuesta, el chat vuelve a pending y se recorre.
+ *    Con mensajes en cuarentena de hora no puede quedar complete (D71, P2): partial con hora_invalida.
+ *  - partial sin motivo, o con sin_ancla_valida y ancla válida, vuelve a pending y se recorre (transición de §2.1).
+ *    Los demás motivos de partial se conservan.
+ *  - pendiente_de_red sin motivo recibe sin_bloque_on_demand (transición importing→pendiente_de_red).
+ *  - pending e importing no cambian. importing no tiene motivo (ver definicionChats).
+ */
+export function decidirMigracionChat(chat: ChatAntiguo): DecisionMigracion {
+  const sinAncla: DecisionMigracion = { state: "partial", motivo: "sin_ancla_valida", recorrer: false };
+  switch (chat.state) {
+    case "pending":
+    case "importing":
+      return { state: chat.state, motivo: chat.motivo, recorrer: false };
+    case "complete":
+      if (!tieneAnclaValida(chat)) return sinAncla;
+      if (!chat.recorrido) return { state: "pending", motivo: null, recorrer: true };
+      if (chat.incidenciaHora) return { state: "partial", motivo: "hora_invalida", recorrer: false };
+      return { state: "complete", motivo: "completo_segun_whatsapp", recorrer: false };
+    case "partial":
+      if (!tieneAnclaValida(chat)) return sinAncla;
+      if (chat.motivo === null || chat.motivo === "sin_ancla_valida") return { state: "pending", motivo: null, recorrer: true };
+      return { state: "partial", motivo: chat.motivo, recorrer: false };
+    case "pendiente_de_red":
+      if (!tieneAnclaValida(chat)) return sinAncla;
+      return { state: "pendiente_de_red", motivo: chat.motivo ?? "sin_bloque_on_demand", recorrer: false };
+  }
+}
+
+/** Opciones del constructor de HistoryStore. */
+export interface OpcionesHistorial {
+  /** Solo lectura (diagnóstico y --dry-run): no crea ni migra nada. */
+  readOnly?: boolean;
+  /**
+   * Gancho de prueba: se llama antes de reconstruir la cola ("cola") y los chats ("chats"), dentro de la transacción de
+   * migración. Si lanza, la migración se revierte entera.
+   */
+  alPasoMigracion?: (paso: "cola" | "chats") => void;
+}
+
+function textoONulo(valor: SQLOutputValue): string | null {
+  return valor === null ? null : String(valor);
+}
+
+function numeroONulo(valor: SQLOutputValue): number | null {
+  return valor === null ? null : Number(valor);
+}
+
+/** Columnas de history_chats que lee la reconstrucción (motivo es NULL si la base no lo tenía). */
+interface FilaChatAntigua extends Row {
+  jid: SQLOutputValue;
+  kind: SQLOutputValue;
+  display_name: SQLOutputValue;
+  display_name_marca: SQLOutputValue;
+  oldest_key: SQLOutputValue;
+  oldest_ts: SQLOutputValue;
+  newest_ts: SQLOutputValue;
+  state: SQLOutputValue;
+  messages_imported: SQLOutputValue;
+  motivo: SQLOutputValue;
 }
 
 /** Trozos de como mucho `tamano` elementos: SQLite limita los parámetros de una sentencia. */
@@ -210,8 +298,9 @@ export class HistoryStore {
   /**
    * `file` = ":memory:" para tests. `readOnly` abre la base en solo lectura (diagnóstico y `--dry-run`): no
    * cambia el modo WAL, no aplica el esquema ni las migraciones, y SQLite rechaza cualquier escritura.
+   * Si la migración falla, la base queda como estaba y el constructor lanza un error que nombra el paso (migrarEsquema).
    */
-  constructor(file: string, options: { readOnly?: boolean } = {}) {
+  constructor(file: string, options: OpcionesHistorial = {}) {
     if (options.readOnly) {
       this.db = new DatabaseSync(file, { readOnly: true });
       this.db.exec("PRAGMA busy_timeout = 5000;");
@@ -220,47 +309,129 @@ export class HistoryStore {
     if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
-    this.db.exec(SCHEMA);
-    // Migración aditiva: las bases creadas antes de newest_ts no la tienen (CREATE TABLE IF NOT EXISTS no la añade).
-    const chatColumns = this.db.prepare("PRAGMA table_info(history_chats)").all() as Row[];
-    if (!chatColumns.some((c) => c.name === "newest_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN newest_ts INTEGER");
-    // Migración aditiva: la fase de los medios (diseño §2.3). Las bases anteriores no la tienen.
-    const queueColumns = this.db.prepare("PRAGMA table_info(history_queue)").all() as Row[];
-    if (!queueColumns.some((c) => c.name === "fase")) this.db.exec("ALTER TABLE history_queue ADD COLUMN fase TEXT");
-
-    // Unidad 2b (DP2): rango y marca por nombre. Migración aditiva: las filas anteriores quedan sin rango ni marca (cuentan 0).
-    if (!chatColumns.some((c) => c.name === "display_name_marca")) this.db.exec("ALTER TABLE history_chats ADD COLUMN display_name_marca INTEGER");
-    const nameColumns = this.db.prepare("PRAGMA table_info(history_names)").all() as Row[];
-    if (!nameColumns.some((c) => c.name === "rango")) this.db.exec("ALTER TABLE history_names ADD COLUMN rango INTEGER");
-    if (!nameColumns.some((c) => c.name === "marca")) this.db.exec("ALTER TABLE history_names ADD COLUMN marca INTEGER");
-    // Migración del estado pendiente_de_red y del motivo (D38, §2.1): si la definición de history_chats no admite el
-    // estado (bases anteriores a esta unidad), la tabla se reconstruye con las mismas filas.
-    const definicion = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'history_chats'").get() as Row | undefined;
-    if (definicion && !String(definicion.sql).includes("pendiente_de_red")) this.reconstruirChats();
-    // Unidad 3b (D71): el estado sin_hora de la cola. Una base anterior no lo admite: la tabla se reconstruye con sus filas.
-    const cola = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'history_queue'").get() as Row | undefined;
-    if (cola && !String(cola.sql).includes("'sin_hora'")) this.reconstruirCola();
+    try {
+      this.migrarEsquema(options.alPasoMigracion);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   /**
-   * Reconstruye history_chats con la definición actual y copia todas sus filas, en una transacción. El motivo de las filas
-   * copiadas queda vacío: una base anterior no lo guardaba.
+   * Crea el esquema y lo lleva a la versión actual en UNA transacción (BEGIN IMMEDIATE). Si un paso falla, SQLite revierte
+   * todo, también las DDL, y el arranque lanza un error que nombra el paso: no queda una base a medias. Las bases
+   * anteriores se reconocen por la definición guardada en sqlite_master:
+   *  - sin 'sin_hora' en history_queue (unidad 3b, D71): se reconstruye la cola conservando ids y secuencia;
+   *  - sin "motivo IS NOT NULL" en history_chats (anteriores a la unidad 3a2): se reconstruyen los chats y se reevalúan
+   *    con decidirMigracionChat. Así también se corrigen los chats que la migración de 3a dejó sin motivo.
    */
-  private reconstruirChats(): void {
-    this.db.exec("BEGIN IMMEDIATE");
+  private migrarEsquema(alPaso?: (paso: "cola" | "chats") => void): void {
+    let paso = "esquema";
+    let abierta = false;
     try {
-      this.db.exec(definicionChats("history_chats_nueva"));
-      this.db.exec(
-        `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported)
-         SELECT jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported FROM history_chats`,
-      );
-      this.db.exec("DROP TABLE history_chats");
-      this.db.exec("ALTER TABLE history_chats_nueva RENAME TO history_chats");
+      this.db.exec("BEGIN IMMEDIATE");
+      abierta = true;
+      this.db.exec(SCHEMA);
+      this.anadirColumnas();
+      if (!this.definicionDe("history_queue").includes("'sin_hora'")) {
+        paso = "cola";
+        alPaso?.("cola");
+        this.reconstruirCola();
+      }
+      if (!this.definicionDe("history_chats").includes("motivo IS NOT NULL")) {
+        paso = "chats";
+        alPaso?.("chats");
+        this.reconstruirChats(Date.now());
+      }
       this.db.exec("COMMIT");
+      abierta = false;
     } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
+      if (abierta) this.revertir();
+      const causa = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `historial: la migración del esquema falló en el paso "${paso}"; se revirtió entera y el gateway no arranca hasta corregirla. Causa: ${causa}`,
+        { cause: error },
+      );
     }
+  }
+
+  /** Deshace la transacción de migración. Si SQLite ya la cerró (el error vino de COMMIT), no hay nada que deshacer. */
+  private revertir(): void {
+    try {
+      this.db.exec("ROLLBACK");
+    } catch {
+      // Sin transacción activa: el error original es el que importa.
+    }
+  }
+
+  /** Sentencia CREATE de una tabla tal como quedó en la base (vacía si no existe). */
+  private definicionDe(tabla: string): string {
+    const fila = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(tabla) as Row | undefined;
+    return String(fila?.sql ?? "");
+  }
+
+  /** Migraciones aditivas: columnas que las bases anteriores no tienen (CREATE TABLE IF NOT EXISTS no las añade). */
+  private anadirColumnas(): void {
+    const columnas = (tabla: string): string[] => (this.db.prepare(`PRAGMA table_info(${tabla})`).all() as Row[]).map((c) => String(c.name));
+    if (!columnas("history_chats").includes("newest_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN newest_ts INTEGER");
+    // La fase de los medios (diseño §2.3). Las bases anteriores no la tienen.
+    if (!columnas("history_queue").includes("fase")) this.db.exec("ALTER TABLE history_queue ADD COLUMN fase TEXT");
+    // Unidad 2b (DP2): rango y marca por nombre. Las filas anteriores quedan sin rango ni marca (cuentan 0).
+    if (!columnas("history_chats").includes("display_name_marca")) this.db.exec("ALTER TABLE history_chats ADD COLUMN display_name_marca INTEGER");
+    if (!columnas("history_names").includes("rango")) this.db.exec("ALTER TABLE history_names ADD COLUMN rango INTEGER");
+    if (!columnas("history_names").includes("marca")) this.db.exec("ALTER TABLE history_names ADD COLUMN marca INTEGER");
+  }
+
+  /**
+   * Reconstruye history_chats con la definición actual y reevalúa cada chat (decidirMigracionChat). Cada chat se inserta una
+   * vez con su estado final, así que ninguna fila se pierde ni incumple el CHECK de motivo. Un chat que vuelve a recorrerse
+   * recibe su backfill en la cola (reencolarBackfill). Va dentro de la transacción de migrarEsquema.
+   */
+  private reconstruirChats(ahora: number): void {
+    const columnas = (this.db.prepare("PRAGMA table_info(history_chats)").all() as Row[]).map((c) => String(c.name));
+    const motivo = columnas.includes("motivo") ? "motivo" : "NULL";
+    const antiguas = this.db
+      .prepare(
+        `SELECT jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported, ${motivo} AS motivo
+         FROM history_chats`,
+      )
+      .all() as FilaChatAntigua[];
+    this.db.exec(definicionChats("history_chats_nueva"));
+    const insertar = this.db.prepare(
+      `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, motivo, messages_imported)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const fila of antiguas) {
+      const jid = String(fila.jid);
+      const decision = decidirMigracionChat({
+        state: String(fila.state) as ChatState,
+        motivo: textoONulo(fila.motivo),
+        oldestKey: textoONulo(fila.oldest_key),
+        oldestTs: numeroONulo(fila.oldest_ts),
+        recorrido: this.tieneRecorrido(jid),
+        incidenciaHora: this.tieneIncidenciaHora(jid),
+      });
+      if (decision.recorrer) this.reencolarBackfill(jid, ahora);
+      insertar.run(
+        jid,
+        fila.kind,
+        fila.display_name,
+        fila.display_name_marca,
+        fila.oldest_key,
+        fila.oldest_ts,
+        fila.newest_ts,
+        decision.state,
+        decision.motivo,
+        fila.messages_imported,
+      );
+    }
+    this.db.exec("DROP TABLE history_chats");
+    this.db.exec("ALTER TABLE history_chats_nueva RENAME TO history_chats");
+  }
+
+  /** Hay una respuesta de recorrido del chat: su fila backfill|jid está hecha. La usa la migración. */
+  private tieneRecorrido(jid: string): boolean {
+    return this.db.prepare("SELECT 1 AS hay FROM history_queue WHERE natural_key = ? AND status = 'done'").get(`backfill|${jid}`) !== undefined;
   }
 
   close(): void {
@@ -474,32 +645,25 @@ export class HistoryStore {
   }
 
   /**
-   * Reconstruye history_queue con el estado sin_hora y copia todas sus filas con sus ids, en una transacción. La secuencia
-   * AUTOINCREMENT no retrocede: un id ya usado no vuelve a asignarse aunque su fila se borrara.
+   * Reconstruye history_queue con el estado sin_hora y copia todas sus filas con sus ids. La secuencia AUTOINCREMENT no
+   * retrocede: un id ya usado no vuelve a asignarse aunque su fila se borrara. Va dentro de la transacción de migrarEsquema.
    */
   private reconstruirCola(): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const secuencia = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'history_queue'").get() as Row | undefined;
-      const maximo = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM history_queue").get() as Row;
-      this.db.exec(definicionCola("history_queue_nueva"));
-      this.db.exec(
-        `INSERT INTO history_queue_nueva (id, kind, natural_key, payload, status, attempts, next_attempt_at, last_error, created_at, fase)
-         SELECT id, kind, natural_key, payload, status, attempts, next_attempt_at, last_error, created_at, fase FROM history_queue`,
-      );
-      // La inserción con ids explícitos fija la secuencia en el mayor id copiado; se conserva la de la tabla anterior si era mayor.
-      this.db.exec("DELETE FROM sqlite_sequence WHERE name = 'history_queue_nueva'");
-      this.db
-        .prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('history_queue_nueva', ?)")
-        .run(Math.max(Number(secuencia?.seq ?? 0), Number(maximo.m)));
-      this.db.exec("DROP TABLE history_queue");
-      this.db.exec("ALTER TABLE history_queue_nueva RENAME TO history_queue");
-      this.db.exec(INDICES_COLA);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    const secuencia = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'history_queue'").get() as Row | undefined;
+    const maximo = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM history_queue").get() as Row;
+    this.db.exec(definicionCola("history_queue_nueva"));
+    this.db.exec(
+      `INSERT INTO history_queue_nueva (id, kind, natural_key, payload, status, attempts, next_attempt_at, last_error, created_at, fase)
+       SELECT id, kind, natural_key, payload, status, attempts, next_attempt_at, last_error, created_at, fase FROM history_queue`,
+    );
+    // La inserción con ids explícitos fija la secuencia en el mayor id copiado; se conserva la de la tabla anterior si era mayor.
+    this.db.exec("DELETE FROM sqlite_sequence WHERE name = 'history_queue_nueva'");
+    this.db
+      .prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('history_queue_nueva', ?)")
+      .run(Math.max(Number(secuencia?.seq ?? 0), Number(maximo.m)));
+    this.db.exec("DROP TABLE history_queue");
+    this.db.exec("ALTER TABLE history_queue_nueva RENAME TO history_queue");
+    this.db.exec(INDICES_COLA);
   }
 
   /**

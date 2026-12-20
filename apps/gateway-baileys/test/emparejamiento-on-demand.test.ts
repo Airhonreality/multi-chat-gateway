@@ -206,7 +206,9 @@ describe("estado pendiente_de_red en la tienda del gateway", () => {
     antigua.close();
 
     const store = new HistoryStore(file);
-    expect(store.getChat(CONTACT)).toMatchObject({ state: "partial", messagesImported: 3, oldestTs: AHORA_S });
+    // Un partial sin motivo con ancla válida se reevalúa al migrar (unidad 3a2): vuelve a pending para recorrerse.
+    // Las filas no cambian: messagesImported y oldestTs se conservan.
+    expect(store.getChat(CONTACT)).toMatchObject({ state: "pending", messagesImported: 3, oldestTs: AHORA_S });
 
     store.setChatState(CONTACT, "pendiente_de_red", "sin_bloque_on_demand");
 

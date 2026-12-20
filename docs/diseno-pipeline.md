@@ -117,8 +117,8 @@ Terminal: `complete`. No se reabre. Desaparece el atajo actual de reabrir un cha
 
 Invariantes:
 - **I-C1.** complete ⇒ hay ancla válida (mensaje recibido con marca válida, D50) y al menos una respuesta de recorrido (no vacía, o vacía con ancla válida). Es D3.
-- **I-C2.** El cursor solo retrocede (la marca más antigua vista).
-- **I-C3.** La unidad del cursor es segundos (D27). Una marca fuera de [1e9, 1e11) no mueve el cursor y se cuenta como `timestamp_invalido`.
+- **I-C2.** El punto de partida de un recorrido es el ancla de D3 (el cursor entrante si existe, si no el propio más antiguo), aunque el propio sea más reciente. Dentro de un recorrido, el cursor solo retrocede (la marca más antigua vista). Enmendado por D90.
+- **I-C3.** La unidad del cursor es segundos (D27). Una marca fuera de [1e9, 4.102.444.800) s (de 2001 a 2100) no mueve el cursor y se cuenta como `hora_invalida` (D69, D71). Alineado con el código por D90.
 - **I-C4.** status@broadcast nunca es chat (D4).
 - **I-C5.** `reconcile.ts` ya comprueba que cada complete tiene sus dos anclas en la base (reconcile.ts:1-14 y :132). La etapa (h) reutiliza esa comprobación como contador de violaciones.
 
@@ -787,7 +787,7 @@ TMPDIR=$HOME/.cache/mcg-work/tmp head -c 16635011 "$CAP/eventos.jsonl" | grep -c
 TMPDIR=$HOME/.cache/mcg-work/tmp TZ=America/Bogota date -d @1797570000 '+%F %T %z'
 TMPDIR=$HOME/.cache/mcg-work/tmp git -C "$HOME/Proyectos/multi_chat_gateway" diff --name-only 924da2a 06aaf14
 
-# 12. Chats sin ancla válida (D50). Un identificador tiene ancla válida si tiene al menos un mensaje recibido (fromMe false) con marca válida (I-C3: [1e9, 1e11)). Esperado: universo 517; con entrante de marca válida 222; sin ancla válida 295 (284 solo propios y 11 sin mensajes); entrantes sin marca válida 0; comprobacion_suma true; con marca mayor que cero, igual que con el rango, 295
+# 12. Chats sin ancla válida (D50). Un identificador tiene ancla válida si tiene al menos un mensaje recibido (fromMe false) con marca válida (I-C3: [1e9, 4.102.444.800)). Esperado: universo 517; con entrante de marca válida 222; sin ancla válida 295 (284 solo propios y 11 sin mensajes); entrantes sin marca válida 0; comprobacion_suma true; con marca mayor que cero, igual que con el rango, 295
 TMPDIR=$HOME/.cache/mcg-work/tmp jq -s '
   (map(select(.src=="chat").jid) | unique) as $C
   | (map(select(.src=="upsert" or .src=="hist_top" or .src=="hist_emb"))) as $M

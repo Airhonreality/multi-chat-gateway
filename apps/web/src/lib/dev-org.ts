@@ -15,7 +15,7 @@ import { InstallationStateError, memberships, organizations, type LiveContainer 
  * identidad. Si la base tiene otra organización que no coincide ni por id ni por nombre, no crea una segunda:
  * la instalación admite una sola.
  *
- * No importa `@/lib/runtime` para poder ejecutarse desde un script con tsx (ver apps/web/scripts/ensure-dev-org.ts).
+ * No importa `@/lib/runtime` para poder ejecutarse desde un script con tsx.
  * No registra ni devuelve correos, contraseñas ni hashes.
  */
 

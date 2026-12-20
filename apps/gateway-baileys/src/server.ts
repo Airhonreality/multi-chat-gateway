@@ -11,7 +11,7 @@ import type { HistoryService } from "./history/service";
  * - GET /api/gateway/qr: exige `Authorization: Bearer <token del QR>` (qr-token.ts). Sin cabecera o con otro token
  *   responde 401 y no entrega el QR. Sin token del QR (no se pudo escribir) responde 503.
  * - GET /api/gateway/history/status y POST /api/gateway/history/control: exigen
- *   `Authorization: Bearer <GATEWAY_CONTROL_TOKEN>`. Sin token configurado responden 503.
+ *   `Authorization: Bearer <token de control>` (data/control-token, ver control-token.ts). Sin token utilizable responden 503.
  */
 
 export interface ControlOptions {

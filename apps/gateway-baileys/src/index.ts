@@ -15,9 +15,19 @@ import { ensureDevicePaired } from "./device-pairing";
 import { RawCaptureSession } from "./raw-capture-session";
 import { crearApagado } from "./apagado";
 import { prepararTokenQr } from "./qr-token";
+import { controlTokenPath, crearTokenControlSiFalta, registrarEstadoControl, tokenParaServidor } from "./control-token";
 
 async function main(): Promise<void> {
   const dataDir = process.env.GATEWAY_DATA_DIR ?? "./data";
+  // Token de control (D47): se crea una sola vez si falta, antes del emparejamiento. Si no se puede crear, las rutas de
+  // control responden 503 y el resto del gateway sigue funcionando.
+  try {
+    if (crearTokenControlSiFalta(dataDir) === "creado") {
+      logger.info({ archivo: controlTokenPath(dataDir) }, "gateway.control_token_creado");
+    }
+  } catch (error) {
+    logger.error({ error: String(error), archivo: controlTokenPath(dataDir) }, "gateway.control_token_no_creado");
+  }
   const paired = await ensurePaired(process.env, dataDir);
   if (paired === "paired") logger.info({}, "gateway.paired");
   // Sin configuración ni código legado: el alta es por código de dispositivo (ADR-017). Espera a la aprobación.
@@ -25,6 +35,8 @@ async function main(): Promise<void> {
     logger.info({}, "gateway.device_paired");
   }
   const config = loadConfig();
+  registrarEstadoControl(config.control, logger);
+  const controlToken = tokenParaServidor(config.control);
   const vault = new SessionVault(config.sessionDir, config.sessionFile, config.encryptionKey);
   const client = new BaileysClient(config.sessionDir, vault, {}, config.history.enabled, () => store.isEmpty());
   // Captura cruda de la primera conexión (solo mientras la sesión no esté vinculada). Ver docs/gateway-captura-primera-conexion.md.
@@ -61,15 +73,15 @@ async function main(): Promise<void> {
   // Token de la ruta del QR: secreto nuevo en cada arranque, escrito 0600 en la carpeta de datos (qr-token.ts).
   // Si no se puede escribir, esa ruta responde 503; el gateway sigue funcionando.
   const qrToken = prepararTokenQr(config.dataDir, logger);
-  const server = createServer(gateway, { controlToken: config.controlToken, qrToken, history });
-  // Sin token de control, el servidor solo escucha en loopback (plan §13.2).
+  const server = createServer(gateway, { controlToken, qrToken, history });
+  // Sin token de control utilizable, el servidor solo escucha en loopback (plan §13.2).
   const onListening = (): void => {
     logger.info(
-      { port: config.port, gatewayId: config.gatewayId, controlEnabled: config.controlToken !== null },
+      { port: config.port, gatewayId: config.gatewayId, controlEnabled: controlToken !== null },
       "gateway.listening",
     );
   };
-  if (config.controlToken === null) {
+  if (controlToken === null) {
     server.listen(config.port, "127.0.0.1", onListening);
   } else {
     server.listen(config.port, onListening);

@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type StoredGatewayConfig } from "./pairing";
+import { leerTokenControl, type EstadoTokenControl } from "./control-token";
 
 /**
  * Ajustes de la importación de historial (docs/08-plan-historial-completo.md, §6).
@@ -41,9 +42,10 @@ import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type S
  *                         con una clave ligada a este equipo; ver pairing.ts). Un código usado no se persiste.
  *                         Las variables de configuración, si existen, tienen prioridad sobre ese archivo.
  *
- * Control local:
- * - GATEWAY_CONTROL_TOKEN  Bearer para /api/gateway/history/*. Si no se define, esas rutas devuelven 503 y
- *                          el servidor solo escucha en 127.0.0.1. Debe tener al menos 32 caracteres.
+ * Control local (D47): el Bearer de /api/gateway/history/* sale de <GATEWAY_DATA_DIR>/control-token (0600, al menos
+ *                      32 caracteres; el gateway lo crea la primera vez). GATEWAY_CONTROL_TOKEN ya no se lee.
+ *                      Sin token utilizable, esas rutas devuelven 503 y el servidor solo escucha en 127.0.0.1.
+ *                      Lector único: control-token.ts.
  */
 export interface HistoryConfig {
   enabled: boolean;
@@ -93,7 +95,8 @@ export interface GatewayConfig {
   pollIntervalMs: number;
   heartbeatIntervalMs: number;
   history: HistoryConfig;
-  controlToken: string | null;
+  /** Estado del token de control (control-token.ts). Solo el estado "ok" da un token utilizable. */
+  control: EstadoTokenControl;
   logLevel: string;
 }
 
@@ -159,15 +162,6 @@ export function loadHistoryConfig(): HistoryConfig {
   };
 }
 
-function loadControlToken(): string | null {
-  const raw = process.env.GATEWAY_CONTROL_TOKEN?.trim() ?? "";
-  if (raw.length === 0) return null;
-  if (raw.length < 32) {
-    throw new Error("GATEWAY_CONTROL_TOKEN debe tener al menos 32 caracteres");
-  }
-  return raw;
-}
-
 export function loadConfig(): GatewayConfig {
   const dataDir = process.env.GATEWAY_DATA_DIR ?? "./data";
   let stored: StoredGatewayConfig | null = null;
@@ -201,7 +195,7 @@ export function loadConfig(): GatewayConfig {
     pollIntervalMs: parsePositiveMs("GATEWAY_POLL_INTERVAL_MS", 5_000),
     heartbeatIntervalMs: parsePositiveMs("GATEWAY_HEARTBEAT_INTERVAL_MS", 30_000),
     history: loadHistoryConfig(),
-    controlToken: loadControlToken(),
+    control: leerTokenControl(dataDir),
     logLevel: process.env.LOG_LEVEL ?? "info",
   };
 }

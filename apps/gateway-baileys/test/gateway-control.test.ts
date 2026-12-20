@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,11 +18,18 @@ const WORK = path.join(homedir(), ".cache", "mcg-work");
 let base: string;
 let entorno: Record<string, string>;
 const pidsExternos: number[] = [];
+let tokenPrueba: string;
 
 beforeEach(() => {
   mkdirSync(WORK, { recursive: true });
   base = mkdtempSync(path.join(WORK, "gateway-control-"));
   mkdirSync(path.join(base, "root"), { recursive: true });
+  // Token de control (D47) en la carpeta de datos temporal del gateway de esta prueba. No es un token real.
+  tokenPrueba = randomBytes(32).toString("base64url");
+  const dataDir = path.join(base, "root", "apps", "gateway-baileys", "data");
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(path.join(dataDir, "control-token"), tokenPrueba);
+  chmodSync(path.join(dataDir, "control-token"), 0o600);
   entorno = {
     PATH: process.env.PATH ?? "",
     HOME: process.env.HOME ?? homedir(),
@@ -441,5 +449,114 @@ describe("gateway-control.sh: takeover de un gateway gestionado (lock tomado)", 
     expect(vivoNoZombi(gestor)).toBe(true);
     expect(pidArchivo()).toBe(gestor);
     expect(logCtl().some((l) => l.includes("accion=takeover") && l.includes("resultado=rechazado"))).toBe(true);
+  });
+});
+
+describe("gateway-control.sh: token de control desde data/control-token (D47)", () => {
+  beforeEach(() => {
+    // HOME temporal: el script no debe depender de la configuración ni de la carpeta del usuario real.
+    const home = path.join(base, "home");
+    mkdirSync(home, { recursive: true });
+    entorno.HOME = home;
+  });
+  const rutaToken = () => path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys", "data", "control-token");
+  const exportado = () => path.join(base, "exportado.txt");
+  const leerLog = (nombre: string): string => {
+    const ruta = path.join(entorno.MCG_STATE_DIR!, nombre);
+    return existsSync(ruta) ? readFileSync(ruta, "utf8") : "";
+  };
+  /** Arranque de prueba que deja en un fichero lo que ve el gateway en GATEWAY_CONTROL_TOKEN, y luego duerme. */
+  const cmdExporta = () => `printf '%s' "$GATEWAY_CONTROL_TOKEN" > '${exportado()}'; exec sleep 300`;
+
+  it("start exporta GATEWAY_CONTROL_TOKEN desde el fichero y no lo imprime en ninguna salida", async () => {
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta() });
+    expect(r.status).toBe(0);
+    await esperarHasta(() => existsSync(exportado()) && readFileSync(exportado(), "utf8").length > 0);
+    expect(readFileSync(exportado(), "utf8")).toBe(tokenPrueba);
+    expect([r.stdout, r.stderr, leerLog("gateway.log"), leerLog("gateway-control.log")].join("\n")).not.toContain(tokenPrueba);
+  });
+
+  it("si GATEWAY_CONTROL_TOKEN ya está definida se respeta, y el aviso de que no coincide no muestra valores", async () => {
+    const otra = "e".repeat(40);
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: cmdExporta(), GATEWAY_CONTROL_TOKEN: otra });
+    expect(r.status).toBe(0);
+    await esperarHasta(() => existsSync(exportado()) && readFileSync(exportado(), "utf8").length > 0);
+    expect(readFileSync(exportado(), "utf8")).toBe(otra);
+    const log = leerLog("gateway.log");
+    expect(log).toMatch(/no coincide/);
+    expect(log).not.toContain(otra);
+    expect(log).not.toContain(tokenPrueba);
+  });
+
+  it("start sin fichero de token no arranca: falla con un mensaje claro, sin proceso ni pidfile", () => {
+    rmSync(rutaToken());
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/token de control/i);
+    expect(r.stderr).toMatch(/token-init/);
+    expect(pidArchivo()).toBeNull();
+    expect(logCtl().some((l) => l.includes("accion=start") && l.includes("resultado=rechazado"))).toBe(true);
+  });
+
+  it("run tampoco arranca sin token utilizable", () => {
+    rmSync(rutaToken());
+    const r = ctl(["run"], { MCG_GATEWAY_START_CMD: "true" });
+    expect(r.status).not.toBe(0);
+    expect(pidArchivo()).toBeNull();
+  });
+
+  it("permisos distintos de 0600: no arranca, lo dice y no muestra el token", () => {
+    chmodSync(rutaToken(), 0o644);
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/permisos/);
+    expect(r.stdout + r.stderr).not.toContain(tokenPrueba);
+    expect(pidArchivo()).toBeNull();
+  });
+
+  it("token de menos de 32 caracteres: no arranca y lo dice", () => {
+    writeFileSync(rutaToken(), "x".repeat(31));
+    chmodSync(rutaToken(), 0o600);
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: "true" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/32 caracteres/);
+    expect(pidArchivo()).toBeNull();
+  });
+
+  it("restart no para el gateway en marcha si no hay token utilizable", () => {
+    expect(ctl(["start"]).status).toBe(0);
+    const pid = pidArchivo()!;
+    rmSync(rutaToken());
+    const r = ctl(["restart"], { MCG_OPERATOR: "operador-token" });
+    expect(r.status).not.toBe(0);
+    expect(vivo(pid)).toBe(true);
+    expect(pidArchivo()).toBe(pid);
+  });
+
+  it("takeover no señaliza el proceso antiguo si no hay token utilizable", async () => {
+    rmSync(rutaToken());
+    const antiguo = procesoFalso(path.join(entorno.MCG_ROOT!, "apps", "gateway-baileys"), 'exec -a "node src/index.ts" sleep 60');
+    await pausa(300);
+    const r = ctl(["takeover", String(antiguo)]);
+    expect(r.status).not.toBe(0);
+    expect(vivoNoZombi(antiguo)).toBe(true);
+  });
+
+  it("token-init crea el fichero una vez, con 0600, y no imprime el token", () => {
+    rmSync(rutaToken());
+    const r = ctl(["token-init"]);
+    expect(r.status).toBe(0);
+    expect(statSync(rutaToken()).mode & 0o777).toBe(0o600);
+    const creado = readFileSync(rutaToken(), "utf8");
+    expect(creado.length).toBeGreaterThanOrEqual(32);
+    expect(r.stdout + r.stderr).not.toContain(creado);
+    const segunda = ctl(["token-init"]);
+    expect(segunda.status).toBe(0);
+    expect(segunda.stdout).toMatch(/existente/);
+    expect(readFileSync(rutaToken(), "utf8")).toBe(creado);
+  });
+
+  it("token-init exige MCG_OPERATOR", () => {
+    expect(ctl(["token-init"], { MCG_OPERATOR: undefined }).status).toBe(2);
   });
 });

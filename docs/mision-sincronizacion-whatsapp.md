@@ -16,6 +16,7 @@ Plan vigente: fases F1 a F6 de la misión pegada por el usuario el 2026-12-19. L
 - Commits de hoy: d72b8c4 y d339865 (reinicio y visor), bf97d82 (registro), 7bdaeab y 5a0a3f9 (documentos y enlaces), ef87698 (TMPDIR y espera al parar el gateway), e3ffae3 (decisiones), 834a775 (F1).
 - Riesgos que se vigilan en cada ciclo: restricción, aviso o cierre de sesión de WhatsApp (`estado.log` del navegador y log del gateway). Hasta ahora ninguno. Un diálogo de WhatsApp Web se leyó y era benigno (D36).
 - Pendientes humanos no bloqueantes: `docs/pendientes-humanos.md`.
+- Regla del navegador: se quita la prohibición de scroll masivo (D44, decisión del usuario). Se mantienen el ritmo humano y los límites de envío.
 
 ## Objetivo
 

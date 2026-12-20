@@ -10,7 +10,7 @@ import type { HistoryNetwork } from "../src/history/service";
 import { HistoryService } from "../src/history/service";
 import type { ObjectUploader } from "../src/history/media";
 import { HistoryStore } from "../src/history/store";
-import type { HistoryEventV2, HistoryProgress } from "@agency/contracts";
+import type { HistoryAnchor, HistoryEventV2, HistoryProgress } from "@agency/contracts";
 
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const CHANNEL = "22222222-2222-4222-8222-222222222222";
@@ -70,14 +70,20 @@ export interface FakeCore extends HistoryCore {
   postProgress: M;
   postChatState: M;
   verifyChats: M;
+  /** Anclas inferiores que devuelve listAnchors (la base). Las pruebas las rellenan. */
+  anclas: HistoryAnchor[];
+  listAnchors: M;
 }
 
 export function fakeCore(): FakeCore {
   const posted: HistoryEventV2[] = [];
   const progress: HistoryProgress[] = [];
+  const anclas: HistoryAnchor[] = [];
   const core = {
     posted,
     progress,
+    anclas,
+    listAnchors: vi.fn(async () => anclas),
     postHistory: vi.fn(async (event: HistoryEventV2) => {
       posted.push(event);
     }),
@@ -141,7 +147,13 @@ export interface Harness {
   advance: (ms: number) => void;
 }
 
-export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: string; realSleep?: boolean; logger?: unknown } = {}): Harness {
+export function makeHarness(options: {
+  config?: Partial<HistoryConfig>;
+  file?: string;
+  realSleep?: boolean;
+  logger?: unknown;
+  recuperacion?: Partial<import("../src/history/recuperacion").OpcionesRecuperacion>;
+} = {}): Harness {
   const store = new HistoryStore(options.file ?? ":memory:");
   const core = fakeCore();
   const net = fakeNet();
@@ -161,6 +173,7 @@ export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: s
     sleep: options.realSleep ? (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))) : async () => undefined,
     random: () => 0.5,
     progressIntervalMs: 1_000_000,
+    ...(options.recuperacion ? { recuperacion: options.recuperacion } : {}),
   });
   return {
     service,

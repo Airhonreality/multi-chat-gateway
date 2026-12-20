@@ -6,6 +6,8 @@ import type {
   GatewayHealthType,
 } from "@agency/channel-baileys-client";
 import type {
+  HistoryAnchor,
+  HistoryAnchorsResponse,
   HistoryChatStateRequest,
   HistoryChatStateResponse,
   HistoryEventV2,
@@ -34,6 +36,8 @@ export const CORE_PATHS = {
   historyProgress: "/api/gateway/history/progress",
   /** Comprobación de solo lectura cola ↔ base (reconciliación). */
   historyVerify: "/api/gateway/history/verify",
+  /** Anclas inferiores por chat (último mensaje con id de proveedor de la base). Solo lectura. Ver recuperacion.ts (U4). */
+  historyAnchors: "/api/gateway/history/anclas",
   /** Estado de importación de un chat (complete / partial) identificado por JID. */
   historyChatState: "/api/gateway/history/chat-state",
   /** Lote de eventos de historial (HistoryEventV2). Ver apps/web/src/app/api/gateway/events. */
@@ -75,6 +79,8 @@ export interface HistoryCore {
   postProgress(progress: HistoryProgress): Promise<{ control?: "pause" | "resume" | "retry_failed" | null } | undefined>;
   /** Comprobación de solo lectura de la base de la app para la reconciliación. Lanza si la base no responde. */
   verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]>;
+  /** Anclas inferiores de la base por chat (último mensaje con id de proveedor). Solo lectura. Lanza si la base no responde. */
+  listAnchors(): Promise<HistoryAnchor[]>;
   /** Informa del estado de importación de un chat al completarlo o parcializarlo. */
   postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse>;
 }
@@ -190,6 +196,12 @@ export class CoreClient implements HistoryCore {
     const response = await this.fetchJson<HistoryVerifyResponse>(CORE_PATHS.historyVerify, { method: "POST", body: { chats } });
     if (!response || !Array.isArray(response.results)) throw new InfraError("verificación: respuesta sin resultados");
     return response.results;
+  }
+
+  async listAnchors(): Promise<HistoryAnchor[]> {
+    const response = await this.fetchJson<HistoryAnchorsResponse>(CORE_PATHS.historyAnchors);
+    if (!response || !Array.isArray(response.anclas)) throw new InfraError("anclas: respuesta sin lista");
+    return response.anclas;
   }
 
   async postProgress(

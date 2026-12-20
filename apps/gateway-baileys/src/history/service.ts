@@ -15,6 +15,7 @@ import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
 import { RateGuard } from "./rate-guard";
+import { CLAVE_ESTADO_RECUPERACION, Recuperacion, type EstadoRecuperacion, type OpcionesRecuperacion, type PuertosRecuperacion } from "./recuperacion";
 import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
@@ -72,6 +73,8 @@ export interface HistoryServiceDeps {
   syncIdleMs?: number;
   /** Periodo de la reconciliación cola ↔ base (por defecto, 1 hora). */
   reconcileIntervalMs?: number;
+  /** Límites de la recuperación tras un apagón (recuperacion.ts). Por defecto, los de OPCIONES_RECUPERACION_POR_DEFECTO. */
+  recuperacion?: Partial<OpcionesRecuperacion>;
 }
 
 export interface PauseState {
@@ -212,6 +215,8 @@ export class HistoryService {
   private syncIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileRunning = false;
+  /** Recuperación de los chats tras un apagón del gateway (U4, D115). */
+  private readonly recuperacion: Recuperacion;
 
   constructor(private readonly deps: HistoryServiceDeps) {
     this.store = deps.store;
@@ -227,6 +232,57 @@ export class HistoryService {
       now: this.now,
     });
     this.pause = this.readPauseState();
+    this.recuperacion = new Recuperacion(this.puertosDeRecuperacion(), { tamanoPagina: deps.config.blockSize, ...deps.recuperacion });
+  }
+
+  /** Puertos del servicio que usa la recuperación tras un apagón (recuperacion.ts). */
+  private puertosDeRecuperacion(): PuertosRecuperacion {
+    return {
+      now: this.now,
+      listAnchors: () => this.deps.core.listAnchors(),
+      isConnected: () => this.deps.net.isConnected,
+      resolverJid: (jid) => resolveRequestJid(jid, (lid) => this.deps.net.resolvePn(lid)),
+      pedirPagina: async (key, cursorTs, count) => {
+        try {
+          return await this.deps.net.fetchOlder(key, cursorTs, count);
+        } catch (error) {
+          const reason = this.rateGuard.recordWhatsAppStatus(whatsappStatusOf(error));
+          if (reason) {
+            this.autoPause(`Pausa automática: ${reason}`);
+            throw new InfraError(reason);
+          }
+          throw error;
+        }
+      },
+      esperarPagina: (sessionId, timeoutMs) => this.awaitOnDemand(sessionId, timeoutMs),
+      ingerir: (message) => {
+        this.enqueueMessage(message, "history");
+      },
+      chats: () => this.store.allChats(),
+      chat: (jid) => this.store.getChat(jid),
+      marcar: (jid, state, motivo) => this.markChatState(jid, state, motivo),
+      tieneIncidenciaHora: (jid) => this.store.tieneIncidenciaHora(jid),
+      observarAnclaSuperior: (jid, keyJson, ts) => {
+        this.store.observarAnclaSuperior(jid, keyJson, ts);
+      },
+      limpiarAnclasSuperiores: () => this.store.limpiarAnclasSuperiores(),
+      leerEstado: () => {
+        const raw = this.store.getMeta(CLAVE_ESTADO_RECUPERACION);
+        return raw === null ? null : (JSON.parse(raw) as EstadoRecuperacion);
+      },
+      guardarEstado: (estado) => this.store.setMeta(CLAVE_ESTADO_RECUPERACION, JSON.stringify(estado)),
+      programar: (fn, ms) => {
+        const timer = setTimeout(fn, ms);
+        timer.unref?.();
+        return () => clearTimeout(timer);
+      },
+      logger: this.deps.logger,
+    };
+  }
+
+  /** Corre la recuperación tras un apagón ahora (el servicio la programa al reconectar). Para pruebas y para el control. */
+  async recuperar(): Promise<void> {
+    await this.recuperacion.ejecutar();
   }
 
   /* ------------------------------------------------------------------ */
@@ -269,6 +325,7 @@ export class HistoryService {
     if (this.syncIdleTimer) clearTimeout(this.syncIdleTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     this.reconcileTimer = null;
+    this.recuperacion.detener();
     for (const waiter of this.onDemandWaiters.values()) clearTimeout(waiter.timer);
     this.onDemandWaiters.clear();
     this.progressTimer = null;
@@ -410,6 +467,8 @@ export class HistoryService {
     }
     for (const message of batch.messages) {
       if (esEstado(message.key.remoteJid)) continue;
+      // Una sincronización normal (no ON_DEMAND) cuenta como tráfico tras reconectar para la ancla superior (U4).
+      if (!isOnDemand) this.observarRecibido(message);
       this.enqueueMessage(message, "history");
       this.deliverResend(message);
     }
@@ -437,6 +496,7 @@ export class HistoryService {
   /** Mensaje en tiempo real que no es texto entrante (salientes y medios). */
   captureRealtime(message: WAMessage): void {
     this.deliverResend(message);
+    this.observarRecibido(message);
     // Sin hora válida el evento lleva la hora de recepción (mapper, D69): queda un aviso con el id para revisarlo.
     const segundos = messageSeconds(message);
     if (segundos === null) this.deps.logger.warn({ messageId: message.key.id }, "history.hora_invalida_en_vivo");
@@ -478,7 +538,19 @@ export class HistoryService {
     // Un chat pendiente_de_red (D38) reanuda su recorrido con la red viva.
     const reabiertos = this.store.reabrirPendientesDeRed(this.now());
     if (reabiertos > 0) this.deps.logger.info({ reabiertos }, "history.pendiente_de_red_reopened");
+    // Recuperación tras un apagón (U4): la primera conexión del proceso la arma; una interrumpida se reanuda aquí.
+    if (this.deps.config.enabled) this.recuperacion.alConectar();
     this.schedulePush();
+  }
+
+  /** Mensaje recibido (no propio, con hora válida) como candidato a ancla superior de la recuperación (U4). */
+  private observarRecibido(message: WAMessage): void {
+    const jid = message.key.remoteJid;
+    const id = message.key.id;
+    const segundos = messageSeconds(message);
+    if (message.key.fromMe || !jid || !id || segundos === null) return;
+    const keyJson = JSON.stringify({ remoteJid: jid, fromMe: false, id, participant: message.key.participant ?? undefined });
+    this.recuperacion.observarRecibido(jid, keyJson, segundos);
   }
 
   noteDisconnect(): void {
@@ -496,6 +568,7 @@ export class HistoryService {
     if (!this.deps.config.enabled) return;
     // Solo un mensaje recibido ancla por esta vía: el propio no es ancla válida (D50) y no mueve el cursor aquí.
     if (message.key.fromMe) return;
+    this.observarRecibido(message);
     const result = mapWAMessage(message, this.mapContext("realtime"));
     if (result.status === "skipped") return;
     const { event, variant } = result;
@@ -946,7 +1019,7 @@ export class HistoryService {
     this.schedulePush();
   }
 
-  private awaitOnDemand(sessionId: string): Promise<WAMessage[]> {
+  private awaitOnDemand(sessionId: string, timeoutMs: number = this.deps.config.responseTimeoutMs): Promise<WAMessage[]> {
     const early = this.earlyOnDemand.get(sessionId);
     if (early) {
       this.earlyOnDemand.delete(sessionId);
@@ -956,7 +1029,7 @@ export class HistoryService {
       const timer = setTimeout(() => {
         this.onDemandWaiters.delete(sessionId);
         reject(new Error("timeout esperando la respuesta de historial bajo demanda"));
-      }, this.deps.config.responseTimeoutMs);
+      }, timeoutMs);
       this.onDemandWaiters.set(sessionId, {
         resolve: (messages) => {
           clearTimeout(timer);

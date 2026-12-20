@@ -35,14 +35,32 @@ export interface ConversationRepository {
     channelId: string,
     identityId: string,
   ): Promise<Conversation | null>;
+  /**
+   * Crea la conversación, o en una existente actualiza solo lo que no compite con otras escrituras: la hora del último
+   * mensaje (solo sube), el nombre del chat (solo si gana la regla DP2) y updatedAt. No escribe version, lastSeq,
+   * unreadCount, automode, automodeReason, assigneeMembershipId, status ni lastInboundAt: esos cambian solo con sus
+   * operaciones (CAS o atómicas, abajo). Así un objeto leído antes no puede pisarlos (D97).
+   */
   save(conversation: Conversation): Promise<void>;
   /**
-   * Hora del último mensaje (C8, D95): lastMessageAt = max(actual, instante), sin leer ni reescribir la fila, así
-   * que no pisa lastSeq ni version de una escritura concurrente. Lo llaman los puntos donde un mensaje llega a un
-   * estado contable (sent, failed, unknown), nunca al reservarlo. Opcional: el adaptador en memoria de packages/mock
-   * aún no lo implementa; la etapa (g) de la pasada deja la hora correcta de todos modos.
+   * Hora del último mensaje (C8, D95, D69): lastMessageAt = max(actual, instante), solo si el instante cae en rango.
+   * No lee ni reescribe la fila. Lo llaman los puntos donde un mensaje llega a un estado contable (sent, failed,
+   * unknown), nunca al reservarlo.
    */
-  avanzarUltimoMensaje?(id: string, organizationId: string, instante: Date): Promise<void>;
+  avanzarUltimoMensaje(id: string, organizationId: string, instante: Date): Promise<void>;
+  /**
+   * Un mensaje del cliente ya reservado con incrementSeqAndVersion: suma una no leída, deja la conversación abierta,
+   * fija la hora de la última entrada (solo sube) y la del último mensaje (solo si cae en rango, D69). Atómico: no
+   * lee la fila ni toca version ni lastSeq (D97).
+   */
+  registrarEntrante(id: string, organizationId: string, entrante: { occurredAt: Date; now: Date }): Promise<void>;
+  /**
+   * Reconciliación del seq (reorderConversationHistory): fija lastSeq solo si la fila sigue en `expectedVersion`.
+   * Devuelve false, sin escribir, si otra escritura cambió la conversación desde la lectura (D97).
+   */
+  setLastSeqIfVersion(id: string, organizationId: string, expectedVersion: number, lastSeq: number): Promise<boolean>;
+  /** Asigna la conversación a un operador, o quita la asignación. No cambia version, lastSeq, no leídas ni modo. */
+  setAssignee(id: string, organizationId: string, membershipId: string | null): Promise<void>;
   incrementSeqAndVersion(
     id: string,
     organizationId: string,

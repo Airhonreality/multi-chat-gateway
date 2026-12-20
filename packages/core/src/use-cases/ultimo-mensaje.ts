@@ -13,5 +13,5 @@ export async function avanzarUltimoMensaje(
   organizationId: string,
   message: Pick<Message, "conversationId" | "createdAt">,
 ): Promise<void> {
-  await tx.conversations.avanzarUltimoMensaje?.(message.conversationId, organizationId, message.createdAt);
+  await tx.conversations.avanzarUltimoMensaje(message.conversationId, organizationId, message.createdAt);
 }

@@ -74,6 +74,7 @@ export async function assignConversation(
 ): Promise<UseCaseResult<{ conversationId: string; assigneeMembershipId: string | null }>> {
   const conversation = await deps.conversations.findById(input.conversationId, input.organizationId);
   if (!conversation) return err({ code: "NOT_FOUND", message: "Conversación no encontrada" });
-  await deps.conversations.save({ ...conversation, assigneeMembershipId: input.membershipId });
+  // Escritura atómica del operador asignado: no reescribe con la lectura de arriba (D97).
+  await deps.conversations.setAssignee(conversation.id, input.organizationId, input.membershipId);
   return ok({ conversationId: conversation.id, assigneeMembershipId: input.membershipId });
 }

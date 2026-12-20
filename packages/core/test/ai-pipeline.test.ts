@@ -232,11 +232,12 @@ describe("pipeline: configuración de la persona y validaciones de envío", () =
     });
     const world = buildWorld({ llm });
     const originalSpent = world.ports.budget.record.bind(world.ports.budget);
-    // Simula el cambio del operador justo después de la llamada al modelo.
+    // Simula el cambio del operador justo después de la llamada al modelo, con la misma operación que usa el operador
+    // (CAS sobre la versión leída). El modo no se reescribe con save() (D97).
     world.ports.budget.record = async (org, day, cost) => {
       await originalSpent(org, day, cost);
       const conv = await world.conversations.findById(CONV_ID, ORG);
-      if (conv) await world.conversations.save({ ...conv, automode: "HUMAN", version: conv.version + 1 });
+      if (conv) await world.conversations.setAutomodeIfVersion(CONV_ID, ORG, conv.version, "HUMAN", null);
     };
 
     const outcome = await runAiPipeline(RUN, world.ports, baseConfig());

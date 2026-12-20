@@ -2,7 +2,6 @@ import type {
   ApplicationPorts,
   CatalogItem,
   Contact,
-  Conversation,
   Message,
   DataSourcePort,
   IdGenerator,
@@ -243,14 +242,17 @@ export class MockContainer implements ApplicationPorts {
       if (!target) return;
       const current = await this.conversations.findById(target.id, target.organizationId);
       if (!current) return;
-      // El operador escribió después de que la IA empezara: la versión avanzó de 2 a 3.
-      const bumped: Conversation = {
-        ...current,
-        version: 3,
-        automode: "AI_ON",
-        automodeReason: "Conflicto: el operador escribió mientras la IA preparaba respuesta",
-      };
-      await this.conversations.save(bumped);
+      // La IA se activa (versión 2, con la que arranca la ejecución) y, después, el operador escribe (versión 3). Ambos
+      // cambios pasan por el CAS del modo, igual que en producción; save() ya no mueve la versión (D97).
+      const activada = await this.conversations.setAutomodeIfVersion(target.id, target.organizationId, current.version, "AI_ON", null);
+      if (!activada) return;
+      await this.conversations.setAutomodeIfVersion(
+        target.id,
+        target.organizationId,
+        activada.version,
+        "AI_ON",
+        "Conflicto: el operador escribió mientras la IA preparaba respuesta",
+      );
       await this.aiRuns.create({
         organizationId: target.organizationId,
         conversationId: target.id,

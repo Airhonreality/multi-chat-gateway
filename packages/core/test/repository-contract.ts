@@ -374,6 +374,95 @@ export function repositoryContract(
       });
     });
 
+    describe("escrituras concurrentes de la conversación (D97)", () => {
+      it("un objeto leído antes de un avance no baja version ni lastSeq al guardarse", async () => {
+        const c = conversation(w, { version: 2, lastSeq: 2 });
+        await r.conversations.save(c);
+        const leido = (await r.conversations.findById(c.id, w.orgA))!;
+        expect(await r.conversations.incrementSeqAndVersion(c.id, w.orgA, 2, null)).toEqual({ lastSeq: 3, version: 3 });
+        await r.conversations.save({ ...leido, lastSeq: 2, version: 2, unreadCount: 9 });
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ version: 3, lastSeq: 3, unreadCount: 0 });
+      });
+
+      it("guardar un objeto leído antes no revierte el modo de IA ni el motivo cambiados después", async () => {
+        const c = conversation(w, { version: 1, automode: "AI_ON", automodeReason: null });
+        await r.conversations.save(c);
+        const leido = (await r.conversations.findById(c.id, w.orgA))!;
+        expect(await r.conversations.setAutomodeIfVersion(c.id, w.orgA, 1, "HUMAN", "operador")).toEqual({ version: 2 });
+        await r.conversations.save({ ...leido, automode: "AI_ON", automodeReason: null });
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ automode: "HUMAN", automodeReason: "operador", version: 2 });
+      });
+
+      it("guardar un objeto leído antes no borra la asignación ni la deja en la versión anterior", async () => {
+        const c = conversation(w, { version: 1 });
+        await r.conversations.save(c);
+        const leido = (await r.conversations.findById(c.id, w.orgA))!;
+        const operador = randomUUID();
+        await r.conversations.setAssignee(c.id, w.orgA, operador);
+        await r.conversations.save({ ...leido, assigneeMembershipId: null });
+        expect((await r.conversations.findById(c.id, w.orgA))?.assigneeMembershipId).toBe(operador);
+      });
+
+      it("registrarEntrante suma una no leída, fija la hora de entrada y no toca version ni lastSeq", async () => {
+        const c = conversation(w, { version: 4, lastSeq: 4, unreadCount: 1 });
+        await r.conversations.save(c);
+        const primera = new Date(Date.now() - 120_000);
+        const segunda = new Date(primera.getTime() + 60_000);
+        await r.conversations.registrarEntrante(c.id, w.orgA, { occurredAt: primera, now: new Date() });
+        await r.conversations.registrarEntrante(c.id, w.orgA, { occurredAt: segunda, now: new Date() });
+        const found = await r.conversations.findById(c.id, w.orgA);
+        expect(found).toMatchObject({ unreadCount: 3, version: 4, lastSeq: 4, status: "open" });
+        expect(found?.lastInboundAt?.getTime()).toBe(segunda.getTime());
+        expect(found?.lastMessageAt?.getTime()).toBe(segunda.getTime());
+      });
+
+      it("registrarEntrante con una hora fuera de rango cuenta la no leída y no cambia la hora del último mensaje", async () => {
+        const c = conversation(w, { lastMessageAt: new Date("2026-12-10T10:00:00Z") });
+        await r.conversations.save(c);
+        await r.conversations.registrarEntrante(c.id, w.orgA, { occurredAt: new Date(0), now: new Date() });
+        const found = await r.conversations.findById(c.id, w.orgA);
+        expect(found?.unreadCount).toBe(1);
+        expect(found?.lastMessageAt?.toISOString()).toBe("2026-12-10T10:00:00.000Z");
+      });
+
+      it("setLastSeqIfVersion fija lastSeq solo con la versión leída; con versión obsoleta no escribe", async () => {
+        const c = conversation(w, { version: 2, lastSeq: 2 });
+        await r.conversations.save(c);
+        expect(await r.conversations.setLastSeqIfVersion(c.id, w.orgA, 1, 9)).toBe(false);
+        expect(await r.conversations.setLastSeqIfVersion(c.id, w.orgB, 2, 9)).toBe(false);
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ lastSeq: 2, version: 2 });
+        expect(await r.conversations.setLastSeqIfVersion(c.id, w.orgA, 2, 5)).toBe(true);
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ lastSeq: 5, version: 2 });
+      });
+
+      it("setAssignee fija el operador sin tocar version, lastSeq, no leídas ni modo", async () => {
+        const c = conversation(w, { version: 2, lastSeq: 2, unreadCount: 4, automode: "HUMAN" });
+        await r.conversations.save(c);
+        const operador = randomUUID();
+        await r.conversations.setAssignee(c.id, w.orgA, operador);
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({
+          assigneeMembershipId: operador,
+          version: 2,
+          lastSeq: 2,
+          unreadCount: 4,
+          automode: "HUMAN",
+        });
+        await r.conversations.setAssignee(c.id, w.orgA, null);
+        expect((await r.conversations.findById(c.id, w.orgA))?.assigneeMembershipId).toBeNull();
+      });
+
+      it("avanzarUltimoMensaje sube la hora, nunca la baja, y fuera de rango o de otra organización no cambia nada", async () => {
+        const c = conversation(w, { version: 1, lastSeq: 1, unreadCount: 2, lastMessageAt: new Date("2026-12-10T10:00:00Z") });
+        await r.conversations.save(c);
+        await r.conversations.avanzarUltimoMensaje(c.id, w.orgA, new Date("2026-12-12T10:00:00Z"));
+        await r.conversations.avanzarUltimoMensaje(c.id, w.orgA, new Date("2026-12-11T10:00:00Z"));
+        await r.conversations.avanzarUltimoMensaje(c.id, w.orgA, new Date(0));
+        await r.conversations.avanzarUltimoMensaje(c.id, w.orgB, new Date("2026-12-13T10:00:00Z"));
+        expect(await r.conversations.findById(c.id, w.orgA)).toMatchObject({ version: 1, lastSeq: 1, unreadCount: 2 });
+        expect((await r.conversations.findById(c.id, w.orgA))?.lastMessageAt?.toISOString()).toBe("2026-12-12T10:00:00.000Z");
+      });
+    });
+
     describe("listados paginados (bandeja)", () => {
       /** Cinco conversaciones de la organización A con claves de orden mezcladas, y una de B. */
       async function seedBoard() {

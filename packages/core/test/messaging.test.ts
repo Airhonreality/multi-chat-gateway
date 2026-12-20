@@ -399,6 +399,47 @@ describe("C8: la hora de la conversación avanza solo cuando el envío sale de l
   });
 });
 
+describe("ingestInbound: dos mensajes intercalados en la misma conversación (D97)", () => {
+  it("el segundo mensaje no pierde la no leída ni repite el seq del primero", async () => {
+    const ports = emptyPorts();
+    const conv = newConversation({ identityId: channelIdentityId(ORG, "34600000001"), version: 0, lastSeq: 0, unreadCount: 0 });
+    await ports.conversations.save(conv);
+    const deps = { ...ports, clock: new FixedClock(T0), ids: new SequentialIds() };
+    const buscar = ports.conversations.findByChannelIdentity.bind(ports.conversations);
+    let intercalado = false;
+    // El primer mensaje lee la conversación; antes de escribir, entra el segundo.
+    ports.conversations.findByChannelIdentity = async (channelId, identityId) => {
+      const snapshot = await buscar(channelId, identityId);
+      if (!intercalado) {
+        intercalado = true;
+        await ingestInbound(
+          {
+            event: inboundEvent({ providerEventId: "wamid.INT2", providerMessageId: "wamid.INT2" }),
+            organizationId: ORG,
+            channelId: CHANNEL,
+            signatureVerified: true,
+          },
+          deps,
+        );
+      }
+      return snapshot;
+    };
+
+    const primero = await ingestInbound(
+      {
+        event: inboundEvent({ providerEventId: "wamid.INT1", providerMessageId: "wamid.INT1" }),
+        organizationId: ORG,
+        channelId: CHANNEL,
+        signatureVerified: true,
+      },
+      deps,
+    );
+    expect(primero.ok).toBe(true);
+    expect(await ports.conversations.findById(conv.id, ORG)).toMatchObject({ unreadCount: 2, lastSeq: 2, version: 2 });
+    expect((await ports.messages.findByConversation(conv.id, ORG)).map((m) => m.seq).sort()).toEqual([1, 2]);
+  });
+});
+
 describe("retryMessage: reintentar un envío fallido", () => {
   it("crea un mensaje nuevo con el mismo texto desde un fallido", async () => {
     const { ports, deps, conv } = setup();

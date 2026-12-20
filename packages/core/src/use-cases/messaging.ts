@@ -446,15 +446,9 @@ async function planIngestInTx(
   if (!latest) throw abortUseCase("NOT_FOUND", "Conversación no encontrada tras la ingesta");
   // Historial importado: no mueve la bandeja, no cuenta como no leído y nunca dispara IA.
   const historical = event.historical === true;
+  // Una escritura atómica sobre la fila: la no leída se suma en la base, sin reescribir el resto (D97).
   if (!historical) {
-    await tx.conversations.save({
-      ...latest,
-      lastInboundAt: occurredAt,
-      lastMessageAt: occurredAt,
-      unreadCount: latest.unreadCount + 1,
-      status: "open",
-      updatedAt: now,
-    });
+    await tx.conversations.registrarEntrante(latest.id, organizationId, { occurredAt, now });
   }
   const routedToAi = !historical && latest.automode === "AI_ON";
 

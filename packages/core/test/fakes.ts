@@ -20,6 +20,21 @@ import type {
   QuoteRepository,
   TxRepos,
 } from "../src";
+import { ganaNombre } from "../src";
+
+/** La mayor de dos horas, con null como ausencia (como greatest en SQL). */
+function maxFecha(a: Date | null | undefined, b: Date | null | undefined): Date | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return a.getTime() >= b.getTime() ? a : b;
+}
+
+/** Mismo rango que la base y el mock (D69): una marca fuera de él no cuenta como hora del último mensaje. */
+function enRangoMarca(fecha: Date | null | undefined): Date | null {
+  if (!fecha) return null;
+  const ms = fecha.getTime();
+  return ms >= 1_000_000_000 * 1000 && ms < 4_102_444_800 * 1000 ? fecha : null;
+}
 
 /*
  * Dobles locales de los puertos para las pruebas de core. Core no puede importar
@@ -94,16 +109,63 @@ export class FakeConversations {
     }
     return null;
   }
+  /**
+   * Como el adaptador real (D97): crea la fila o, si ya existe, actualiza solo la hora del último mensaje (solo sube),
+   * el nombre del chat (solo si gana la regla DP2) y updatedAt. El resto de campos de control no se toca.
+   */
   async save(conversation: Conversation): Promise<void> {
-    this.items.set(conversation.id, { ...conversation });
+    const c = this.items.get(conversation.id);
+    if (!c) {
+      this.items.set(conversation.id, { ...conversation });
+      return;
+    }
+    const candidato = {
+      texto: (conversation.chatDisplayName ?? "").trim(),
+      rango: conversation.chatDisplayNameRango ?? null,
+      marca: conversation.chatDisplayNameMarca ?? null,
+    };
+    const guardado = c.chatDisplayName
+      ? { texto: c.chatDisplayName, rango: c.chatDisplayNameRango ?? null, marca: c.chatDisplayNameMarca ?? null }
+      : null;
+    const gana = ganaNombre(candidato, guardado);
+    this.items.set(conversation.id, {
+      ...c,
+      lastMessageAt: maxFecha(c.lastMessageAt, enRangoMarca(conversation.lastMessageAt)),
+      ...(gana
+        ? { chatDisplayName: candidato.texto, chatDisplayNameRango: candidato.rango, chatDisplayNameMarca: candidato.marca }
+        : {}),
+      updatedAt: conversation.updatedAt,
+    });
   }
   /** Como el adaptador real: solo sube la hora y no toca el resto de la fila. */
   async avanzarUltimoMensaje(id: string, organizationId: string, instante: Date): Promise<void> {
     const c = this.items.get(id);
+    const valida = enRangoMarca(instante);
+    if (!c || c.organizationId !== organizationId || !valida) return;
+    this.items.set(id, { ...c, lastMessageAt: maxFecha(c.lastMessageAt, valida) });
+  }
+  async registrarEntrante(id: string, organizationId: string, entrante: { occurredAt: Date; now: Date }): Promise<void> {
+    const c = this.items.get(id);
     if (!c || c.organizationId !== organizationId) return;
-    if (c.lastMessageAt === null || c.lastMessageAt.getTime() < instante.getTime()) {
-      this.items.set(id, { ...c, lastMessageAt: instante });
-    }
+    this.items.set(id, {
+      ...c,
+      unreadCount: c.unreadCount + 1,
+      lastInboundAt: maxFecha(c.lastInboundAt, entrante.occurredAt),
+      lastMessageAt: maxFecha(c.lastMessageAt, enRangoMarca(entrante.occurredAt)),
+      status: "open",
+      updatedAt: entrante.now,
+    });
+  }
+  async setLastSeqIfVersion(id: string, organizationId: string, expectedVersion: number, lastSeq: number): Promise<boolean> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId || c.version !== expectedVersion) return false;
+    this.items.set(id, { ...c, lastSeq, updatedAt: new Date() });
+    return true;
+  }
+  async setAssignee(id: string, organizationId: string, membershipId: string | null): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    this.items.set(id, { ...c, assigneeMembershipId: membershipId, updatedAt: new Date() });
   }
   async incrementSeqAndVersion(
     id: string,

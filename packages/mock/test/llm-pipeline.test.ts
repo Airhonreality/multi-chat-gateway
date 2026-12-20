@@ -79,8 +79,8 @@ async function customerMessage(c: MockContainer, conversationId: string, text: s
     readAt: null,
     createdAt: at,
   });
-  const conv = await c.conversations.findById(conversationId, ORG);
-  if (conv) await c.conversations.save({ ...conv, lastInboundAt: at, lastMessageAt: at, updatedAt: at });
+  // Lo mismo que hace ingestInbound al cerrar la reserva: suma la no leída y fija las horas de entrada (D97).
+  await c.conversations.registrarEntrante(conversationId, ORG, { occurredAt: at, now: at });
 }
 
 /** Sustituye los precios del catálogo por los de la fuente simulada (con su antigüedad). */

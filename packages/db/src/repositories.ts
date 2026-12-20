@@ -160,6 +160,55 @@ export class DrizzleConversationRepository implements ConversationRepository {
     );
   }
 
+  /**
+   * Un mensaje del cliente ya reservado (incrementSeqAndVersion ya tomó la fila): una sola sentencia que suma la no
+   * leída, deja la conversación abierta y fija la hora de entrada (solo sube) y la del último mensaje (solo si cae en
+   * rango, D69). No lee la fila ni mueve version ni lastSeq (D97).
+   */
+  async registrarEntrante(id: string, organizationId: string, entrante: { occurredAt: Date; now: Date }): Promise<void> {
+    const c = schema.conversations;
+    const instante = sql`${entrante.occurredAt.toISOString()}::timestamptz`;
+    await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .update(c)
+        .set({
+          unreadCount: sql`${c.unreadCount} + 1`,
+          lastInboundAt: sql`greatest(${c.lastInboundAt}, ${instante})`,
+          lastMessageAt: sql`greatest(${c.lastMessageAt}, ${sqlSiEnRango(instante)})`,
+          status: "open",
+          updatedAt: entrante.now,
+        })
+        .where(and(eq(c.id, id), eq(c.organizationId, organizationId))),
+    );
+  }
+
+  /**
+   * CAS del seq de la reconciliación (reorderConversationHistory): fija lastSeq solo si la fila sigue en la versión
+   * leída, y no mueve version. Devuelve false, sin escribir, si otra escritura cambió la conversación (D97).
+   */
+  async setLastSeqIfVersion(id: string, organizationId: string, expectedVersion: number, lastSeq: number): Promise<boolean> {
+    const c = schema.conversations;
+    const filas = await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .update(c)
+        .set({ lastSeq, updatedAt: new Date() })
+        .where(and(eq(c.id, id), eq(c.organizationId, organizationId), eq(c.version, expectedVersion)))
+        .returning({ id: c.id }),
+    );
+    return filas.length > 0;
+  }
+
+  /** Asigna el operador (o lo quita con null) sin tocar version, lastSeq, no leídas ni modo (D97). */
+  async setAssignee(id: string, organizationId: string, membershipId: string | null): Promise<void> {
+    const c = schema.conversations;
+    await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .update(c)
+        .set({ assigneeMembershipId: membershipId, updatedAt: new Date() })
+        .where(and(eq(c.id, id), eq(c.organizationId, organizationId))),
+    );
+  }
+
   async save(conversation: Conversation): Promise<void> {
     const nombreChat = nombreCandidato(conversation.chatDisplayName, conversation.chatDisplayNameRango, conversation.chatDisplayNameMarca);
     const sustitucionChat =
@@ -199,17 +248,11 @@ export class DrizzleConversationRepository implements ConversationRepository {
         })
         .onConflictDoUpdate({
           target: schema.conversations.id,
+          // Solo lo que no compite con otras escrituras (D97). version, lastSeq, unreadCount, automode, automodeReason,
+          // assigneeMembershipId, status y lastInboundAt los cambian sus operaciones (CAS o atómicas, abajo): un objeto
+          // leído antes no puede pisarlos. La hora del último mensaje nunca retrocede ni toma una marca fuera de rango (D69).
           set: {
-            automode: conversation.automode,
-            automodeReason: conversation.automodeReason,
-            version: conversation.version,
-            lastSeq: conversation.lastSeq,
-            // Nunca retrocede ni toma una marca fuera de rango (D69): un objeto leído antes no pisa su hora.
             lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, ${sqlSiEnRango(sql`excluded.last_message_at`)})`,
-            lastInboundAt: conversation.lastInboundAt,
-            assigneeMembershipId: conversation.assigneeMembershipId,
-            status: conversation.status,
-            unreadCount: conversation.unreadCount,
             // Un nombre de chat sustituye al guardado solo si gana la regla de DP2; un objeto sin nombre no borra el que ya hay.
             ...(sustitucionChat === null
               ? {}

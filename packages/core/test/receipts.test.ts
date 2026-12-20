@@ -182,3 +182,20 @@ describe("C8: un recibo que lleva el envío a fallido mueve la hora de la conver
     expect(conv?.version).toBe(4);
   });
 });
+
+describe("C8: la ruta de recibos no retrocede la hora de la conversación (D97)", () => {
+  it("un recibo de fallo sobre un mensaje antiguo deja la hora más reciente de la conversación", async () => {
+    const reciente = new Date(T0.getTime() + 3_600_000);
+    const receipts = new FakeMessages();
+    const msg = outbound({ createdAt: new Date(T0.getTime() - 60_000) });
+    receipts.items.set(msg.id, msg);
+    const conversations = new FakeConversations();
+    await conversations.save(newConversation({ lastMessageAt: reciente }));
+
+    await applyDeliveryStatus(
+      { organizationId: ORG, providerMessageId: WAMID, status: "failed", occurredAt: at(1), errorCode: "PERMANENT" },
+      { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts, conversations }) } as never },
+    );
+    expect((await conversations.findById(CONV, ORG))?.lastMessageAt).toEqual(reciente);
+  });
+});

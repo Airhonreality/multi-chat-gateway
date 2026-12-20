@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEventV2 } from "@agency/contracts";
-import { ingestHistoryEvent, type JobPort, type UseCaseResult } from "../src";
+import { ingestHistoryEvent, ingestInbound, type JobPort, type UseCaseResult } from "../src";
 import { channelIdentityId } from "../src/identity";
-import { CHANNEL, FixedClock, ORG, SequentialIds, T0, emptyPorts, newConversation, withUow } from "./fakes";
+import { CHANNEL, FixedClock, ORG, SequentialIds, T0, emptyPorts, inboundEvent, newConversation, withUow } from "./fakes";
 
 const PN = "5215512345678@s.whatsapp.net";
 const HOUR = 3_600_000;
@@ -179,6 +179,49 @@ describe("historial: nombre del chat en la conversación", () => {
     await ports.contacts.upsert(contact("Ana Pérez", 3));
     unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Otro nombre", providerMessageId: "HIST-DUP-1" })));
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana Pérez");
+  });
+});
+
+describe("historial: nombre del chat mientras entra un mensaje en vivo (D97)", () => {
+  it("el nombre no pierde la no leída ni hace repetir el seq del mensaje que entró en medio", async () => {
+    const { ports, deps } = setup();
+    const conv = newConversation({
+      id: "b0000000-0000-4000-8000-000000000002",
+      identityId: channelIdentityId(ORG, PN),
+      chatJid: PN,
+      version: 0,
+      lastSeq: 0,
+      unreadCount: 0,
+    });
+    await ports.conversations.save(conv);
+    const buscar = ports.conversations.findByChannelIdentity.bind(ports.conversations);
+    let intercalado = false;
+    // El evento de historial lee la conversación; antes de que escriba su nombre, entra un mensaje en vivo.
+    ports.conversations.findByChannelIdentity = async (channelId, identityId) => {
+      const snapshot = await buscar(channelId, identityId);
+      if (!intercalado) {
+        intercalado = true;
+        await ingestInbound(
+          {
+            event: inboundEvent({ externalContactId: PN, providerEventId: "wamid.HN1", providerMessageId: "wamid.HN1" }),
+            organizationId: ORG,
+            channelId: CHANNEL,
+            signatureVerified: true,
+          },
+          deps,
+        );
+      }
+      return snapshot;
+    };
+
+    unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Ana agenda", providerMessageId: "HIST-NAME-3" })));
+    expect(await ports.conversations.findById(conv.id, ORG)).toMatchObject({
+      chatDisplayName: "Ana agenda",
+      unreadCount: 1,
+      lastSeq: 2,
+      version: 2,
+    });
+    expect((await ports.messages.findByConversation(conv.id, ORG)).map((m) => m.seq).sort()).toEqual([1, 2]);
   });
 });
 

@@ -553,8 +553,15 @@ export async function reorderConversationHistory(
     if (!latest || latest.version !== conversation.version) {
       throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió durante la reconstrucción del orden");
     }
+    // Reconciliación del seq con CAS sobre la versión leída: si otra escritura se intercaló, no se pisa (D97).
     if (latest.lastSeq !== messages.length) {
-      await tx.conversations.save({ ...latest, lastSeq: messages.length });
+      const fijado = await tx.conversations.setLastSeqIfVersion(
+        conversationId,
+        organizationId,
+        conversation.version,
+        messages.length,
+      );
+      if (!fijado) throw abortUseCase("CONCURRENT_UPDATE", "La conversación cambió durante la reconstrucción del orden");
     }
     // Etapa (g) (§3.7): la hora del último mensaje se recalcula con el orden ya fijado, en esta misma unidad.
     await history.recalcularUltimoMensaje(conversationId, organizationId);

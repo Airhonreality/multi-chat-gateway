@@ -32,6 +32,7 @@ import type {
 import {
   compareSearchHits,
   conversationSortAt,
+  ganaNombre,
   cursorOf,
   keysetPage,
   matchesSegmentFilter,
@@ -61,6 +62,24 @@ function uuid(): string {
 
 // Repositorio de conversaciones en memoria
 
+/** Mismo rango que packages/db/src/ultimo-mensaje.ts (D69): una marca fuera de él no cuenta como hora del último mensaje. */
+const MARCA_MIN_MS = 1_000_000_000 * 1000;
+const MARCA_MAX_EXCLUSIVA_MS = 4_102_444_800 * 1000;
+
+/** La marca si cae en rango; null si no (como fechaContable y sqlSiEnRango en db). */
+function enRangoMarca(fecha: Date | null | undefined): Date | null {
+  if (!fecha) return null;
+  const ms = fecha.getTime();
+  return ms >= MARCA_MIN_MS && ms < MARCA_MAX_EXCLUSIVA_MS ? fecha : null;
+}
+
+/** La mayor de dos horas, con null como ausencia (como greatest en SQL). */
+function mayorFecha(a: Date | null | undefined, b: Date | null | undefined): Date | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return a.getTime() >= b.getTime() ? a : b;
+}
+
 export class MemoryConversationRepository implements ConversationRepository {
   private items = new Map<string, Conversation>();
 
@@ -85,8 +104,72 @@ export class MemoryConversationRepository implements ConversationRepository {
     return null;
   }
 
+  /**
+   * Como el adaptador real (D97): crea la fila o, si ya existe, actualiza solo la hora del último mensaje (solo sube y
+   * dentro de rango, D69), el nombre del chat (solo si gana la regla DP2) y updatedAt. No escribe version, lastSeq,
+   * unreadCount, automode, automodeReason, assigneeMembershipId, status ni lastInboundAt.
+   */
   async save(conversation: Conversation): Promise<void> {
-    this.items.set(conversation.id, { ...conversation });
+    const c = this.items.get(conversation.id);
+    if (!c) {
+      this.items.set(conversation.id, { ...conversation });
+      return;
+    }
+    const candidato = {
+      texto: (conversation.chatDisplayName ?? "").trim(),
+      rango: conversation.chatDisplayNameRango ?? null,
+      marca: conversation.chatDisplayNameMarca ?? null,
+    };
+    const actual = c.chatDisplayName
+      ? { texto: c.chatDisplayName, rango: c.chatDisplayNameRango ?? null, marca: c.chatDisplayNameMarca ?? null }
+      : null;
+    const nombre = ganaNombre(candidato, actual) ? candidato : null;
+    this.items.set(conversation.id, {
+      ...c,
+      lastMessageAt: mayorFecha(c.lastMessageAt, enRangoMarca(conversation.lastMessageAt)),
+      ...(nombre
+        ? { chatDisplayName: nombre.texto, chatDisplayNameRango: nombre.rango, chatDisplayNameMarca: nombre.marca }
+        : {}),
+      updatedAt: conversation.updatedAt,
+    });
+  }
+
+  /** Hora del último mensaje (C8, D95, D69): solo sube y solo dentro de rango; no toca lo demás de la fila. */
+  async avanzarUltimoMensaje(id: string, organizationId: string, instante: Date): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    const valida = enRangoMarca(instante);
+    if (!valida) return;
+    this.items.set(id, { ...c, lastMessageAt: mayorFecha(c.lastMessageAt, valida) });
+  }
+
+  /** Un mensaje del cliente ya reservado: suma la no leída y fija las horas de entrada y del último mensaje (D97). */
+  async registrarEntrante(id: string, organizationId: string, entrante: { occurredAt: Date; now: Date }): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    this.items.set(id, {
+      ...c,
+      unreadCount: c.unreadCount + 1,
+      lastInboundAt: mayorFecha(c.lastInboundAt, entrante.occurredAt),
+      lastMessageAt: mayorFecha(c.lastMessageAt, enRangoMarca(entrante.occurredAt)),
+      status: "open",
+      updatedAt: entrante.now,
+    });
+  }
+
+  /** CAS del seq de la reconciliación: fija lastSeq solo con la versión leída; no mueve version (D97). */
+  async setLastSeqIfVersion(id: string, organizationId: string, expectedVersion: number, lastSeq: number): Promise<boolean> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId || c.version !== expectedVersion) return false;
+    this.items.set(id, { ...c, lastSeq, updatedAt: new Date() });
+    return true;
+  }
+
+  /** Asigna el operador (o lo quita con null) sin tocar version, lastSeq, no leídas ni modo (D97). */
+  async setAssignee(id: string, organizationId: string, membershipId: string | null): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    this.items.set(id, { ...c, assigneeMembershipId: membershipId, updatedAt: new Date() });
   }
 
   /** Listado paginado por keyset (conversationSortAt desc, id desc); sin página, todas. */

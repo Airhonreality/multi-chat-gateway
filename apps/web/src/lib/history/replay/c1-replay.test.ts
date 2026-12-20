@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createLiveContainer, openDatabase } from "@agency/db";
-import { esColumnaDeSistema, replayLineas, tablasQueDifieren } from "./c1-replay";
+import { aplicarApagon, esColumnaDeSistema, replayLineas, tablasQueDifieren } from "./c1-replay";
 
 const CHAT_A = "573000000000@s.whatsapp.net";
 const CHAT_B = "573111111111@s.whatsapp.net";
@@ -16,6 +16,43 @@ function mensaje(jid: string, id: string, segundos: number, texto: string) {
     messageTimestamp: segundos,
     pushName: "Contacto",
   };
+}
+
+/** Registro de captura con la forma de la captura cruda (seq, ts, event, payload). */
+function registro(seq: number, ts: string, event: string, payload: unknown): string {
+  return JSON.stringify({ seq, ts, event, payload });
+}
+
+/** Ventana de apagón sintética: [10:01, 10:03) del 18 de diciembre. */
+const VENTANA = { desde: "2026-12-18T10:01:00.000Z", hasta: "2026-12-18T10:03:00.000Z" };
+
+/**
+ * Captura para el apagón: un lote previo al apagón, un mensaje en vivo dentro de la ventana (A-10 y A-11), y un bloque
+ * ON_DEMAND grabado después de la ventana. `bloqueDeLaVentana` decide si el bloque repite los mensajes de la ventana.
+ */
+function capturaApagon(bloqueDeLaVentana: boolean): string[] {
+  const enVentana = [mensaje(CHAT_A, "A-11", HORA_09 + 7200, "once"), mensaje(CHAT_A, "A-10", HORA_09 + 3600, "diez")];
+  return [
+    registro(1, "2026-12-18T10:00:00.000Z", "messaging-history.set", {
+      syncType: 0,
+      isLatest: false,
+      chats: [],
+      contacts: [],
+      messages: [mensaje(CHAT_A, "A-09", HORA_09, "nueve")],
+    }),
+    registro(2, "2026-12-18T10:01:30.000Z", "messages.upsert", { type: "notify", messages: enVentana }),
+    registro(3, "2026-12-18T10:04:00.000Z", "messaging-history.set", {
+      syncType: 6,
+      isLatest: false,
+      chats: [],
+      contacts: [],
+      messages: bloqueDeLaVentana ? enVentana : [mensaje(CHAT_B, "B-1", HORA_09 - 3600, "uno")],
+    }),
+    registro(4, "2026-12-18T10:05:00.000Z", "messages.upsert", {
+      type: "notify",
+      messages: [mensaje(CHAT_A, "A-12", HORA_09 + 10800, "doce")],
+    }),
+  ];
 }
 
 /** Captura sintética con la forma de la captura cruda: un lote de historial, un evento en vivo y uno que no interesa. */
@@ -92,6 +129,75 @@ describe("replay C1: determinismo con ids y reloj inyectados", () => {
     expect(modificada.sha256).not.toBe(original.sha256);
     expect(tablasQueDifieren(original.tablas, modificada.tablas)).toContain("messages");
   }, 120_000);
+});
+
+describe("replay C1: apagón simulado con reinyección ON_DEMAND (U4, D115)", () => {
+  it("un bloque ON_DEMAND que cubre la ventana da la misma base que la pasada completa, con R1 y R2 a 0", async () => {
+    const lineas = capturaApagon(true);
+
+    const completa = await replayLineas(lineas, { medirInvariantes: true });
+    const apagon = await replayLineas(lineas, { apagon: VENTANA, medirInvariantes: true });
+
+    // Cobertura: los dos mensajes de la ventana vuelven con el bloque ON_DEMAND reinyectado en T2.
+    expect(apagon.apagon).toEqual({
+      ventana: VENTANA,
+      registrosRecortados: 1,
+      mensajesVentana: 2,
+      mensajesCubiertos: 2,
+      bloquesReinyectados: 1,
+    });
+    expect(completa.ingeridos).toBe(4);
+    expect(apagon.ingeridos).toBe(4);
+
+    expect(tablasQueDifieren(completa.tablas, apagon.tablas)).toEqual([]);
+    expect(apagon.sha256).toBe(completa.sha256);
+
+    expect(apagon.invariantes).toEqual({
+      chats: 1,
+      chatsConMensajes: 1,
+      mensajes: 4,
+      duplicadosProviderMessageId: 0,
+      chatsSinUltimoMensajeNulo: 0,
+      chatsUltimoMensajeDistinto: 0,
+      inversiones: 0,
+      mensajesFueraDePosicion: 0,
+      chatsSecuenciaRota: 0,
+    });
+  }, 120_000);
+
+  it("una ventana sin bloque que la cubra informa cobertura incompleta y da una base distinta", async () => {
+    const lineas = capturaApagon(false);
+
+    const completa = await replayLineas(lineas);
+    const apagon = await replayLineas(lineas, { apagon: VENTANA });
+
+    expect(apagon.apagon).toEqual({
+      ventana: VENTANA,
+      registrosRecortados: 1,
+      mensajesVentana: 2,
+      mensajesCubiertos: 0,
+      bloquesReinyectados: 0,
+    });
+    // Los dos mensajes de la ventana se han perdido: la base de la pasada con apagón tiene dos mensajes menos.
+    expect(apagon.mensajesMapeados).toBe(completa.mensajesMapeados - 2);
+    expect(apagon.sha256).not.toBe(completa.sha256);
+    expect(tablasQueDifieren(completa.tablas, apagon.tablas)).toContain("messages");
+  }, 120_000);
+
+  it("aplicarApagon no ingiere: solo quita la ventana y reinyecta el bloque en T2, en su orden", () => {
+    const lineas = capturaApagon(true);
+    const { lineas: salida, cobertura } = aplicarApagon(lineas, VENTANA);
+    const eventos = salida.map((linea) => JSON.parse(linea) as { seq: number; event: string });
+
+    // Sin el upsert de la ventana (seq 2); el bloque ON_DEMAND (seq 3) entra antes del primer registro con ts >= T2.
+    expect(eventos.map((e) => e.seq)).toEqual([1, 3, 3, 4]);
+    expect(cobertura.registrosRecortados).toBe(1);
+    expect(cobertura.bloquesReinyectados).toBe(1);
+  });
+
+  it("rechaza una ventana vacía o invertida", () => {
+    expect(() => aplicarApagon(capturaApagon(true), { desde: VENTANA.hasta, hasta: VENTANA.desde })).toThrow(/ventana/);
+  });
 });
 
 describe("comportamiento por defecto sin inyección", () => {

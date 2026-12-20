@@ -433,8 +433,8 @@ describe("HistoryService: medios", () => {
     expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { unavailableReason: null, objectKey: expect.any(String) } });
   });
 
-  it("medio caducado fuera de la ventana de retención: no disponible al instante, sin pedir reenvío ni esperar el timeout", async () => {
-    const h = makeHarness({ config: { responseTimeoutMs: 60_000 } });
+  it("medio fuera de la ventana de retención: pide el reenvío (D1) y, sin respuesta, queda telefono_no_responde", async () => {
+    const h = makeHarness({ config: { responseTimeoutMs: 20 } });
     h.net.downloadMedia.mockImplementation(async () => {
       throw httpError(410);
     });
@@ -449,12 +449,13 @@ describe("HistoryService: medios", () => {
     await h.service.drain();
 
     expect(Date.now() - started).toBeLessThan(5_000);
-    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
-    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "fuera_de_retencion" } });
+    expect(h.net.downloadMedia).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_no_responde" } });
     expect(h.service.progress().mediaUnavailable).toBe(1);
   });
 
-  it("medio no recuperable: queda como no disponible con motivo, sin error", async () => {
+  it("medio no recuperable: pide reenvío y, sin respuesta, queda no disponible con motivo, sin error", async () => {
     const h = makeHarness({ config: { responseTimeoutMs: 20 } });
     h.net.downloadMedia.mockImplementation(async () => {
       throw httpError(404);
@@ -463,7 +464,8 @@ describe("HistoryService: medios", () => {
     h.service.captureSync(syncBatch({ messages: [imageMessage()] }));
     await h.service.drain();
 
-    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_sin_medio" } });
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
+    expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_no_responde" } });
     expect(h.service.progress().mediaUnavailable).toBe(1);
     expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0 });
   });

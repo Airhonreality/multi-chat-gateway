@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { faseInicial } from "../src/history/medios";
 import { HistoryStore } from "../src/history/store";
 
 describe("HistoryStore (cola persistente)", () => {
@@ -157,10 +158,35 @@ describe("HistoryStore (cola persistente)", () => {
     }
   });
 
+  it("una base anterior sin la columna fase se migra al abrir y la fase de un medio se guarda y se relee", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "history-store-fase-"));
+    const file = path.join(dir, "history.sqlite");
+    try {
+      const first = new HistoryStore(file);
+      first.enqueue("media", "c|m1|msg", { x: 1 }, 1000);
+      first.close();
+      // Base de una versión anterior: sin la columna fase (diseño §2.3).
+      const raw = new DatabaseSync(file);
+      raw.exec("ALTER TABLE history_queue DROP COLUMN fase");
+      raw.close();
+      const second = new HistoryStore(file);
+      const item = second.claim(["media"], 1000);
+      if (item === null) throw new Error("el medio encolado debía reclamarse");
+      expect(item).toMatchObject({ naturalKey: "c|m1|msg", fase: null });
+      second.guardarFase(item.id, { ...faseInicial(1000), estado: "pidiendo_reenvio", reenvioIntentado: true, detalle: "sin_url_en_historial" });
+      expect(second.faseDe(item.id)).toMatchObject({ estado: "pidiendo_reenvio", reenvioIntentado: true, detalle: "sin_url_en_historial" });
+      second.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("contadores persistentes y conteo de chats por estado", () => {
-    store.increment("messages_imported", 2);
-    store.increment("messages_imported");
-    expect(store.counter("messages_imported")).toBe(3);
+    // Contador genérico. Los de medios e importados (messages_imported, media_uploaded, media_unavailable) ya no se
+    // incrementan: son COUNT sobre el estado de la cola (I-F6), y se prueban en medios-uniformes.test.ts.
+    store.increment("contador_generico", 2);
+    store.increment("contador_generico");
+    expect(store.counter("contador_generico")).toBe(3);
     expect(store.counter("nunca_usado")).toBe(0);
 
     store.ensureChat("a", "individual", null);

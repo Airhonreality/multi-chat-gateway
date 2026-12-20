@@ -8,14 +8,15 @@ import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type S
  * - GATEWAY_HISTORY_SYNC                  "false" desactiva la sincronización de historial y el backfill. Por defecto: activo.
  * - GATEWAY_HISTORY_CHAT_CONCURRENCY      Chats en backfill a la vez. Por defecto 1.
  * - GATEWAY_HISTORY_MEDIA_CONCURRENCY     Descargas/subidas de medios simultáneas. Por defecto 6 (antes 3; ver abajo).
- * - GATEWAY_HISTORY_MEDIA_RETENTION_DAYS  Ventana de retención de medios en WhatsApp. Un medio caducado de un mensaje más
- *                                         antiguo que esto se marca no disponible (motivo fuera_de_retencion) sin pedir
- *                                         reenvío ni esperar el timeout. 0 desactiva la regla. Por defecto 30.
+ * - GATEWAY_HISTORY_MEDIA_RETENTION_DAYS  Ventana de retención de medios en WhatsApp. Un medio de un mensaje más antiguo
+ *                                         que esto no se descarga: pide el reenvío al teléfono como cualquier medio sin
+ *                                         URL (D1). 0 desactiva la regla. Por defecto 30.
  * - GATEWAY_HISTORY_BLOCK_SIZE            Mensajes por llamada a fetchMessageHistory (1–50). Por defecto 50.
  * - GATEWAY_HISTORY_PAUSE_MIN_MS          Pausa mínima entre bloques de backfill. Por defecto 1000.
  * - GATEWAY_HISTORY_PAUSE_MAX_MS          Pausa máxima entre bloques de backfill. Por defecto 3000.
  * - GATEWAY_HISTORY_MAX_MESSAGES_PER_CHAT Límite de profundidad por chat (0 = sin límite). Por defecto 0.
- * - GATEWAY_HISTORY_MAX_ATTEMPTS          Intentos por elemento antes de pasar a dead. Por defecto 5.
+ * - GATEWAY_HISTORY_MAX_ATTEMPTS          Intentos de red por elemento. Al agotarlos, un medio pide el reenvío al teléfono
+ *                                         una vez (D1) y no pasa a dead. Por defecto 5.
  * - GATEWAY_HISTORY_BACKOFF_BASE_MS       Base del backoff exponencial. Por defecto 2000.
  * - GATEWAY_HISTORY_BACKOFF_MAX_MS        Tope del backoff. Por defecto 900000 (15 min).
  * - GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS   Espera máxima de la respuesta ON_DEMAND. Por defecto 120000.
@@ -24,6 +25,9 @@ import { readStoredConfig, StoredConfigUnreadableError, storedConfigPath, type S
  *                                         cuenta como fallo de infraestructura. Por defecto 60000.
  * - GATEWAY_HISTORY_DISCONNECT_LIMIT      Desconexiones que disparan la pausa automática. Por defecto 3.
  * - GATEWAY_HISTORY_DISCONNECT_WINDOW_MS  Ventana para contar desconexiones. Por defecto 600000 (10 min).
+ * - GATEWAY_HISTORY_RESEND_PER_MINUTE     Reenvíos al teléfono por minuto (cuota de D1, DP11). Por defecto 10.
+ * - GATEWAY_HISTORY_MEDIA_PHASE_CAP_MS    Tope de un medio en en_espera_infra o pidiendo_reenvio (I-F1). Por defecto 3600000.
+ * - GATEWAY_HISTORY_INFRA_RECONNECT_LIMIT Reconexiones del socket sin descarga que llevan un medio a pedir reenvío. Por defecto 3.
  * - GATEWAY_HISTORY_PREFER_PN             "true" pide el historial de un @lid por su número si el mapeo es conocido.
  *                                         Por defecto: false (se pide con el JID tal como llegó).
  *                                         Sin respaldo medido: ver docs/ux-review/experimentos/2026-12-15-identidad-lid-pn.md.
@@ -69,6 +73,12 @@ export interface HistoryConfig {
   disconnectWindowMs: number;
   /** Si true, un @lid con número conocido se pide por número (identity.ts). Por defecto false. */
   preferPn: boolean;
+  /** Reenvíos al teléfono por minuto (cuota de D1, DP11). */
+  resendPerMinute: number;
+  /** Tope de permanencia de un medio en en_espera_infra y en pidiendo_reenvio, en ms (I-F1). */
+  mediaPhaseCapMs: number;
+  /** Reconexiones del socket sin descarga que llevan un medio a pidiendo_reenvio (infra_agotada). */
+  infraReconnectLimit: number;
 }
 
 export interface GatewayConfig {
@@ -146,6 +156,9 @@ export function loadHistoryConfig(): HistoryConfig {
     disconnectLimit: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_LIMIT", 3, 1),
     disconnectWindowMs: parseIntEnv("GATEWAY_HISTORY_DISCONNECT_WINDOW_MS", 600_000, 1_000),
     preferPn: process.env.GATEWAY_HISTORY_PREFER_PN === "true",
+    resendPerMinute: parseIntEnv("GATEWAY_HISTORY_RESEND_PER_MINUTE", 10, 1),
+    mediaPhaseCapMs: parseIntEnv("GATEWAY_HISTORY_MEDIA_PHASE_CAP_MS", 3_600_000, 1_000),
+    infraReconnectLimit: parseIntEnv("GATEWAY_HISTORY_INFRA_RECONNECT_LIMIT", 3, 1),
   };
 }
 

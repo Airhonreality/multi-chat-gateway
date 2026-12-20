@@ -245,7 +245,7 @@ describe("reencolar por lista de ids (--ids)", () => {
 });
 
 describe("medio antiguo reencolado", () => {
-  it("un medio fuera de retención reencolado no pide reenvío: se cierra como fuera_de_retencion", async () => {
+  it("un medio fuera de retención reencolado vuelve a pedir reenvío (D1) y se cierra con causa", async () => {
     const h = makeHarness({ config: { responseTimeoutMs: 200 } });
     // Tras la cola (JSON) el timestamp de WhatsApp llega como texto numérico (ver 9710b0a).
     const antiguo = waMessage({
@@ -264,11 +264,12 @@ describe("medio antiguo reencolado", () => {
     expect(h.store.requeueMediaDoneFrom(0, AHORA)).toBe(1);
     await h.service.drain();
 
-    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    // Una petición de reenvío por pasada (la primera y la reencolada).
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(2);
     expect(h.net.downloadMedia).not.toHaveBeenCalled();
     expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
       type: "media",
-      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+      media: { objectKey: null, unavailableReason: "telefono_no_responde" },
     });
   });
 });

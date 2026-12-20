@@ -29,8 +29,6 @@ export interface MapContext {
   origin: "history" | "realtime";
   /** Nombre del chat ya conocido (de la sincronización), o null. */
   chatName: (jid: string) => string | null;
-  /** Medios mayores que esto no se descargan: se marcan como no disponibles. */
-  maxMediaBytes: number;
 }
 
 export type MapResult =
@@ -39,10 +37,13 @@ export type MapResult =
       event: HistoryEventV2;
       /** Variante para la clave natural: "msg", "revoke" o "edit:<ts>". */
       variant: string;
-      /** true si el medio debe descargarse y subirse antes de enviar el evento. */
+      /** true si el medio debe pasar por la cola de medios (descarga o reenvío). Todo medio propio lo necesita. */
       needsMedia: boolean;
     }
-  | { status: "skipped"; reason: "sin_clave" | "estado" | "reaccion" | "protocolo" | "voto" | "sistema_vacio" | "ignorado" };
+  | {
+      status: "skipped";
+      reason: "sin_identificador" | "estado" | "reaccion" | "protocolo" | "voto" | "sistema_vacio" | "ignorado";
+    };
 
 const IGNORED_CONTENT_KEYS = new Set([
   "messageContextInfo",
@@ -72,17 +73,36 @@ export function messageSeconds(message: WAMessage): number {
   return toNumber(message.messageTimestamp) ?? 0;
 }
 
-/**
- * True si el medio tiene de dónde descargarse. Es el mismo criterio que aplica Baileys antes de pedir la descarga
- * (contenido desenvuelto, con `url` o `thumbnailDirectPath`). WhatsApp no envía esos campos en algunos medios del
- * historial, como las imágenes de "ver una vez": sin ellos no hay nada que descargar ni que reintentar.
- */
-export function tieneUrlDeDescarga(message: WAMessage): boolean {
+/** Objeto del medio del mensaje (contenido desenvuelto), o null si el mensaje no tiene medio. */
+function medioDelMensaje(message: WAMessage): Record<string, unknown> | null {
   const contenido = extractMessageContent(message.message ?? undefined);
   const tipo = contenido ? getContentType(contenido) : undefined;
   const media: unknown = contenido && tipo ? (contenido as Record<string, unknown>)[tipo] : undefined;
-  if (!media || typeof media !== "object") return false;
-  return "url" in media || "thumbnailDirectPath" in media;
+  return media && typeof media === "object" ? (media as Record<string, unknown>) : null;
+}
+
+/**
+ * True si el medio tiene de dónde descargarse. Es el mismo criterio que aplica Baileys antes de pedir la descarga
+ * (contenido desenvuelto, con `url` o `thumbnailDirectPath`). WhatsApp no envía esos campos en algunos medios del
+ * historial, como las imágenes de "ver una vez": sin ellos no hay nada que descargar.
+ */
+export function tieneUrlDeDescarga(message: WAMessage): boolean {
+  const media = medioDelMensaje(message);
+  return media !== null && ("url" in media || "thumbnailDirectPath" in media);
+}
+
+/** True si el medio trae la clave con la que se descifra (mediaKey). Sin ella no hay descarga posible. */
+export function tieneClaveDeCifrado(message: WAMessage): boolean {
+  const clave = medioDelMensaje(message)?.mediaKey;
+  if (clave === undefined || clave === null) return false;
+  const largo = (clave as { length?: unknown }).length;
+  return typeof largo === "number" ? largo > 0 : true;
+}
+
+/** Tamaño declarado del medio (fileLength), en bytes. Null si WhatsApp no lo declara. */
+export function tamanoDeclarado(message: WAMessage): number | null {
+  const size = toNumber(medioDelMensaje(message)?.fileLength);
+  return size !== null && Number.isInteger(size) && size >= 0 ? size : null;
 }
 
 /** Segundos de WhatsApp a ISO 8601. */
@@ -122,11 +142,11 @@ interface ContentMapping {
   media: HistoryMedia | null;
 }
 
-/** Mapea el contenido normalizado (sin envoltorios) al contrato. */
-function mapContent(
-  content: NonNullable<ReturnType<typeof normalizeMessageContent>>,
-  maxMediaBytes: number,
-): ContentMapping | null {
+/**
+ * Mapea el contenido normalizado (sin envoltorios) al contrato. El tamaño no se mira aquí: un medio mayor que el
+ * límite se encola igual y la cola lo decide al descargar (D42, D51).
+ */
+function mapContent(content: NonNullable<ReturnType<typeof normalizeMessageContent>>): ContentMapping | null {
   const c = content as Record<string, any>;
 
   if (typeof c.conversation === "string") {
@@ -136,9 +156,11 @@ function mapContent(
     return { content: { type: "text", text: clipText(c.extendedTextMessage.text) }, media: null };
   }
 
+  // ptvMessage (vídeo circular) es medio como los demás tipos (I-F4).
   const mediaSpec: Array<{ key: string; kind: HistoryMediaKind }> = [
     { key: "imageMessage", kind: "image" },
     { key: "videoMessage", kind: "video" },
+    { key: "ptvMessage", kind: "video" },
     { key: "audioMessage", kind: "audio" },
     { key: "documentMessage", kind: "document" },
     { key: "stickerMessage", kind: "sticker" },
@@ -154,11 +176,6 @@ function mapContent(
       m.caption ?? null,
       spec.kind === "audio" && m.ptt === true,
     );
-    const size = media.fileSize;
-    if (size !== null && size > maxMediaBytes) {
-      media.unavailableReason = "demasiado_grande";
-      return { content: { type: "media", media }, media: null };
-    }
     return { content: { type: "media", media }, media };
   }
 
@@ -227,7 +244,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
   const key = message.key;
   const id = key.id ?? null;
   const jid = key.remoteJid ?? null;
-  if (!id || !jid) return { status: "skipped", reason: "sin_clave" };
+  if (!id || !jid) return { status: "skipped", reason: "sin_identificador" };
   if (jid === "status@broadcast") return { status: "skipped", reason: "estado" };
 
   const fromMe = key.fromMe === true;
@@ -321,7 +338,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
     if (proto.type === 14 && proto.editedMessage) {
       // MESSAGE_EDIT
       const edited = normalizeMessageContent(proto.editedMessage as Parameters<typeof normalizeMessageContent>[0]);
-      const mapped = edited ? mapContent(edited, ctx.maxMediaBytes) : null;
+      const mapped = edited ? mapContent(edited) : null;
       if (!mapped) return { status: "skipped", reason: "protocolo" };
       // Los medios de una edición no se descargan: se conserva el aviso de no disponible.
       const editedContent: HistoryContent =
@@ -345,7 +362,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
     return { status: "skipped", reason: type === "pollUpdateMessage" ? "voto" : "ignorado" };
   }
 
-  const mapped = mapContent(content, ctx.maxMediaBytes);
+  const mapped = mapContent(content);
 
   const common = {
     ...base,

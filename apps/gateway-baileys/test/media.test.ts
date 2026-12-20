@@ -108,7 +108,8 @@ describe("subida de medios: tiempo límite", () => {
     expect(h.core.completeMedia).not.toHaveBeenCalled();
     // Cuando el almacenamiento responde, el mismo elemento termina bien.
     h.uploader.put.mockResolvedValue({ etag: '"e-ok"' });
-    h.advance(10_000_000);
+    // Un minuto basta para el reintento con backoff y queda dentro del tope de en_espera_infra (I-F1, 60 min).
+    h.advance(60_000);
     await h.service.drain();
     expect(h.core.completeMedia).toHaveBeenCalledTimes(1);
   });
@@ -228,7 +229,7 @@ describe("descarga de medios: tiempo límite", () => {
 });
 
 describe("medio antiguo tras la cola", () => {
-  it("un medio fuera de retención cuyo timestamp llegó como texto no espera el reenvío al teléfono", async () => {
+  it("un medio fuera de retención cuyo timestamp llegó como texto pide el reenvío al teléfono (D1)", async () => {
     const h = makeHarness({ config: { responseTimeoutMs: 200 } });
     // Tras la cola (JSON) el timestamp de WhatsApp (un Long) llega como texto numérico.
     const antiguo = waMessage({
@@ -244,15 +245,16 @@ describe("medio antiguo tras la cola", () => {
     h.service.captureSync(syncBatch({ messages: [antiguo] }));
     await h.service.drain();
 
-    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.net.downloadMedia).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
       type: "media",
-      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+      media: { objectKey: null, unavailableReason: "telefono_no_responde" },
     });
   });
 });
 
-describe("medio fuera de la ventana de retención: se cierra sin descargar", () => {
+describe("medio fuera de la ventana de retención: no se descarga y se pide reenvío (D1)", () => {
   const AHORA_S = 1_750_000_000;
   const DIA_S = 86_400;
   const imagen = (id: string, seconds: number, url?: string) => {
@@ -261,7 +263,7 @@ describe("medio fuera de la ventana de retención: se cierra sin descargar", () 
     return m;
   };
 
-  it("un medio de más de 30 días no llama a descargar aunque la red falle sin código, y queda fuera_de_retencion", async () => {
+  it("un medio de más de 30 días no llama a descargar aunque la red falle sin código; pide reenvío y, sin respuesta, queda telefono_no_responde", async () => {
     const h = makeHarness();
     h.net.downloadMedia.mockRejectedValue(new Error("fetch failed"));
 
@@ -269,15 +271,15 @@ describe("medio fuera de la ventana de retención: se cierra sin descargar", () 
     await h.service.drain();
 
     expect(h.net.downloadMedia).not.toHaveBeenCalled();
-    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
       type: "media",
-      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+      media: { objectKey: null, unavailableReason: "telefono_no_responde" },
     });
     expect(h.store.queueCounts()).toMatchObject({ pending: 0, dead: 0 });
   });
 
-  it("un medio de 228 días con url genérico (web.whatsapp.net) se cierra igual, sin descargar ni reintentar", async () => {
+  it("un medio de 228 días con url genérico (web.whatsapp.net) no se descarga; pide reenvío y queda telefono_no_responde", async () => {
     const h = makeHarness();
     h.net.downloadMedia.mockRejectedValue(new Error("fetch failed"));
 
@@ -285,9 +287,10 @@ describe("medio fuera de la ventana de retención: se cierra sin descargar", () 
     await h.service.drain();
 
     expect(h.net.downloadMedia).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
       type: "media",
-      media: { objectKey: null, unavailableReason: "fuera_de_retencion" },
+      media: { objectKey: null, unavailableReason: "telefono_no_responde" },
     });
     expect(h.store.queueCounts()).toMatchObject({ pending: 0, dead: 0 });
   });
@@ -316,23 +319,25 @@ describe("medio fuera de la ventana de retención: se cierra sin descargar", () 
   });
 });
 
-describe("medio que agota sus intentos", () => {
-  it("se publica como no disponible con motivo: el mensaje no queda pendiente para siempre", async () => {
+describe("medio que agota sus intentos de red", () => {
+  it("pide el reenvío una vez y se publica con causa: nunca queda en dead ni con error_descarga", async () => {
     const h = makeHarness();
     h.service.captureSync(
       syncBatch({ messages: [waMessage({ id: "FALLA", message: { imageMessage: { mimetype: "image/jpeg", fileLength: 18 } } })] }),
     );
     h.net.downloadMedia.mockRejectedValue(new Error("error inesperado"));
 
-    // maxAttempts = 3 en las pruebas: el tercer fallo deja el elemento en dead.
-    for (let intento = 0; intento < 3; intento += 1) {
+    // maxAttempts = 3 en las pruebas: tres fallos de red, luego un reenvío (una vez) y su causa final.
+    // Entre turnos pasa un minuto: el reintento con backoff cabe y el reenvío sale antes del tope de 60 min (I-F1).
+    for (let intento = 0; intento < 5; intento += 1) {
       await h.service.processOne(["media"]);
-      h.advance(10_000_000);
+      h.advance(60_000);
     }
 
-    expect(h.store.queueCounts().dead).toBe(1);
+    expect(h.store.queueCounts().dead).toBe(0);
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     const ultimo = h.core.posted[h.core.posted.length - 1];
-    expect(ultimo?.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "error_descarga" } });
+    expect(ultimo?.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_no_responde" } });
   });
 });
 
@@ -398,7 +403,7 @@ describe("subida de medios: rechazo del almacén", () => {
 });
 
 describe("medio sin URL en el historial", () => {
-  it("una imagen de 'ver una vez' sin url ni clave se cierra como sin_url_en_historial, sin descargar ni reintentar", async () => {
+  it("una imagen de 'ver una vez' sin url ni clave pide reenvío (D1), sin descargar; sin respuesta queda telefono_no_responde", async () => {
     const h = makeHarness();
     // WhatsApp no envía url, directPath ni mediaKey para este medio en el historial (el evento original ya viene así).
     const sinUrl = waMessage({
@@ -411,11 +416,11 @@ describe("medio sin URL en el historial", () => {
     await h.service.drain();
 
     expect(h.net.downloadMedia).not.toHaveBeenCalled();
-    expect(h.net.requestPlaceholderResend).not.toHaveBeenCalled();
+    expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     expect(h.store.queueCounts()).toMatchObject({ done: 1, dead: 0, pending: 0 });
     expect(h.core.posted[h.core.posted.length - 1]?.content).toMatchObject({
       type: "media",
-      media: { objectKey: null, unavailableReason: "sin_url_en_historial" },
+      media: { objectKey: null, unavailableReason: "telefono_no_responde" },
     });
   });
 

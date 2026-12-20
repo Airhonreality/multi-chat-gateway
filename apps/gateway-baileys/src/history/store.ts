@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { esNombreUtil, type ContactName, type ContactNameSource } from "./contact-names";
+import { parseFase, type FaseMedio } from "./medios";
 
 /**
  * Cola persistente de la importación de historial (plan §3.1). Usa `node:sqlite` (sin dependencias
@@ -26,6 +27,8 @@ export interface QueueItem {
   nextAttemptAt: number;
   lastError: string | null;
   createdAt: number;
+  /** Fase de un medio (diseño §2.3). Null en mensajes y en medios que aún no han empezado. */
+  fase: FaseMedio | null;
 }
 
 export interface ChatRow {
@@ -79,7 +82,8 @@ CREATE TABLE IF NOT EXISTS history_queue (
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL,
   last_error TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  fase TEXT
 );
 CREATE INDEX IF NOT EXISTS history_queue_due ON history_queue (status, next_attempt_at);
 
@@ -121,6 +125,7 @@ function toItem(row: Row): QueueItem {
     nextAttemptAt: Number(row.next_attempt_at),
     lastError: row.last_error === null ? null : String(row.last_error),
     createdAt: Number(row.created_at),
+    fase: parseFase(row.fase === null || row.fase === undefined ? null : String(row.fase)),
   };
 }
 
@@ -164,6 +169,9 @@ export class HistoryStore {
     // Migración aditiva: las bases creadas antes de newest_ts no la tienen (CREATE TABLE IF NOT EXISTS no la añade).
     const chatColumns = this.db.prepare("PRAGMA table_info(history_chats)").all() as Row[];
     if (!chatColumns.some((c) => c.name === "newest_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN newest_ts INTEGER");
+    // Migración aditiva: la fase de los medios (diseño §2.3). Las bases anteriores no la tienen.
+    const queueColumns = this.db.prepare("PRAGMA table_info(history_queue)").all() as Row[];
+    if (!queueColumns.some((c) => c.name === "fase")) this.db.exec("ALTER TABLE history_queue ADD COLUMN fase TEXT");
   }
 
   close(): void {
@@ -243,6 +251,27 @@ export class HistoryStore {
     this.db.prepare("UPDATE history_queue SET status = 'dead', last_error = ? WHERE id = ?").run(error, id);
   }
 
+  /** Fase de un medio por id (la guardada en la base, la más reciente). Null si no tiene fase. */
+  faseDe(id: number): FaseMedio | null {
+    const row = this.db.prepare("SELECT fase FROM history_queue WHERE id = ?").get(id) as Row | undefined;
+    return row ? parseFase(row.fase === null || row.fase === undefined ? null : String(row.fase)) : null;
+  }
+
+  /** Guarda la fase de un medio. No cambia su estado de cola. */
+  guardarFase(id: number, fase: FaseMedio): void {
+    this.db.prepare("UPDATE history_queue SET fase = ? WHERE id = ?").run(JSON.stringify(fase), id);
+  }
+
+  /** Guarda la fase y el payload de un medio (p. ej. la versión que llegó del teléfono, con su WAMessage). */
+  guardarFaseYPayload(id: number, fase: FaseMedio, payload: string): void {
+    this.db.prepare("UPDATE history_queue SET fase = ?, payload = ? WHERE id = ?").run(JSON.stringify(fase), payload, id);
+  }
+
+  /** Cierra un medio con su fase final (disponible o no_disponible): queda hecho, con su causa y sin fase viva. */
+  completarMedio(id: number, fase: FaseMedio): void {
+    this.db.prepare("UPDATE history_queue SET status = 'done', last_error = NULL, fase = ? WHERE id = ?").run(JSON.stringify(fase), id);
+  }
+
   /** Tras reinicio: los elementos `running` se interrumpieron; vuelven a pendiente sin contar el intento. */
   recoverRunning(now: number): number {
     const result = this.db
@@ -291,12 +320,13 @@ export class HistoryStore {
 
   /**
    * Vuelve a pendiente los medios hechos con id >= `desde`, sin contar intentos: el carril de medios los procesa
-   * de nuevo con el código actual. Un solo UPDATE (atómico). Solo toca `done` de tipo medio. Devuelve cuántos cambió.
+   * de nuevo con el código actual. La fase se borra: el medio empieza su camino otra vez (D1). Un solo UPDATE
+   * (atómico). Solo toca `done` de tipo medio. Devuelve cuántos cambió.
    */
   requeueMediaDoneFrom(desde: number, now: number): number {
     const result = this.db
       .prepare(
-        "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE status = 'done' AND kind = 'media' AND id >= ?",
+        "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL, fase = NULL WHERE status = 'done' AND kind = 'media' AND id >= ?",
       )
       .run(now, desde);
     return Number(result.changes);
@@ -327,7 +357,7 @@ export class HistoryStore {
         const marcas = lote.map(() => "?").join(", ");
         const result = this.db
           .prepare(
-            `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL
+            `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL, fase = NULL
              WHERE kind = 'media' AND status IN ('done', 'dead') AND id IN (${marcas})`,
           )
           .run(now, ...lote);
@@ -475,7 +505,7 @@ export class HistoryStore {
     try {
       const requeued = this.db
         .prepare(
-          `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL
+          `UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL, fase = NULL
            WHERE status = 'done' AND kind IN ('message', 'media') AND natural_key LIKE '%|msg'
              AND json_extract(payload, '$.event.chatJid') = ?`,
         )
@@ -632,7 +662,7 @@ export class HistoryStore {
       .run(key, value);
   }
 
-  /** Contador persistente (mensajes importados, medios subidos, etc.). */
+  /** Contador persistente genérico. Los de importación y medios se leen de la cola con counter (I-F6). */
   increment(key: string, by = 1): void {
     this.db
       .prepare(
@@ -641,8 +671,34 @@ export class HistoryStore {
       .run(key, String(by));
   }
 
+  /**
+   * Valor de un contador. messages_imported, media_uploaded y media_unavailable son COUNT sobre el estado de la cola
+   * (I-F6): reprocesar o reencolar un elemento no los duplica. El resto, el contador persistente de `increment`.
+   */
   counter(key: string): number {
+    const derivado = this.contadorDeCola(key);
+    if (derivado !== null) return derivado;
     const value = this.getMeta(key);
     return value === null ? 0 : Number(value);
+  }
+
+  private contadorDeCola(key: string): number | null {
+    switch (key) {
+      case "messages_imported":
+        return this.contar("kind IN ('message', 'media') AND status = 'done'");
+      case "media_uploaded":
+        return this.contar(
+          "kind = 'media' AND status = 'done' AND json_extract(fase, '$.estado') = 'disponible' AND json_extract(fase, '$.subida') = 1",
+        );
+      case "media_unavailable":
+        return this.contar("kind = 'media' AND status = 'done' AND json_extract(fase, '$.estado') = 'no_disponible'");
+      default:
+        return null;
+    }
+  }
+
+  private contar(where: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM history_queue WHERE ${where}`).get() as Row;
+    return Number(row.n);
   }
 }

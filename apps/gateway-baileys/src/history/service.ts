@@ -12,7 +12,8 @@ import type { HistoryConfig } from "../config";
 import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
 import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
-import { mapWAMessage, messageSeconds, tieneUrlDeDescarga, type MapContext } from "./mapper";
+import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
+import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
 import { RateGuard } from "./rate-guard";
 import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
@@ -107,6 +108,11 @@ function isInfraStatus(status: number): boolean {
   return status >= 500 || status === 429 || status === 401 || status === 403;
 }
 
+/** Fallo del entorno (socket, red, núcleo caído): no gasta intento de la cola. */
+function esInfra(error: unknown): boolean {
+  return error instanceof InfraError || (error instanceof CoreHttpError && isInfraStatus(error.status));
+}
+
 /** Códigos HTTP de WhatsApp que indican que el medio ya no está disponible (no es un fallo de red). */
 const MEDIA_EXPIRED_STATUSES = new Set([403, 404, 410]);
 
@@ -157,6 +163,8 @@ export class HistoryService {
   private readonly rateGuard: RateGuard;
   private readonly progressIntervalMs: number;
   private readonly syncIdleMs: number;
+  /** Cuota de reenvíos al teléfono (D1, DP11). En memoria: la ventana empieza de cero tras reiniciar. */
+  private readonly cuotaReenvios: CuotaReenvios;
 
   private running = false;
   private pause: PauseState;
@@ -184,6 +192,7 @@ export class HistoryService {
     this.random = deps.random ?? Math.random;
     this.progressIntervalMs = deps.progressIntervalMs ?? DEFAULT_PROGRESS_INTERVAL_MS;
     this.syncIdleMs = deps.syncIdleMs ?? DEFAULT_SYNC_IDLE_MS;
+    this.cuotaReenvios = new CuotaReenvios(deps.config.resendPerMinute);
     this.rateGuard = new RateGuard({
       disconnectLimit: deps.config.disconnectLimit,
       windowMs: deps.config.disconnectWindowMs,
@@ -422,7 +431,6 @@ export class HistoryService {
       channelId: this.deps.channelId,
       origin,
       chatName: (jid) => this.chatNameOf(jid),
-      maxMediaBytes: this.deps.config.maxMediaBytes,
     };
   }
 
@@ -763,67 +771,115 @@ export class HistoryService {
   /*  Medios                                                             */
   /* ------------------------------------------------------------------ */
 
+  /**
+   * Un medio, en un solo camino (D1, diseño §2.3). Estados vivos en la fase guardada: pendiente, en_espera_infra,
+   * pidiendo_reenvio, descargando, reintento_red. Estados finales: disponible, o no_disponible con causa.
+   */
   private async mediaStep(item: QueueItem): Promise<void> {
     const payload = JSON.parse(item.payload) as MediaPayload;
     const raw = JSON.parse(payload.rawJson, BufferJSON.reviver) as WAMessage;
-    const store = this.store;
+
+    // Cierre interrumpido: la causa ya está guardada en la cola y solo falta publicarla.
+    if (item.fase?.estado === "no_disponible") {
+      await this.publicarFinal(item, payload.event, item.fase);
+      return;
+    }
 
     // El mensaje se publica antes de descargar el medio, con el medio todavía pendiente (sin objeto ni motivo). Así el
     // chat existe en la bandeja aunque la descarga tarde o falle: un chat cuyo único mensaje es un medio no tendría
     // conversación. La versión con el medio resuelto se publica al final, con la misma clave del proveedor.
     await this.postHistory(payload.event);
 
-    // Sin url ni thumbnailDirectPath no hay de dónde descargar (WhatsApp no lo envía en algunos medios del historial,
-    // p. ej. "ver una vez"). No es un fallo que reintentar: se cierra al instante con su motivo.
-    if (!tieneUrlDeDescarga(raw)) {
-      await this.cerrarSinMedio(item, payload.event, "sin_url_en_historial");
-      return;
+    const ahora = this.now();
+    let fase = item.fase ?? faseInicial(ahora);
+    let mensaje = raw;
+
+    // El socket cayó durante la descarga: si vuelve, el medio cuenta una reconexión y se reintenta. Si el tope de
+    // infraestructura se alcanza (más de mediaPhaseCapMs, o infraReconnectLimit reconexiones sin descarga), el medio pide
+    // el reenvío una vez (infra_agotada); si ya lo pidió, se cierra con error_descarga_persistente (I-F1, I-F2).
+    if (fase.estado === "en_espera_infra") {
+      const agotadoEnTiempo = ahora - fase.desde >= this.deps.config.mediaPhaseCapMs;
+      if (!agotadoEnTiempo) {
+        if (!this.deps.net.isConnected) this.esperarInfra(item, fase);
+        fase = { ...fase, estado: "descargando", reconexiones: fase.reconexiones + 1 };
+      }
+      if (agotadoEnTiempo || fase.reconexiones >= this.deps.config.infraReconnectLimit) {
+        if (fase.reenvioIntentado) {
+          await this.finalizarMedio(item, payload.event, "error_descarga_persistente", "infra_agotada", fase);
+          return;
+        }
+        fase = pasarAPidiendo(fase, "infra_agotada", ahora);
+      }
+      this.store.guardarFase(item.id, fase);
     }
 
-    // Fuera de la ventana de retención WhatsApp ya no sirve el medio y el teléfono puede no tenerlo: se cierra antes de
-    // descargar, sin red, sin reintentos y sin reenvío. Ni un fallo de red ni un código de caducidad lo cambian. La
-    // ventana (beyondMediaRetention) no cambia: dentro de ella el medio sí se intenta.
-    if (this.beyondMediaRetention(raw)) {
-      await this.cerrarSinMedio(item, payload.event, "fuera_de_retencion");
-      return;
+    // Antes del primer reenvío, si el medio no se puede descargar tal como llegó, se pide el reenvío sin intentar la
+    // descarga (sin URL, fuera de la ventana de retención, sin clave o demasiado grande: D1, D42, D51).
+    if (!fase.reenvioIntentado) {
+      const motivo = this.motivoAntesDeDescargar(mensaje);
+      if (motivo !== null) fase = pasarAPidiendo(fase, motivo, ahora);
     }
 
-    let bytes: Buffer | null = null;
-    let unavailableReason: string | null = null;
+    if (fase.estado === "pidiendo_reenvio") {
+      const resuelto = await this.pedirReenvio(item, payload.event, mensaje, fase);
+      if (resuelto === null) return;
+      mensaje = resuelto.raw;
+      fase = resuelto.fase;
+    }
+    await this.descargarYSubir(item, payload.event, mensaje, fase);
+  }
+
+  /** Motivo por el que el medio, tal como llegó, no se intenta descargar (sin red), o null si se descarga. */
+  private motivoAntesDeDescargar(raw: WAMessage): DetalleMedio | null {
+    // Sin url ni thumbnailDirectPath no hay de dónde descargar (p. ej. "ver una vez" en el historial).
+    if (!tieneUrlDeDescarga(raw)) return "sin_url_en_historial";
+    // Fuera de la ventana de retención WhatsApp ya no sirve el medio: sin descargar, a reenvío (sin importar la antigüedad).
+    if (this.beyondMediaRetention(raw)) return "fuera_de_retencion";
+    if (!tieneClaveDeCifrado(raw)) return "sin_mediakey_en_historial";
+    // El tamaño se comprueba al empezar la descarga, sin bytes (D42): un medio mayor que el límite no se baja.
+    const tamano = tamanoDeclarado(raw);
+    if (tamano !== null && tamano > this.deps.config.maxMediaBytes) return "demasiado_grande";
+    return null;
+  }
+
+  /** El socket no está: el medio queda en en_espera_infra (con su hora de inicio) y el fallo no gasta intento. */
+  private esperarInfra(item: QueueItem, fase: FaseMedio): never {
+    const enEspera: FaseMedio = fase.estado === "en_espera_infra" ? fase : { ...fase, estado: "en_espera_infra", desde: this.now() };
+    this.store.guardarFase(item.id, enEspera);
+    throw new InfraError("socket_no_conectado");
+  }
+
+  /**
+   * Descarga el medio y, si llega, lo sube y lo cierra. Un medio que caduca pide el reenvío una vez; si la versión del
+   * teléfono también caduca, el teléfono no tiene el medio (telefono_sin_medio).
+   */
+  private async descargarYSubir(item: QueueItem, event: HistoryEventV2, raw: WAMessage, fase: FaseMedio): Promise<void> {
+    if (!this.deps.net.isConnected) this.esperarInfra(item, fase);
+    let bytes: Buffer;
     try {
       bytes = await this.descargar(raw);
     } catch (error) {
-      if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
+      // Un tiempo límite es infraestructura: el elemento vuelve a pendiente sin gastar intento.
+      if (error instanceof InfraError) throw error;
+      if (!this.deps.net.isConnected) this.esperarInfra(item, fase);
       const status = whatsappStatusOf(error);
-      // Errores sin código HTTP son de red: se reintentan en lugar de dar el medio por perdido.
+      // Sin código HTTP, o con uno que no es de caducidad, es red: lo decide el reintento (fallarMedio).
       if (status === undefined || !MEDIA_EXPIRED_STATUSES.has(status)) throw error;
-
-      const resent = await this.requestResend(raw);
-      if (resent) {
-        try {
-          bytes = await this.descargar(resent);
-        } catch (retryError) {
-          // Un fallo de infraestructura (p. ej. tiempo límite) no es que el medio falte: se reintenta.
-          if (retryError instanceof InfraError) throw retryError;
-          if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
-          this.deps.logger.warn({ id: raw.key.id, error: errorMessage(retryError) }, "history.media_unavailable_after_resend");
-        }
+      if (fase.reenvioIntentado) {
+        await this.finalizarMedio(item, event, "telefono_sin_medio", "expirado_tras_reenvio", fase);
+        return;
       }
-      if (bytes === null) unavailableReason = resent ? "expirado_en_whatsapp" : "telefono_sin_medio";
-    }
-
-    if (bytes !== null && bytes.length > this.deps.config.maxMediaBytes) {
-      bytes = null;
-      unavailableReason = "demasiado_grande";
-    }
-
-    if (bytes === null) {
-      await this.cerrarSinMedio(item, payload.event, unavailableReason ?? "no_disponible");
+      const resuelto = await this.pedirReenvio(item, event, raw, pasarAPidiendo(fase, null, this.now()));
+      if (resuelto !== null) await this.descargarYSubir(item, event, resuelto.raw, resuelto.fase);
       return;
     }
+    await this.subirYCerrar(item, event, bytes, fase);
+  }
 
+  /** Sube el medio ya descargado y lo cierra como disponible. Un fallo de subida lo decide el reintento. */
+  private async subirYCerrar(item: QueueItem, event: HistoryEventV2, bytes: Buffer, fase: FaseMedio): Promise<void> {
     const sha256 = sha256Hex(bytes);
-    const mimeType = payload.event.content.type === "media" ? payload.event.content.media.mimeType : "application/octet-stream";
+    const mimeType = event.content.type === "media" ? event.content.media.mimeType : "application/octet-stream";
     const startedAt = this.now();
     let upload: UploadResult;
     try {
@@ -839,19 +895,92 @@ export class HistoryService {
       );
       throw error;
     }
-    const event = withMediaPatch(payload.event, { sha256, objectKey: upload.objectKey, fileSize: bytes.length, unavailableReason: null });
-    await this.postHistory(event);
-    store.complete(item.id);
-    store.increment("messages_imported");
-    if (upload.uploaded) store.increment("media_uploaded");
+    await this.postHistory(withMediaPatch(event, { sha256, objectKey: upload.objectKey, fileSize: bytes.length, unavailableReason: null }));
+    this.store.completarMedio(item.id, { ...fase, estado: "disponible", causa: null, subida: upload.uploaded, desde: this.now() });
   }
 
-  /** Cierra un medio que no se puede obtener: publica el motivo, marca el elemento como hecho y lo cuenta. */
-  private async cerrarSinMedio(item: QueueItem, event: HistoryEventV2, motivo: string): Promise<void> {
-    await this.postHistory(withMediaPatch(event, { unavailableReason: motivo }));
-    this.store.complete(item.id);
-    this.store.increment("media_unavailable");
-    this.store.increment("messages_imported");
+  /**
+   * Pide al teléfono la versión del mensaje: una sola petición por medio (I-F2), dentro de la cuota de reenvíos (DP11,
+   * los que sobran esperan en pidiendo_reenvio) y del tope de la cola (I-F1). Devuelve la versión con la que seguir
+   * descargando, o null si el medio ya quedó cerrado o aplazado.
+   */
+  private async pedirReenvio(
+    item: QueueItem,
+    event: HistoryEventV2,
+    raw: WAMessage,
+    fase: FaseMedio,
+  ): Promise<{ raw: WAMessage; fase: FaseMedio } | null> {
+    const ahora = this.now();
+    const porTamano = fase.detalle === "demasiado_grande";
+    if (ahora - fase.desde >= this.deps.config.mediaPhaseCapMs) {
+      await this.finalizarMedio(item, event, "error_descarga_persistente", porTamano ? "demasiado_grande" : "cola_reenvio_agotada", fase);
+      return null;
+    }
+    // La fase se guarda antes de cualquier espera: así un socket caído o una cuota agotada no reinician el tope.
+    this.store.guardarFase(item.id, fase);
+    if (!this.deps.net.isConnected) throw new InfraError("socket_no_conectado");
+    if (!this.cuotaReenvios.tomar(ahora)) {
+      this.store.release(item.id, this.cuotaReenvios.proximoHueco(ahora), "cuota de reenvíos agotada");
+      return null;
+    }
+    const respuesta = await this.requestResend(raw);
+    if (respuesta === null) {
+      await this.finalizarMedio(
+        item,
+        event,
+        porTamano ? "error_descarga_persistente" : "telefono_no_responde",
+        porTamano ? "demasiado_grande" : fase.detalle,
+        fase,
+      );
+      return null;
+    }
+    const fallo = this.fallaRespuesta(respuesta, porTamano, fase.detalle);
+    if (fallo !== null) {
+      await this.finalizarMedio(item, event, fallo.causa, fallo.detalle, fase);
+      return null;
+    }
+    // Llega la versión del teléfono con medio y clave: pasa a descargando y es la que se baja desde ahora.
+    const enDescarga: FaseMedio = { ...fase, estado: "descargando", desde: this.now() };
+    const payload: MediaPayload = { event, rawJson: JSON.stringify(respuesta, BufferJSON.replacer) };
+    this.store.guardarFaseYPayload(item.id, enDescarga, JSON.stringify(payload));
+    return { raw: respuesta, fase: enDescarga };
+  }
+
+  /** Causa final de una versión del teléfono que no sirve para descargar, o null si sirve. */
+  private fallaRespuesta(
+    respuesta: WAMessage,
+    porTamano: boolean,
+    detalle: DetalleMedio | null,
+  ): { causa: CausaMedio; detalle: DetalleMedio | null } | null {
+    const tamano = tamanoDeclarado(respuesta);
+    if (tamano !== null && tamano > this.deps.config.maxMediaBytes) return { causa: "error_descarga_persistente", detalle: "demasiado_grande" };
+    if (!tieneClaveDeCifrado(respuesta)) {
+      return porTamano ? { causa: "error_descarga_persistente", detalle: "demasiado_grande" } : { causa: "sin_clave", detalle };
+    }
+    if (!tieneUrlDeDescarga(respuesta)) {
+      return porTamano ? { causa: "error_descarga_persistente", detalle: "demasiado_grande" } : { causa: "telefono_sin_medio", detalle };
+    }
+    return null;
+  }
+
+  /** Cierra el medio con su causa final de D1: guarda la causa y la publica con el motivo; queda hecho en la cola. */
+  private async finalizarMedio(
+    item: QueueItem,
+    event: HistoryEventV2,
+    causa: CausaMedio,
+    detalle: DetalleMedio | null,
+    fase: FaseMedio,
+  ): Promise<void> {
+    // La causa se guarda antes de publicarla: si el núcleo no la recibe, el reintento solo vuelve a publicarla.
+    const final: FaseMedio = { ...fase, estado: "no_disponible", causa, detalle, reenvioIntentado: true, desde: this.now() };
+    this.store.guardarFase(item.id, final);
+    await this.publicarFinal(item, event, final);
+  }
+
+  /** Publica la causa final ya guardada y deja el medio hecho en la cola. */
+  private async publicarFinal(item: QueueItem, event: HistoryEventV2, fase: FaseMedio): Promise<void> {
+    await this.postHistory(withMediaPatch(event, { unavailableReason: fase.causa }));
+    this.store.completarMedio(item.id, fase);
   }
 
   /** Descarga de un medio con tiempo límite (ver conLimite). */
@@ -963,7 +1092,6 @@ export class HistoryService {
           const payload = JSON.parse(item.payload) as MessagePayload;
           await this.postHistory(payload.event);
           this.store.complete(item.id);
-          this.store.increment("messages_imported");
           break;
         }
         case "media":
@@ -997,14 +1125,15 @@ export class HistoryService {
   private async handleFailure(item: QueueItem, error: unknown): Promise<Outcome> {
     const message = errorMessage(error);
     const now = this.now();
-    const infra =
-      error instanceof InfraError || (error instanceof CoreHttpError && isInfraStatus(error.status));
-    if (infra) {
+    if (esInfra(error)) {
       // Fallo del entorno (red, socket, núcleo caído): el elemento no gasta intento.
+      if (item.kind === "media") this.marcarEnEsperaInfra(item.id, now);
       this.store.release(item.id, now + this.backoffFor(1), message);
       this.deps.logger.warn({ kind: item.kind, id: item.id, error: message }, "history.infra_retry");
       return "infra";
     }
+
+    if (item.kind === "media") return this.fallarMedio(item, message);
 
     if (item.attempts >= this.deps.config.maxAttempts) {
       this.store.dead(item.id, message);
@@ -1012,7 +1141,6 @@ export class HistoryService {
         const { chatJid } = JSON.parse(item.payload) as BackfillPayload;
         this.markChatState(chatJid, "partial");
       }
-      if (item.kind === "media") await this.publicarMedioFallido(item);
       this.deps.logger.error({ kind: item.kind, id: item.id, attempts: item.attempts, error: message }, "history.dead");
     } else {
       this.store.retryLater(item.id, now + this.backoffFor(item.attempts), message);
@@ -1022,17 +1150,52 @@ export class HistoryService {
     return "processed";
   }
 
+  /** Un medio que descargaba y cayó en infraestructura pasa a en_espera_infra, con su hora de inicio (I-F1). */
+  private marcarEnEsperaInfra(id: number, now: number): void {
+    const fase = this.store.faseDe(id) ?? faseInicial(now);
+    // Pedir el reenvío espera al socket en su propio estado; un medio ya cerrado solo falta publicarlo.
+    if (fase.estado === "en_espera_infra" || fase.estado === "pidiendo_reenvio" || fase.estado === "no_disponible") return;
+    this.store.guardarFase(id, { ...fase, estado: "en_espera_infra", desde: now });
+  }
+
   /**
-   * Un medio que agota sus intentos no puede quedarse pendiente para siempre en la bandeja: se publica el mensaje con el
-   * motivo de no disponible. Es best effort: si el núcleo no responde, el mensaje queda como estaba y se registra.
+   * Fallo de red de un medio (no de infraestructura). Reintenta con backoff hasta maxAttempts. Agotados, pide el reenvío
+   * una sola vez (I-F2). Si ya se pidió y la versión tampoco baja, la causa final es error_descarga_persistente.
    */
-  private async publicarMedioFallido(item: QueueItem): Promise<void> {
-    try {
+  private async fallarMedio(item: QueueItem, message: string): Promise<Outcome> {
+    const now = this.now();
+    const fase = this.store.faseDe(item.id) ?? faseInicial(now);
+    if (fase.estado === "no_disponible") {
+      // La causa ya está guardada: solo falta publicarla. Si el núcleo la rechaza sin cesar, se agotan los intentos.
+      if (item.attempts >= this.deps.config.maxAttempts) {
+        this.store.dead(item.id, message);
+        this.deps.logger.error({ kind: item.kind, id: item.id, attempts: item.attempts, error: message }, "history.dead");
+      } else {
+        this.store.retryLater(item.id, now + this.backoffFor(item.attempts), message);
+      }
+    } else if (item.attempts < this.deps.config.maxAttempts) {
+      this.store.guardarFase(item.id, { ...fase, estado: "reintento_red", desde: now });
+      this.store.retryLater(item.id, now + this.backoffFor(item.attempts), message);
+      this.deps.logger.warn({ kind: item.kind, id: item.id, attempt: item.attempts, error: message }, "history.retry");
+    } else if (!fase.reenvioIntentado) {
+      this.store.guardarFase(item.id, pasarAPidiendo(fase, null, now));
+      this.store.retryLater(item.id, now, message);
+      this.deps.logger.warn({ kind: item.kind, id: item.id, attempt: item.attempts, error: message }, "history.media_resend");
+    } else {
       const { event } = JSON.parse(item.payload) as MediaPayload;
-      await this.postHistory(withMediaPatch(event, { unavailableReason: "error_descarga" }));
-    } catch (error) {
-      this.deps.logger.warn({ id: item.id, error: errorMessage(error) }, "history.media_failed_post_failed");
+      try {
+        await this.finalizarMedio(item, event, "error_descarga_persistente", null, fase);
+      } catch (finalError) {
+        // La causa ya está guardada: si el núcleo no la recibe, el elemento solo vuelve a publicarla.
+        if (esInfra(finalError)) {
+          this.store.release(item.id, now + this.backoffFor(1), errorMessage(finalError));
+          return "infra";
+        }
+        this.store.retryLater(item.id, now + this.backoffFor(item.attempts), errorMessage(finalError));
+      }
     }
+    this.schedulePush();
+    return "processed";
   }
 
   /** Backoff exponencial con jitter ±20 %. `attempt` empieza en 1. */

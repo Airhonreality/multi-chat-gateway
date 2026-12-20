@@ -9,7 +9,6 @@ const ctx: MapContext = {
   channelId: CHANNEL,
   origin: "history",
   chatName: (jid) => (jid === GROUP ? "Familia" : null),
-  maxMediaBytes: 1024 * 1024,
 };
 
 function ok(result: MapResult) {
@@ -111,15 +110,10 @@ describe("mapWAMessage: tipos de contenido", () => {
     expect(r.event.content).toMatchObject({ type: "media", media: { kind: "document", caption: "lee esto" } });
   });
 
-  it("medio mayor que el límite no se descarga y queda como no disponible", () => {
-    const r = ok(
-      mapWAMessage(waMessage({ id: "BIG", message: { videoMessage: { mimetype: "video/mp4", fileLength: 50 * 1024 * 1024 } } }), {
-        ...ctx,
-        maxMediaBytes: 1024,
-      }),
-    );
-    expect(r.needsMedia).toBe(false);
-    expect(r.event.content).toMatchObject({ type: "media", media: { unavailableReason: "demasiado_grande" } });
+  it("medio mayor que el límite se encola como cualquier medio: el tamaño se comprueba al descargar (D42)", () => {
+    const r = ok(mapWAMessage(waMessage({ id: "BIG", message: { videoMessage: { mimetype: "video/mp4", fileLength: 50 * 1024 * 1024 } } }), ctx));
+    expect(r.needsMedia).toBe(true);
+    expect(r.event.content).toMatchObject({ type: "media", media: { unavailableReason: null, fileSize: 50 * 1024 * 1024 } });
   });
 
   it("ubicación en vivo y ubicación normal", () => {
@@ -285,7 +279,7 @@ describe("mapWAMessage: direcciones, grupos y omisiones", () => {
       reason: "estado",
     });
     const noId = waMessage({ id: "", message: { conversation: "x" } });
-    expect(mapWAMessage(noId, ctx)).toEqual({ status: "skipped", reason: "sin_clave" });
+    expect(mapWAMessage(noId, ctx)).toEqual({ status: "skipped", reason: "sin_identificador" });
   });
 });
 

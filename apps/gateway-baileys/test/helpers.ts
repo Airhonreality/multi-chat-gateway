@@ -38,6 +38,9 @@ export const TEST_CONFIG: HistoryConfig = {
   disconnectLimit: 3,
   disconnectWindowMs: 60_000,
   preferPn: false,
+  resendPerMinute: 10,
+  mediaPhaseCapMs: 3_600_000,
+  infraReconnectLimit: 3,
 };
 
 export function silentLogger() {

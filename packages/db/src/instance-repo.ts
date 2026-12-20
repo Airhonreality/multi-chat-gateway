@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
+import type { IdGenerator } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 
@@ -91,7 +92,11 @@ export interface ChannelHealthRow {
 export const OWNER_CONTEXT_KEY = "owner.context";
 
 export class InstanceRepository {
-  constructor(private readonly db: Db) {}
+  /** Sin `ids`, UUID aleatorios (producción). Un replay inyecta un generador determinista. */
+  constructor(
+    private readonly db: Db,
+    private readonly ids: IdGenerator = { next: () => randomUUID() },
+  ) {}
 
   /** Crea la fila singleton de `installation` si falta. Idempotente. */
   async ensureInstallation(schemaVersion: number): Promise<void> {
@@ -115,8 +120,8 @@ export class InstanceRepository {
    * propietario, lanza ALREADY_OWNED y no escribe nada.
    */
   async createOwner(input: OwnerInput): Promise<OwnerResult> {
-    const organizationId = input.organizationId ?? randomUUID();
-    const userId = randomUUID();
+    const organizationId = input.organizationId ?? this.ids.next();
+    const userId = this.ids.next();
     return this.db.transaction(async (tx) => {
       const moved = await tx
         .update(schema.installation)
@@ -129,13 +134,13 @@ export class InstanceRepository {
       // Identidad global: sin RLS y sin privilegios para app_user (ver migración 0003).
       await tx.insert(schema.user).values({ id: userId, name: input.name, email: input.email });
       await tx.insert(schema.account).values({
-        id: randomUUID(),
+        id: this.ids.next(),
         accountId: userId,
         providerId: "credential",
         userId,
         password: input.passwordHash,
       });
-      const membershipId = randomUUID();
+      const membershipId = this.ids.next();
       // Contexto del propietario en un ajuste global (sin RLS): los pasos siguientes del asistente
       // no necesitan leer `memberships` antes de tener contexto de organización.
       await tx.insert(schema.appSettings).values({ key: OWNER_CONTEXT_KEY, value: { organizationId, membershipId } });

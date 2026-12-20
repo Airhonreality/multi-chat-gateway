@@ -1,4 +1,5 @@
 import { eq, and, sql, ilike, or, lt, asc, desc, type AnyColumn, type SQL } from "drizzle-orm";
+import type { IdGenerator } from "@agency/core";
 import { fechaContable, sqlSiEnRango } from "./ultimo-mensaje";
 import type {
   AiDraftReads,
@@ -749,7 +750,11 @@ function mapInboundEvent(row: InboundRow): InboundEvent {
  * número ya es conocido. Idempotente por (canal, id externo): si el id ya existe no lo cambia.
  */
 export class DrizzleContactIdentityRepository implements ContactIdentityRepository {
-  constructor(private readonly db: Db) {}
+  /** Sin `ids`, el id lo pone la base (default de la columna). Con `ids` (replay), el id lo da el generador inyectado. */
+  constructor(
+    private readonly db: Db,
+    private readonly ids?: IdGenerator,
+  ) {}
 
   async saveAlias(input: {
     organizationId: string;
@@ -762,6 +767,7 @@ export class DrizzleContactIdentityRepository implements ContactIdentityReposito
       tx
         .insert(schema.contactIdentities)
         .values({
+          ...(this.ids ? { id: this.ids.next() } : {}),
           organizationId: input.organizationId,
           contactId: input.contactId,
           channelId: input.channelId,
@@ -1590,7 +1596,7 @@ export interface DrizzleRepositories extends ReturnType<typeof createCrmReposito
   quotes: DrizzleQuoteRepository;
 }
 
-export function createRepositories(db: Db): DrizzleRepositories {
+export function createRepositories(db: Db, ids?: IdGenerator): DrizzleRepositories {
   return {
     conversations: new DrizzleConversationRepository(db),
     messages: new DrizzleMessageRepository(db),
@@ -1598,7 +1604,7 @@ export function createRepositories(db: Db): DrizzleRepositories {
     outbox: new DrizzleOutboxRepository(db),
     inboundEvents: new DrizzleInboundEventRepository(db),
     contacts: new DrizzleContactRepository(db),
-    contactIdentities: new DrizzleContactIdentityRepository(db),
+    contactIdentities: new DrizzleContactIdentityRepository(db, ids),
     aiRuns: new DrizzleAiRunRepository(db),
     aiDrafts: new DrizzleAiDraftRepository(db),
     aiBudget: new DrizzleAiBudgetRepository(db),

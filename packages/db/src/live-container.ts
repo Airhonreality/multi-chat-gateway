@@ -229,7 +229,10 @@ export class LiveContainer implements ApplicationPorts {
     options: Omit<LiveContainerOptions, "pglite" | "databaseUrl" | "secrets"> & { secrets: SecretsPort; masterKey?: Buffer },
   ) {
     this.ownsDb = ownsDb;
-    const repos: DrizzleRepositories = createRepositories(client.db);
+    // Reloj e ids: sin valor, el reloj del sistema y UUID aleatorios (producción). Un replay los inyecta (D108).
+    this.clock = options.clock ?? { now: () => new Date() };
+    this.ids = options.ids ?? { next: () => randomUUID() };
+    const repos: DrizzleRepositories = createRepositories(client.db, options.ids);
     this.conversations = repos.conversations;
     this.messages = repos.messages;
     this.receipts = repos.receipts;
@@ -251,15 +254,13 @@ export class LiveContainer implements ApplicationPorts {
     this.aiBudget = repos.aiBudget;
     this.aiRunDedupe = repos.aiRunDedupe;
     this.historyImport = createHistoryImportState(client.db);
-    this.historyRepo = createHistoryRepository(client.db);
-    this.mediaObjects = new DrizzleMediaObjects(createHistoryRepository(client.db));
+    this.historyRepo = createHistoryRepository(client.db, { clock: this.clock, ids: this.ids });
+    this.mediaObjects = new DrizzleMediaObjects(createHistoryRepository(client.db, { clock: this.clock, ids: this.ids }));
     this.voiceNotes = new DrizzleVoiceNoteQueue(client.db);
     this.uow = {
-      run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db), tx as Db))),
+      run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db, options.ids), tx as Db))),
     };
 
-    this.clock = options.clock ?? { now: () => new Date() };
-    this.ids = options.ids ?? { next: () => randomUUID() };
     const simulated = {
       capabilities: CHANNELS[0]!.capabilities as ChannelCapabilities,
       sendDelayMs: 300,
@@ -293,8 +294,8 @@ export class LiveContainer implements ApplicationPorts {
     this.secretsPort = options.secrets;
     const real = options.masterKey ? new DrizzleSecretsPort(client.db, options.masterKey) : null;
     this.secretsAdmin = real;
-    this.instance = new InstanceRepository(client.db);
-    this.people = new PeopleRepository(client.db);
+    this.instance = new InstanceRepository(client.db, this.ids);
+    this.people = new PeopleRepository(client.db, this.ids);
     this.gateways = new GatewayRepository(client.db);
     this.deviceCodes = new DeviceCodeRepository(client.db);
     this.gatewayCommands = this.gateways.commandStore();

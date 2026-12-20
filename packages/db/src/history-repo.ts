@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { phoneJidOfE164 } from "@agency/core";
+import { type Clock, type IdGenerator, phoneJidOfE164 } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 import { asignacionesNombre, nombreCandidato } from "./nombre-whatsapp";
@@ -130,8 +130,26 @@ function num(value: unknown): number {
   return Number(value ?? 0);
 }
 
+/**
+ * Reloj e ids del repositorio. Sin valor: el reloj del sistema y UUID aleatorios (comportamiento de producción).
+ * Un replay los inyecta para que dos ejecuciones den la misma base.
+ */
+export interface HistoryRepoOptions {
+  clock?: Clock;
+  ids?: IdGenerator;
+}
+
 export class DrizzleHistoryRepository {
-  constructor(private readonly db: Db) {}
+  private readonly clock: Clock;
+  private readonly ids: IdGenerator;
+
+  constructor(
+    private readonly db: Db,
+    opciones: HistoryRepoOptions = {},
+  ) {
+    this.clock = opciones.clock ?? { now: () => new Date() };
+    this.ids = opciones.ids ?? { next: () => randomUUID() };
+  }
 
   /** Mensaje por id de WhatsApp dentro del canal. Null si aún no se ha importado. */
   async findMessageByProviderId(
@@ -235,7 +253,7 @@ export class DrizzleHistoryRepository {
         .returning({ lastSeq: schema.conversations.lastSeq });
       const seq = num(advanced?.lastSeq);
 
-      const id = randomUUID();
+      const id = this.ids.next();
       const rows = await tx
         .insert(schema.messages)
         .values({
@@ -361,7 +379,7 @@ export class DrizzleHistoryRepository {
     uploadId?: string | null,
   ): Promise<boolean> {
     return withTenant(this.db, organizationId, async (tx) => {
-      const patch: Partial<typeof schema.mediaObjects.$inferInsert> = { status, updatedAt: new Date() };
+      const patch: Partial<typeof schema.mediaObjects.$inferInsert> = { status, updatedAt: this.clock.now() };
       if (uploadId !== undefined) patch.uploadId = uploadId;
       const rows = await tx
         .update(schema.mediaObjects)
@@ -470,7 +488,7 @@ export class DrizzleHistoryRepository {
     await withTenant(this.db, organizationId, (tx) =>
       tx
         .update(schema.conversations)
-        .set({ historyState: state, updatedAt: new Date() })
+        .set({ historyState: state, updatedAt: this.clock.now() })
         .where(eq(schema.conversations.id, conversationId)),
     );
   }
@@ -495,7 +513,7 @@ export class DrizzleHistoryRepository {
       if (!conversacion) return false;
       const rows = await tx
         .update(schema.conversations)
-        .set({ historyState: state, updatedAt: new Date() })
+        .set({ historyState: state, updatedAt: this.clock.now() })
         .where(eq(schema.conversations.id, conversacion.id))
         .returning({ id: schema.conversations.id });
       return rows.length > 0;
@@ -605,6 +623,6 @@ async function findMessageTx(tx: Tx, channelId: string, providerMessageId: strin
   };
 }
 
-export function createHistoryRepository(db: Db): DrizzleHistoryRepository {
-  return new DrizzleHistoryRepository(db);
+export function createHistoryRepository(db: Db, opciones: HistoryRepoOptions = {}): DrizzleHistoryRepository {
+  return new DrizzleHistoryRepository(db, opciones);
 }

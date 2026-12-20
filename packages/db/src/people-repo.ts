@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import type { IdGenerator } from "@agency/core";
 import { type Db, withTenant } from "./connection";
 import * as schema from "./schema";
 import { auditEntry, insertAuditInTx } from "./instance-repo";
@@ -27,7 +28,11 @@ export interface PersonRow {
 }
 
 export class PeopleRepository {
-  constructor(private readonly db: Db) {}
+  /** Sin `ids`, UUID aleatorios (producción). Un replay inyecta un generador determinista. */
+  constructor(
+    private readonly db: Db,
+    private readonly ids: IdGenerator = { next: () => randomUUID() },
+  ) {}
 
   async listMembers(organizationId: string): Promise<PersonRow[]> {
     const memberships = await withTenant(this.db, organizationId, (tx) =>
@@ -78,14 +83,14 @@ export class PeopleRepository {
     passwordHash: string;
     actorMembershipId: string;
   }): Promise<{ userId: string; membershipId: string } | null> {
-    const userId = randomUUID();
-    const membershipId = randomUUID();
+    const userId = this.ids.next();
+    const membershipId = this.ids.next();
     return this.db.transaction(async (tx) => {
       const existing = await tx.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, input.email));
       if (existing.length > 0) return null;
       await tx.insert(schema.user).values({ id: userId, name: input.name, email: input.email, mustChangePassword: true });
       await tx.insert(schema.account).values({
-        id: randomUUID(),
+        id: this.ids.next(),
         accountId: userId,
         providerId: "credential",
         userId,

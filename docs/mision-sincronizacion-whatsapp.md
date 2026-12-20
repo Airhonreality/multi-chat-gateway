@@ -320,5 +320,9 @@ Todo lo demás lo decide el director. La captura de primera conexión se mantien
 - U2b hecha (C1 IGUALES).
 - U6a hecha (503 corregido).
 - U6 en curso (cola 115 y bajando).
-- Pendiente: cola a 0; R1 a R3 sobre la copia; U4 y U5, diseño de la resincronización de apagón; R4 con el número de prueba (requiere que el usuario envíe desde su teléfono); R7 a 48 horas.
+- Pendiente: U4 (diseño de resincronización en curso), R3 frente a WhatsApp Web, R4 con teléfono (A3), R7 48 horas, y estado partial del historial.
 - U5 hecha en copia (bf03cf1, 6ad8f9d); R1 cumple; R2 no cumplía antes y cumple en copia tras reparar; pendiente la base viva (D113) y la verificación final de la cola del gateway.
+
+### Estado 2026-12-20 13:22
+
+- Base viva reparada y web con HEAD (D114); cola del gateway a cero desde 13:18.

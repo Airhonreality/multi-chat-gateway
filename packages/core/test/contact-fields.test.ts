@@ -174,8 +174,10 @@ describe("teléfono único por organización (contacts_org_phone_unique)", () =>
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     const conv = await ports.conversations.findById(res.value.conversationId!, ORG);
-    expect(ports.contacts.items.get(conv!.contactId)?.phoneE164).toBeNull();
+    // Unidad 2g (D78): el chat de ese teléfono va al contacto que ya lo tiene; no se crea una fila nueva sin teléfono.
+    expect(conv?.contactId).toBe(other);
     expect(ports.contacts.items.get(other)?.phoneE164).toBe(PHONE);
+    expect([...ports.contacts.items.values()].filter((c) => c.phoneE164 === PHONE)).toHaveLength(1);
   });
 });
 

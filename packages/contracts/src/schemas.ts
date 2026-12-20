@@ -228,6 +228,16 @@ export const InboundParticipantV1 = z.object({
   displayNameRango: z.number().int().min(0).max(3).nullable().optional(),
   /** Marca de `displayName`, en ms desde la época. Ausente o null: la marca de `occurredAt` (tiempo del mensaje). */
   displayNameMarca: z.number().int().nonnegative().nullable().optional(),
+  /**
+   * Teléfono del participante (@s.whatsapp.net) cuando llega con @lid y el gateway conoce su mapeo (unidad 2g, D78). Con él, su
+   * fila es la de ese teléfono y su @lid queda como alias. Ausente o null: se identifica por su JID, como antes. Otro valor
+   * (un @lid, un grupo, un texto) se rechaza.
+   */
+  alternateJid: z
+    .string()
+    .refine((jid) => jid.endsWith("@s.whatsapp.net"), "alternateJid debe ser un JID de teléfono (@s.whatsapp.net)")
+    .nullable()
+    .optional(),
 });
 export type InboundParticipantV1 = z.infer<typeof InboundParticipantV1>;
 

@@ -1,6 +1,6 @@
 import type { InboundParticipantV1 } from "@agency/contracts";
 import type { TxRepos } from "../application";
-import { esNombreReal, phoneE164OfJid } from "../identity";
+import { channelIdentityId, esNombreReal, phoneE164OfJid, phoneJidOfLid } from "../identity";
 import { ganaNombre, RANGO_FUENTE, type NombreGuardado } from "../pipeline/nombres";
 
 /** Marca de un evento: su instante en ms desde la época. Un instante inválido cuenta como 0 (heredado). */
@@ -78,10 +78,12 @@ export async function completeContactFromInbound(
 }
 
 /**
- * Contacto que ya es del participante (unidad 2f): el de su mismo teléfono, o el del @lid que ya guardó como alias. Null si no
- * hay ninguno; el llamador decide si lo crea.
+ * Contacto de una identidad (unidades 2f, 2g y D78): el de su teléfono si existe; si no, el de su @lid ya guardado como alias;
+ * si no, el de la conversación que ya existe con ese @lid (un chat individual @lid sin número). Null si no hay ninguno; el
+ * llamador decide si lo crea. Lo usan el participante de un grupo y el chat que llega sin conversación, para que un mismo
+ * número o un mismo @lid no tengan dos filas.
  */
-async function contactoDelParticipante(
+export async function contactoDeIdentidad(
   tx: TxRepos,
   input: { organizationId: string; channelId: string; jid: string; phoneE164: string | null },
 ): Promise<string | null> {
@@ -89,16 +91,26 @@ async function contactoDelParticipante(
     const porTelefono = await tx.contacts.findByPhoneE164(input.phoneE164, input.organizationId);
     if (porTelefono) return porTelefono.id;
   }
+  if (!input.jid.endsWith("@lid")) return null;
   const identities = tx.contactIdentities;
-  if (!input.jid.endsWith("@lid") || !identities?.findContactIdByExternalId) return null;
-  return identities.findContactIdByExternalId({ organizationId: input.organizationId, channelId: input.channelId, externalId: input.jid });
+  if (identities?.findContactIdByExternalId) {
+    const porAlias = await identities.findContactIdByExternalId({
+      organizationId: input.organizationId,
+      channelId: input.channelId,
+      externalId: input.jid,
+    });
+    if (porAlias) return porAlias;
+  }
+  const conversacion = await tx.conversations.findByChannelIdentity(input.channelId, channelIdentityId(input.organizationId, input.jid));
+  return conversacion && conversacion.organizationId === input.organizationId ? conversacion.contactId : null;
 }
 
 /**
- * Participante de un mensaje de grupo en vivo (unidad 2f, D75): aplica DP2 a su contacto y devuelve el nombre que queda para
- * él, que es el remitente del mensaje. El contacto es el de su teléfono o el de su @lid ya guardado; si no existe y su nombre
- * es real, se crea su fila (y el alias, si es un @lid). Un participante sin nombre real no crea fila: se muestra su número
- * (I-N2). Un nombre que pierde la regla no sustituye al guardado (DP2). Null si no hay un nombre real que mostrar.
+ * Participante de un mensaje de grupo en vivo (unidades 2f, 2g y D75): aplica DP2 a su contacto y devuelve el nombre que queda
+ * para él, que es el remitente del mensaje. Su teléfono es el de su `alternateJid` (si llega con @lid) o el de su propio JID. El
+ * contacto es el de ese teléfono o el de su @lid (ver contactoDeIdentidad); si no existe y su nombre es real, se crea su fila.
+ * Un participante @lid guarda su @lid como alias, tenga teléfono o no. Un participante sin nombre real no crea fila: se muestra
+ * su número (I-N2). Un nombre que pierde la regla no sustituye al guardado (DP2). Null si no hay un nombre real que mostrar.
  */
 export async function completeParticipantFromInbound(
   tx: TxRepos,
@@ -112,9 +124,9 @@ export async function completeParticipantFromInbound(
   },
 ): Promise<string | null> {
   const { organizationId, channelId, participant, occurredAt, now } = input;
-  const phoneE164 = phoneE164OfJid(participant.jid);
+  const phoneE164 = phoneE164OfJid(phoneJidOfLid(participant.jid, participant.alternateJid) ?? participant.jid);
   const nombre = nombreEnVivo(participant.displayName, participant.displayNameRango, participant.displayNameMarca, occurredAt);
-  let contactId = await contactoDelParticipante(tx, { organizationId, channelId, jid: participant.jid, phoneE164 });
+  let contactId = await contactoDeIdentidad(tx, { organizationId, channelId, jid: participant.jid, phoneE164 });
   if (contactId) {
     await completeContactFromInbound(tx, organizationId, contactId, { phoneE164, nombre }, now);
   } else {
@@ -136,9 +148,9 @@ export async function completeParticipantFromInbound(
       createdAt: now,
       updatedAt: now,
     });
-    if (participant.jid.endsWith("@lid") && tx.contactIdentities) {
-      await tx.contactIdentities.saveAlias({ organizationId, contactId, channelId, externalId: participant.jid, seenAt: now });
-    }
+  }
+  if (participant.jid.endsWith("@lid") && tx.contactIdentities) {
+    await tx.contactIdentities.saveAlias({ organizationId, contactId, channelId, externalId: participant.jid, seenAt: now });
   }
   const fila = await tx.contacts.findById(contactId, organizationId);
   return esNombreReal(fila?.displayName) ? (fila?.displayName ?? null) : null;

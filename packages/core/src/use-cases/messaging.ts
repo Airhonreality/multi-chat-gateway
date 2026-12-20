@@ -21,7 +21,7 @@ import type {
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
 import { channelIdentityId, phoneE164OfJid } from "../identity";
-import { completeContactFromInbound, completeParticipantFromInbound, nombreDeEntrante } from "./contact-completion";
+import { completeContactFromInbound, completeParticipantFromInbound, contactoDeIdentidad, nombreDeEntrante } from "./contact-completion";
 import { routedPhoneJidOfLid } from "./lid-route";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
@@ -338,25 +338,35 @@ async function planIngestInTx(
   }
 
   if (!conversation) {
-    const contactId = deps.ids.next();
-    const nombreEntrante = nombreDeEntrante(event);
-    await tx.contacts.upsert({
-      id: contactId,
+    // Un contacto que ya es de este teléfono o de este @lid (el participante de un grupo, unidad 2g) se reutiliza: no se crea
+    // otra fila. Sin él, el contacto se crea como antes.
+    const existente = await contactoDeIdentidad(tx, {
       organizationId,
-      displayName: event.contactDisplayName ?? event.externalContactId,
-      displayNameRango: nombreEntrante?.rango ?? null,
-      displayNameMarca: nombreEntrante?.marca ?? null,
-      // El teléfono lo fija completeContactFromInbound, que comprueba que no lo tenga otro contacto.
-      phoneE164: null,
-      email: null,
-      tags: [],
-      stageId: null,
-      projectId: null,
-      segment: "lead",
-      notesPinned: null,
-      createdAt: now,
-      updatedAt: now,
+      channelId,
+      jid: event.externalContactId,
+      phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
     });
+    const contactId = existente ?? deps.ids.next();
+    if (!existente) {
+      const nombreEntrante = nombreDeEntrante(event);
+      await tx.contacts.upsert({
+        id: contactId,
+        organizationId,
+        displayName: event.contactDisplayName ?? event.externalContactId,
+        displayNameRango: nombreEntrante?.rango ?? null,
+        displayNameMarca: nombreEntrante?.marca ?? null,
+        // El teléfono lo fija completeContactFromInbound, que comprueba que no lo tenga otro contacto.
+        phoneE164: null,
+        email: null,
+        tags: [],
+        stageId: null,
+        projectId: null,
+        segment: "lead",
+        notesPinned: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
     conversation = {
       id: deps.ids.next(),
       organizationId,

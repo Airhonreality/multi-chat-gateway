@@ -21,7 +21,7 @@ import { routedPhoneJidOfLid } from "./lid-route";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import type { RuntimeDeps } from "./messaging";
 import { carryTranscription } from "../transcription/state";
-import { completeContactFromInbound, marcaDe } from "./contact-completion";
+import { completeContactFromInbound, contactoDeIdentidad, marcaDe } from "./contact-completion";
 import { ganaNombre, RANGO_FUENTE, type NombreGuardado } from "../pipeline/nombres";
 
 /* ------------------------------------------------------------------ */
@@ -293,29 +293,38 @@ async function createHistoryConversation(
   deps: RuntimeDeps,
 ): Promise<Conversation> {
   const now = deps.clock.now();
-  const contactId = deps.ids.next();
+  // Un contacto que ya es de este teléfono o de este @lid (unidad 2g, mismo criterio que en vivo) se reutiliza: no se crea otra fila.
+  const existente = await contactoDeIdentidad(tx, {
+    organizationId: event.organizationId,
+    channelId: event.channelId,
+    jid: event.chatJid,
+    phoneE164: phoneE164OfJid(routedJid),
+  });
+  const contactId = existente ?? deps.ids.next();
   const isGroup = event.chatKind === "group";
   const nombreContacto = nombreContactoDeHistorial(event);
   const nombreChat = nombreChatDeEvento(event);
-  await tx.contacts.upsert({
-    id: contactId,
-    organizationId: event.organizationId,
-    displayName: nombreContacto?.texto ?? SIN_NOMBRE_CONTACTO,
-    displayNameRango: nombreContacto?.rango ?? null,
-    displayNameMarca: nombreContacto?.marca ?? null,
-    // El teléfono lo fija completeContactFromInbound (comprueba unicidad), igual que en vivo.
-    phoneE164: null,
-    email: null,
-    tags: [],
-    stageId: null,
-    projectId: null,
-    // Los grupos no son leads: el segmento de contacto (enum contact_segment) no tiene valor de grupo.
-    // El tipo de chat queda en la conversación (chatKind).
-    segment: isGroup ? "other" : "lead",
-    notesPinned: null,
-    createdAt: now,
-    updatedAt: now,
-  });
+  if (!existente) {
+    await tx.contacts.upsert({
+      id: contactId,
+      organizationId: event.organizationId,
+      displayName: nombreContacto?.texto ?? SIN_NOMBRE_CONTACTO,
+      displayNameRango: nombreContacto?.rango ?? null,
+      displayNameMarca: nombreContacto?.marca ?? null,
+      // El teléfono lo fija completeContactFromInbound (comprueba unicidad), igual que en vivo.
+      phoneE164: null,
+      email: null,
+      tags: [],
+      stageId: null,
+      projectId: null,
+      // Los grupos no son leads: el segmento de contacto (enum contact_segment) no tiene valor de grupo.
+      // El tipo de chat queda en la conversación (chatKind).
+      segment: isGroup ? "other" : "lead",
+      notesPinned: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
   const conversation: Conversation = {
     id: deps.ids.next(),
     organizationId: event.organizationId,

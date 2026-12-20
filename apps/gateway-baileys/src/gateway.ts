@@ -9,7 +9,7 @@ import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
 import { observacionDeMensaje } from "./history/contact-names";
 import { cuentaComoDesconexion } from "./history/rate-guard";
-import { esNombreReal } from "@agency/core/src/identity";
+import { esNombreReal, phoneJidOfLid as phoneJidOfLidCanonico } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
 type AckResult = GatewayAckBody["result"];
@@ -115,7 +115,7 @@ export class Gateway {
     const marca = this.marcaDelEntrante(message);
     this.observarNombre(message, marca);
     const nombre = this.nombreDelEntrante(message, alternateContactId, marca);
-    const participante = this.participanteDelEntrante(message, marca);
+    const participante = await this.participanteDelEntrante(message, marca);
     return {
       schemaVersion: 1,
       organizationId: this.config.organizationId,
@@ -216,28 +216,33 @@ export class Gateway {
 
   /**
    * Participante de un mensaje de grupo para el evento (unidad 2f, D75): su JID y el nombre que gana para él, con su rango y su
-   * marca. Sin participante (chat individual o grupo sin participante), null. Sin nombre real, el participante va con su JID y
-   * sin rango ni marca: el núcleo fija el remitente con su número. El nombre del grupo no se toma de aquí (unidad 2e).
+   * marca. Si llega con @lid y el almacén de Baileys conoce su teléfono, lo lleva como `alternateJid` (unidad 2g, D78), con la
+   * misma consulta que los chats. Sin participante (chat individual o grupo sin participante), null. Sin nombre real, el
+   * participante va con su JID y sin rango ni marca: el núcleo fija el remitente con su número. El nombre del grupo no se toma
+   * de aquí (unidad 2e).
    */
-  private participanteDelEntrante(message: IncomingMessage, marca: number): InboundParticipant | null {
+  private async participanteDelEntrante(message: IncomingMessage, marca: number): Promise<InboundParticipant | null> {
     if (!message.jid.endsWith("@g.us") || !message.participant) return null;
     const nombre = this.nombreDelParticipante(message.participant, message.pushName, marca);
+    const alternateJid = await this.phoneJidOfLid(message.participant);
     return {
       jid: message.participant,
       displayName: nombre?.texto ?? null,
       ...(nombre ? { displayNameRango: nombre.rango, displayNameMarca: nombre.marca } : {}),
+      ...(alternateJid ? { alternateJid } : {}),
     };
   }
 
   /**
-   * Si el remitente llega como @lid y el almacén de Baileys conoce su número, devuelve ese JID de teléfono.
-   * Sin número conocido (o si la consulta falla) devuelve null y el evento sale como antes.
+   * Si el remitente llega como @lid y el almacén de Baileys conoce su número, devuelve ese JID de teléfono (la regla es la
+   * canónica de packages/core/src/identity.ts). Sin número conocido (o si la consulta falla) devuelve null y el evento sale
+   * como antes.
    */
   private async phoneJidOfLid(jid: string): Promise<string | null> {
     if (!jid.endsWith("@lid")) return null;
     try {
       const pn = await this.client.resolvePn(jid);
-      return pn && pn.endsWith("@s.whatsapp.net") ? pn : null;
+      return phoneJidOfLidCanonico(jid, pn);
     } catch (error) {
       this.logger.warn({ error: String(error) }, "gateway.lid_resolve_failed");
       return null;

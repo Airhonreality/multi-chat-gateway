@@ -13,6 +13,8 @@ import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
 type AckResult = GatewayAckBody["result"];
+/** Participante de un mensaje de grupo en el evento (unidad 2f, D75). */
+type InboundParticipant = NonNullable<InboundEventV1["participant"]>;
 
 export class Gateway {
   qr = "";
@@ -111,8 +113,9 @@ export class Gateway {
   private async toEvent(message: IncomingMessage): Promise<InboundEventV1> {
     const alternateContactId = await this.phoneJidOfLid(message.jid);
     const marca = this.marcaDelEntrante(message);
-    this.observarParticipante(message, marca);
+    this.observarNombre(message, marca);
     const nombre = this.nombreDelEntrante(message, alternateContactId, marca);
+    const participante = this.participanteDelEntrante(message, marca);
     return {
       schemaVersion: 1,
       organizationId: this.config.organizationId,
@@ -124,6 +127,7 @@ export class Gateway {
       ...(alternateContactId ? { alternateContactId } : {}),
       contactDisplayName: nombre?.texto ?? null,
       ...(nombre ? { contactDisplayNameRango: nombre.rango, contactDisplayNameMarca: nombre.marca } : {}),
+      ...(participante ? { participant: participante } : {}),
       occurredAt: new Date(marca).toISOString(),
       direction: "inbound",
       content: { type: "text", text: message.text },
@@ -141,17 +145,16 @@ export class Gateway {
   }
 
   /**
-   * Unidad 2e (DP2, regla 3): en un grupo el pushName es del participante, no del grupo. Su observación (rango 1, con la
-   * marca del mensaje) se guarda en la tienda para el participante. Solo los grupos: en un chat individual el pushName ya
-   * viaja en el evento y el núcleo lo guarda. Sin participante, ninguna observación. Un fallo de la tienda no pierde el
-   * mensaje.
+   * Observación de nombre del mensaje entrante (DP2, unidades 2e y 2f, D74): el pushName, de rango 1 y con la marca del propio
+   * mensaje, se guarda en la tienda para su sujeto: el participante en un grupo y el contacto en un chat individual. Sin pushName
+   * real, sin participante en un grupo, o si el mensaje es propio, no hay observación (observacionDeMensaje). Un fallo de la
+   * tienda no pierde el mensaje: queda un aviso.
    */
-  private observarParticipante(message: IncomingMessage, marca: number): void {
-    if (!message.jid.endsWith("@g.us")) return;
+  private observarNombre(message: IncomingMessage, marca: number): void {
     const observacion = observacionDeMensaje({
       jid: message.jid,
       participant: message.participant,
-      fromMe: false,
+      fromMe: message.fromMe,
       pushName: message.pushName,
       marcaMs: marca,
     });
@@ -159,7 +162,7 @@ export class Gateway {
     try {
       this.history.captureContacts([observacion]);
     } catch (error) {
-      this.logger.warn({ error: String(error) }, "gateway.participant_name_failed");
+      this.logger.warn({ error: String(error) }, "gateway.name_store_failed");
     }
   }
 
@@ -176,19 +179,54 @@ export class Gateway {
     }
     const jids = new Set([message.jid, ...(alternateContactId ? [alternateContactId] : [])]);
     for (const jid of jids) {
-      let guardado: NombreResuelto | null = null;
-      try {
-        guardado = this.history.nombreGuardado(jid);
-      } catch (error) {
-        // Sin el nombre guardado el mensaje sale igual, con su pushName: una lectura fallida no puede perder el mensaje.
-        this.logger.warn({ error: String(error) }, "gateway.stored_name_failed");
-      }
-      // Un nombre guardado sin rango (heredado, 0) no se envía: el evento solo lleva nombres con rango (agenda, chat o pushName).
-      if (guardado && guardado.rango >= RANGO_FUENTE.pushName) {
-        observaciones.push({ id: jid, texto: guardado.texto, fuente: guardado.fuente, marca: guardado.marca, rango: guardado.rango });
-      }
+      const guardada = this.observacionGuardada(jid);
+      if (guardada) observaciones.push(guardada);
     }
     return resolverNombre(observaciones);
+  }
+
+  /**
+   * Lo que la tienda del gateway guarda de un JID (agenda o pushName, con su rango y su marca) como observación de la regla
+   * DP2. Un nombre guardado sin rango (heredado, 0) no se envía: el evento solo lleva nombres con rango. Una lectura fallida no
+   * pierde el mensaje: queda un aviso y no hay observación.
+   */
+  private observacionGuardada(jid: string): ObservacionNombre | null {
+    let guardado: NombreResuelto | null = null;
+    try {
+      guardado = this.history.nombreGuardado(jid);
+    } catch (error) {
+      // Sin el nombre guardado el mensaje sale igual, con su pushName: una lectura fallida no puede perder el mensaje.
+      this.logger.warn({ error: String(error) }, "gateway.stored_name_failed");
+    }
+    if (!guardado || guardado.rango < RANGO_FUENTE.pushName) return null;
+    return { id: jid, texto: guardado.texto, fuente: guardado.fuente, marca: guardado.marca, rango: guardado.rango };
+  }
+
+  /**
+   * Nombre de un participante de grupo (unidad 2f, D75): el que gana entre su pushName (rango 1, con la marca del mensaje) y lo
+   * que la tienda guarda de él, con la misma regla que el chat. Null si no hay un nombre real.
+   */
+  private nombreDelParticipante(participante: string, pushName: string | null, marca: number): NombreResuelto | null {
+    const observaciones: ObservacionNombre[] = [];
+    if (esNombreReal(pushName)) observaciones.push({ id: participante, texto: pushName ?? "", fuente: "pushName", marca });
+    const guardada = this.observacionGuardada(participante);
+    if (guardada) observaciones.push(guardada);
+    return resolverNombre(observaciones);
+  }
+
+  /**
+   * Participante de un mensaje de grupo para el evento (unidad 2f, D75): su JID y el nombre que gana para él, con su rango y su
+   * marca. Sin participante (chat individual o grupo sin participante), null. Sin nombre real, el participante va con su JID y
+   * sin rango ni marca: el núcleo fija el remitente con su número. El nombre del grupo no se toma de aquí (unidad 2e).
+   */
+  private participanteDelEntrante(message: IncomingMessage, marca: number): InboundParticipant | null {
+    if (!message.jid.endsWith("@g.us") || !message.participant) return null;
+    const nombre = this.nombreDelParticipante(message.participant, message.pushName, marca);
+    return {
+      jid: message.participant,
+      displayName: nombre?.texto ?? null,
+      ...(nombre ? { displayNameRango: nombre.rango, displayNameMarca: nombre.marca } : {}),
+    };
   }
 
   /**

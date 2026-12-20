@@ -20,7 +20,7 @@ import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
 import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
-import { nombresDeMensajes, type ContactName } from "./contact-names";
+import { nombresDeMensajes, observacionDeMensaje, type ContactName } from "./contact-names";
 import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
@@ -412,8 +412,31 @@ export class HistoryService {
   captureRealtime(message: WAMessage): void {
     this.deliverResend(message);
     // Sin hora válida el evento lleva la hora de recepción (mapper, D69): queda un aviso con el id para revisarlo.
-    if (messageSeconds(message) === null) this.deps.logger.warn({ messageId: message.key.id }, "history.hora_invalida_en_vivo");
+    const segundos = messageSeconds(message);
+    if (segundos === null) this.deps.logger.warn({ messageId: message.key.id }, "history.hora_invalida_en_vivo");
+    this.capturarNombreEnVivo(message, segundos === null ? this.now() : segundos * 1000);
     this.enqueueMessage(message, "realtime");
+  }
+
+  /**
+   * PushName de un mensaje en vivo que no es texto entrante (un medio entrante, sobre todo; D74): observación de rango 1 con la
+   * marca de su hora, o la de recepción si falta (D69). Los mensajes propios, los estados y un grupo sin participante no dan
+   * observación (observacionDeMensaje). Un fallo de la tienda no para el mensaje: queda un aviso.
+   */
+  private capturarNombreEnVivo(message: WAMessage, marcaMs: number): void {
+    const observacion = observacionDeMensaje({
+      jid: message.key.remoteJid ?? "",
+      participant: message.key.participant,
+      fromMe: message.key.fromMe === true,
+      pushName: message.pushName,
+      marcaMs,
+    });
+    if (!observacion) return;
+    try {
+      this.captureContacts([observacion]);
+    } catch (error) {
+      this.deps.logger.warn({ messageId: message.key.id, error: errorMessage(error) }, "history.live_name_store_failed");
+    }
   }
 
   /** Desconexión transitoria (no por cierre de sesión). Puede disparar la pausa automática. */

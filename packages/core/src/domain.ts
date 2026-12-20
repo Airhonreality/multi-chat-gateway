@@ -61,9 +61,9 @@ export interface Message {
   deliveredAt: Date | null;
   readAt: Date | null;
   createdAt: Date;
-  /** Historial: nombre del remitente en grupos. Opcional (mensajes en vivo no lo guardan). */
+  /** Nombre del remitente en grupos (historial, y en vivo desde la unidad 2f: el participante resuelto por DP2). Opcional. */
   senderDisplayName?: string | null;
-  /** Historial: remitente (jid) y cita del proveedor. Opcionales para mensajes en vivo. */
+  /** Remitente (jid) de un grupo: historial, y en vivo desde la unidad 2f. Y cita del proveedor en el historial. Opcional. */
   senderJid?: string | null;
   quotedProviderMessageId?: string | null;
   /** Fecha original del mensaje en WhatsApp (null en tiempo real). */

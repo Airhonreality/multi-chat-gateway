@@ -21,7 +21,7 @@ import type {
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
 import { channelIdentityId, phoneE164OfJid } from "../identity";
-import { completeContactFromInbound, nombreDeEntrante } from "./contact-completion";
+import { completeContactFromInbound, completeParticipantFromInbound, nombreDeEntrante } from "./contact-completion";
 import { routedPhoneJidOfLid } from "./lid-route";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
@@ -383,6 +383,21 @@ async function planIngestInTx(
     phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
     nombre: nombreDeEntrante(event),
   }, now);
+  // Participante de un mensaje de grupo (unidad 2f, D75): DP2 sobre su contacto. El remitente queda con el nombre resuelto.
+  // Un chat individual no tiene participante: su mensaje no lleva remitente.
+  const remitente = event.participant
+    ? {
+        senderJid: event.participant.jid,
+        senderDisplayName: await completeParticipantFromInbound(tx, {
+          organizationId,
+          channelId,
+          participant: event.participant,
+          occurredAt: event.occurredAt,
+          now,
+          newId: () => deps.ids.next(),
+        }),
+      }
+    : {};
 
   let reserved: { lastSeq: number; version: number } | null = null;
   for (let attempt = 0; attempt < SEQ_RETRIES && !reserved; attempt++) {
@@ -416,6 +431,7 @@ async function planIngestInTx(
     deliveredAt: null,
     readAt: null,
     createdAt: now,
+    ...remitente,
   });
 
   const latest = await tx.conversations.findById(conversation.id, organizationId);

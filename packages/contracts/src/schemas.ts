@@ -217,6 +217,20 @@ export const OutboundMessageV1 = z.object({
 });
 export type OutboundMessageV1 = z.infer<typeof OutboundMessageV1>;
 
+/**
+ * Participante que escribe en un grupo (unidad 2f, D75): su JID y el nombre que el gateway resuelve para él, con su rango y
+ * su marca (DP2). Sin nombre real, `displayName` es null y el rango y la marca no van: el núcleo fija el remitente con su JID.
+ */
+export const InboundParticipantV1 = z.object({
+  jid: z.string().min(1),
+  displayName: z.string().nullable(),
+  /** Rango de `displayName` (DP2): 3 agenda, 2 nombre de chat, 1 pushName, 0 heredado sin rango. Ausente o null: 1 (pushName). */
+  displayNameRango: z.number().int().min(0).max(3).nullable().optional(),
+  /** Marca de `displayName`, en ms desde la época. Ausente o null: la marca de `occurredAt` (tiempo del mensaje). */
+  displayNameMarca: z.number().int().nonnegative().nullable().optional(),
+});
+export type InboundParticipantV1 = z.infer<typeof InboundParticipantV1>;
+
 export const InboundEventV1 = z.object({
   schemaVersion: z.literal(1),
   organizationId: UUID,
@@ -239,6 +253,8 @@ export const InboundEventV1 = z.object({
   contactDisplayNameRango: z.number().int().min(0).max(3).nullable().optional(),
   /** Marca de `contactDisplayName`, en ms desde la época. Ausente o null: la marca de `occurredAt` (tiempo del mensaje). */
   contactDisplayNameMarca: z.number().int().nonnegative().nullable().optional(),
+  /** Participante del mensaje de grupo (unidad 2f, D75). Ausente en un chat individual y en un grupo sin participante. */
+  participant: InboundParticipantV1.optional(),
   occurredAt: ISODateTime,
   direction: z.literal("inbound"),
   content: z.discriminatedUnion("type", [

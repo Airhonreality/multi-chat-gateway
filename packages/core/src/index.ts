@@ -6,6 +6,7 @@ export * from "./use-cases";
 export * from "./env";
 export * from "./jobs";
 export * from "./identity";
+export * from "./pipeline/nombres";
 export * from "./ai";
 export * from "./crm";
 export * from "./sources";

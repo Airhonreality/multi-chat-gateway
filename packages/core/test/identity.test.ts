@@ -27,6 +27,12 @@ describe("esNombreProvisional: qué nombre de contacto puede sustituir un nombre
     expect(esNombreProvisional("Ana Pérez")).toBe(false);
     expect(esNombreProvisional("Ana (cliente)")).toBe(false);
   });
+
+  it("un texto con forma de teléfono o un número corto es provisional, con o sin signo, espacios o guiones", () => {
+    expect(esNombreProvisional("573126314409")).toBe(true);
+    expect(esNombreProvisional("+57 312 631 4409")).toBe(true);
+    expect(esNombreProvisional("1234")).toBe(true);
+  });
 });
 
 describe("channelIdentityId: identidad estable del contacto externo", () => {

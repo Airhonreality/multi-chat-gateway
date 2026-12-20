@@ -1,3 +1,5 @@
+import { esNombreReal } from "@agency/core/src/identity";
+
 /**
  * Nombres de contacto que emite Baileys (`contacts.upsert` y `contacts` de `messaging-history.set`).
  * `name` es el nombre que el usuario guardó en su agenda; `notify` es el pushName que el contacto se puso.
@@ -19,31 +21,21 @@ export interface RawContact {
 }
 
 /**
- * Un texto que sirve como nombre para mostrar. No lo son: vacío, un handle de usuario ("@usuario"), un JID en bruto
- * ("…@lid", "…@s.whatsapp.net", "…@g.us") ni un identificador numérico o teléfono ("5215512345678", "+52 55 1234 5678").
- * Un valor así se descarta y se busca el siguiente (agenda, pushName del contacto o del mensaje). Nunca se usa el JID.
+ * Un valor que no es nombre (handle, JID, número, marca "(sin nombre)") se descarta y se busca el siguiente (agenda,
+ * pushName del contacto o del mensaje). La regla es la única de core (esNombreReal, DP3); nunca se usa el JID.
  */
-export function esNombreUtil(name: string | null | undefined): boolean {
-  const trimmed = name?.trim() ?? "";
-  if (trimmed === "") return false;
-  if (trimmed.startsWith("@")) return false;
-  if (/@(lid|s\.whatsapp\.net|g\.us|broadcast)$/.test(trimmed)) return false;
-  if (/^[+\d\s().-]+$/.test(trimmed)) return false;
-  return true;
-}
-
 export function contactNamesOf(contacts: readonly RawContact[]): ContactName[] {
   const out: ContactName[] = [];
   for (const contact of contacts) {
     const jid = contact.id?.trim();
     if (!jid) continue;
     const agenda = contact.name?.trim() ?? "";
-    if (esNombreUtil(agenda)) {
+    if (esNombreReal(agenda)) {
       out.push({ jid, name: agenda, source: "address_book" });
       continue;
     }
     const pushName = contact.notify?.trim() ?? "";
-    if (esNombreUtil(pushName)) out.push({ jid, name: pushName, source: "push_name" });
+    if (esNombreReal(pushName)) out.push({ jid, name: pushName, source: "push_name" });
   }
   return out;
 }

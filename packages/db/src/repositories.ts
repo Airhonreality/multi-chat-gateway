@@ -702,11 +702,12 @@ export class DrizzleContactRepository implements ContactRepository {
   }
 
   async upsert(contact: Contact): Promise<void> {
+    const nombreReal = nombreRealWhatsapp(contact.displayName);
     const values = {
       id: contact.id,
       organizationId: contact.organizationId,
       // Sin nombre real el campo queda vacío (la UI muestra el teléfono); nunca un handle ni un número.
-      displayName: nombreRealWhatsapp(contact.displayName) ?? "",
+      displayName: nombreReal ?? "",
       phoneE164: contact.phoneE164,
       email: contact.email,
       tags: contact.tags,
@@ -716,15 +717,33 @@ export class DrizzleContactRepository implements ContactRepository {
       notesPinned: contact.notesPinned,
       ownerMembershipId: contact.ownerMembershipId ?? null,
     };
-    await withTenant(this.db, contact.organizationId, (tx) =>
-      tx
+    await withTenant(this.db, contact.organizationId, async (tx) => {
+      await tx
         .insert(schema.contacts)
         .values(values)
         .onConflictDoUpdate({
           target: schema.contacts.id,
-          set: { ...values, updatedAt: new Date() },
-        }),
-    );
+          set: {
+            ...values,
+            // Nunca se escribe "" sobre un nombre real (I-N1, AC7): sin nombre real nuevo se conserva el guardado.
+            displayName: sql`coalesce(${nombreReal}, ${schema.contacts.displayName})`,
+            updatedAt: new Date(),
+          },
+        });
+      if (nombreReal !== null) return;
+      // Un provisional guardado antes (dato legado) se limpia como antes. La escritura solo afecta si el valor sigue
+      // siendo el leído: si entre las dos sentencias llegó un nombre real, no se pisa.
+      const [guardado] = await tx
+        .select({ displayName: schema.contacts.displayName })
+        .from(schema.contacts)
+        .where(and(eq(schema.contacts.id, contact.id), eq(schema.contacts.organizationId, contact.organizationId)));
+      const previo = guardado?.displayName ?? "";
+      if (previo === "" || nombreRealWhatsapp(previo) !== null) return;
+      await tx
+        .update(schema.contacts)
+        .set({ displayName: "" })
+        .where(and(eq(schema.contacts.id, contact.id), eq(schema.contacts.displayName, previo)));
+    });
   }
 }
 

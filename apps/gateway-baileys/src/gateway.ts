@@ -8,7 +8,7 @@ import { CoreClient } from "./protocol";
 import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
 import { cuentaComoDesconexion } from "./history/rate-guard";
-import { esNombreUtil } from "./history/contact-names";
+import { esNombreReal } from "@agency/core/src/identity";
 
 type AckResult = GatewayAckBody["result"];
 
@@ -115,7 +115,7 @@ export class Gateway {
       providerMessageId: message.id,
       externalContactId: message.jid,
       ...(alternateContactId ? { alternateContactId } : {}),
-      contactDisplayName: esNombreUtil(message.pushName) ? (message.pushName ?? null) : null,
+      contactDisplayName: esNombreReal(message.pushName) ? (message.pushName ?? null) : null,
       occurredAt: new Date(message.timestamp * 1000).toISOString(),
       direction: "inbound",
       content: { type: "text", text: message.text },

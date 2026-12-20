@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import { esNombreUtil, type ContactName, type ContactNameSource } from "./contact-names";
+import { esNombreReal } from "@agency/core/src/identity";
+import { type ContactName, type ContactNameSource } from "./contact-names";
 import { parseFase, type FaseMedio } from "./medios";
 
 /**
@@ -543,7 +544,7 @@ export class HistoryStore {
 
   /**
    * Guarda nombres por JID. La agenda sustituye a un pushName; un pushName nunca sustituye a la agenda.
-   * Los valores que no son nombre (vacíos, handles, números; ver esNombreUtil) se ignoran. Un valor de ese tipo
+   * Los valores que no son nombre (vacíos, handles, números; ver esNombreReal) se ignoran. Un valor de ese tipo
    * guardado antes por otra versión no bloquea el nombre real: se reemplaza.
    */
   upsertNames(entries: readonly ContactName[], now: number): void {
@@ -556,17 +557,17 @@ export class HistoryStore {
     const borrar = this.db.prepare("DELETE FROM history_names WHERE jid = ?");
     for (const entry of entries) {
       const name = entry.name.trim();
-      if (!esNombreUtil(name)) continue;
+      if (!esNombreReal(name)) continue;
       const previo = actual.get(entry.jid) as Row | undefined;
-      if (previo && !esNombreUtil(String(previo.name))) borrar.run(entry.jid);
+      if (previo && !esNombreReal(String(previo.name))) borrar.run(entry.jid);
       stmt.run(entry.jid, name, entry.source, now);
     }
   }
 
-  /** Nombre guardado del JID. Un valor que no es nombre (ver esNombreUtil) se trata como ausente. */
+  /** Nombre guardado del JID. Un valor que no es nombre (ver esNombreReal) se trata como ausente. */
   getName(jid: string): { name: string; source: ContactNameSource } | null {
     const row = this.db.prepare("SELECT name, source FROM history_names WHERE jid = ?").get(jid) as Row | undefined;
-    if (!row || !esNombreUtil(String(row.name))) return null;
+    if (!row || !esNombreReal(String(row.name))) return null;
     return { name: String(row.name), source: row.source as ContactNameSource };
   }
 

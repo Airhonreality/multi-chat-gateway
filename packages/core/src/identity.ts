@@ -60,15 +60,25 @@ export function phoneE164OfJid(jid: string | null | undefined): string | null {
 }
 
 /**
- * Nombre provisional: vacío, la marca "(sin nombre)", un JID en bruto o un handle de usuario ("@usuario").
- * Un nombre así se puede sustituir por un nombre real; un nombre elegido a mano no es provisional.
+ * Regla única de nombre real (DP3, I-N3): la usan core, db, gateway y web. No es nombre real: vacío, la marca
+ * "(sin nombre)", un handle ("@usuario"), un JID en bruto ("…@lid", "…@s.whatsapp.net", "…@g.us", "…@broadcast")
+ * ni un texto con forma de teléfono o de identificador numérico ("573126314409", "+57 312 631 4409", "1234").
+ * El llamador recorta el texto que guarda; esta función solo decide.
+ */
+export function esNombreReal(name: string | null | undefined): boolean {
+  const trimmed = name?.trim() ?? "";
+  if (trimmed === "" || trimmed === SIN_NOMBRE_CONTACTO) return false;
+  if (trimmed.startsWith("@")) return false;
+  if (/@(lid|s\.whatsapp\.net|g\.us|broadcast)$/.test(trimmed)) return false;
+  // Solo dígitos, signos de teléfono y separadores: un número, no un nombre.
+  if (/^[+\d\s().-]+$/.test(trimmed)) return false;
+  return true;
+}
+
+/**
+ * Nombre provisional: todo lo que no es nombre real (ver esNombreReal). Un nombre así se puede sustituir por un
+ * nombre real; un nombre elegido a mano no es provisional.
  */
 export function esNombreProvisional(name: string | null | undefined): boolean {
-  const trimmed = name?.trim() ?? "";
-  return (
-    trimmed === "" ||
-    trimmed === SIN_NOMBRE_CONTACTO ||
-    trimmed.startsWith("@") ||
-    /@(lid|s\.whatsapp\.net|g\.us)$/.test(trimmed)
-  );
+  return !esNombreReal(name);
 }

@@ -22,6 +22,17 @@ describe("contactNamesOf: nombres que emite Baileys", () => {
   });
 });
 
+describe("contactNamesOf: la marca '(sin nombre)' no es nombre", () => {
+  it("ni de agenda ni de pushName se emite como nombre", () => {
+    expect(
+      contactNamesOf([
+        { id: "573126314409@s.whatsapp.net", name: "(sin nombre)" },
+        { id: "280293961420929@lid", name: "  ", notify: "(sin nombre)" },
+      ]),
+    ).toEqual([]);
+  });
+});
+
 describe("contactNamesOf: un handle o un número nunca es nombre", () => {
   it("descarta el handle '@x' de la agenda y usa el pushName", () => {
     expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "Nombre" }])).toEqual([
@@ -96,6 +107,31 @@ describe("HistoryService: nombre de chat desde los contactos", () => {
     otro.service.captureSync(syncBatch({ messages: [waMessage({ id: "N3", jid: "999@lid", message: { conversation: "x" } })] }));
     await otro.service.drain();
     expect(otro.core.posted.find((e) => e.providerMessageId === "N3")?.chatDisplayName).toBeNull();
+  });
+});
+
+describe("HistoryService: el nombre del chat sigue agenda > nombre de chat > pushName (DP2)", () => {
+  it("con agenda gana la agenda; sin agenda gana el nombre de chat al pushName", async () => {
+    const conAgenda = makeHarness();
+    conAgenda.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }]);
+    conAgenda.service.captureSync(
+      syncBatch({
+        chats: [{ id: CONTACT, name: "Ana chat" }],
+        messages: [waMessage({ id: "R1", pushName: "Ana wa", message: { conversation: "hola" } })],
+      }),
+    );
+    await conAgenda.service.drain();
+    expect(conAgenda.core.posted.find((e) => e.providerMessageId === "R1")).toMatchObject({ chatDisplayName: "Ana agenda" });
+
+    const sinAgenda = makeHarness();
+    sinAgenda.service.captureSync(
+      syncBatch({
+        chats: [{ id: CONTACT, name: "Ana chat" }],
+        messages: [waMessage({ id: "R2", pushName: "Ana wa", message: { conversation: "hola" } })],
+      }),
+    );
+    await sinAgenda.service.drain();
+    expect(sinAgenda.core.posted.find((e) => e.providerMessageId === "R2")).toMatchObject({ chatDisplayName: "Ana chat" });
   });
 });
 

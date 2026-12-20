@@ -22,6 +22,10 @@ describe("nombreVisibleContacto: lo que la UI muestra para un contacto", () => {
     expect(nombreVisibleContacto({ displayName: "573126314409", phoneE164: TELEFONO })).toBe(TELEFONO);
   });
 
+  it("un número corto no se muestra como nombre: cae al teléfono", () => {
+    expect(nombreVisibleContacto({ displayName: "1234", phoneE164: TELEFONO })).toBe(TELEFONO);
+  });
+
   it("sin nombre real ni teléfono, cadena vacía (el texto lo decide el director)", () => {
     expect(nombreVisibleContacto({ displayName: null, phoneE164: null })).toBe("");
     expect(nombreVisibleContacto({ displayName: "@usuario", phoneE164: null })).toBe("");

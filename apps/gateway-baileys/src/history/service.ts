@@ -20,7 +20,9 @@ import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
 import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
-import { esNombreUtil, type ContactName } from "./contact-names";
+import { type ContactName } from "./contact-names";
+import { esNombreReal } from "@agency/core/src/identity";
+import { resolverNombre, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
 /**
  * Servicio de historial del gateway (plan §3.1, §5, §6, §13.4). Es el único camino de historial:
@@ -357,8 +359,8 @@ export class HistoryService {
     for (const chat of batch.chats) {
       if (esEstado(chat.id)) continue;
       const kind = chat.id.endsWith("@g.us") ? "group" : "individual";
-      // Un nombre de chat que no es nombre (handle, número) no se guarda: ver esNombreUtil.
-      this.store.ensureChat(chat.id, kind, esNombreUtil(chat.name) ? (chat.name ?? null) : null);
+      // Un nombre de chat que no es nombre (handle, número) no se guarda: ver esNombreReal.
+      this.store.ensureChat(chat.id, kind, esNombreReal(chat.name) ? (chat.name ?? null) : null);
     }
     for (const message of batch.messages) {
       if (esEstado(message.key.remoteJid)) continue;
@@ -629,15 +631,19 @@ export class HistoryService {
   }
 
   /**
-   * Nombre del chat para los eventos: el de agenda manda; después el nombre del chat de WhatsApp y, por último,
-   * el pushName. Sin ninguno devuelve null (no se inventa).
+   * Nombre del chat para los eventos (DP2, función de la etapa de nombres): el de agenda manda; después el nombre del
+   * chat de WhatsApp y, por último, el pushName. Sin ninguno devuelve null (no se inventa). Cada fuente aparece una
+   * sola vez aquí, así que la marca no decide: la tienda ya guarda la agenda por encima del pushName.
    */
   private chatNameOf(jid: string): string | null {
+    const observaciones: ObservacionNombre[] = [];
     const known = this.store.getName(jid);
-    if (known?.source === "address_book") return known.name;
-    const chatName = this.store.getChat(jid)?.displayName ?? null;
-    if (esNombreUtil(chatName)) return chatName;
-    return known?.name ?? null;
+    if (known) {
+      const fuente = known.source === "address_book" ? "agenda" : "pushName";
+      observaciones.push({ id: jid, texto: known.name, fuente, marca: 0 });
+    }
+    observaciones.push({ id: jid, texto: this.store.getChat(jid)?.displayName ?? null, fuente: "chat", marca: 0 });
+    return resolverNombre(observaciones)?.texto ?? null;
   }
 
   /** Cambia el estado de un chat y lo deja pendiente de comunicar al núcleo (ver flushChatStates). */

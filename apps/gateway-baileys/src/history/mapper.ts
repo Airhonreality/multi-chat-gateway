@@ -6,7 +6,7 @@ import {
   type WAMessage,
 } from "@whiskeysockets/baileys";
 import type { HistoryContent, HistoryEventV2, HistoryMedia, HistoryMediaKind } from "@agency/contracts";
-import { esNombreUtil } from "./contact-names";
+import { esNombreReal } from "@agency/core/src/identity";
 
 /**
  * Traduce un WAMessage de Baileys a HistoryEventV2 (plan §4). Es pura: no toca red ni base de datos.
@@ -369,8 +369,8 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
     providerMessageId: id,
     direction: (fromMe ? "outbound" : "inbound") as "inbound" | "outbound",
     senderJid: fromMe ? null : kind === "group" ? (key.participant ?? null) : jid,
-    // El pushName solo es nombre si lo es (ver esNombreUtil): un handle o un número no se muestra como remitente.
-    senderDisplayName: fromMe || !esNombreUtil(message.pushName) ? null : (message.pushName ?? null),
+    // El pushName solo es nombre si lo es (ver esNombreReal): un handle o un número no se muestra como remitente.
+    senderDisplayName: fromMe || !esNombreReal(message.pushName) ? null : (message.pushName ?? null),
     occurredAt,
     quotedProviderMessageId: mediaContextStanza(c),
     editedAt: null,

@@ -77,7 +77,7 @@ describe("captura de historial: los estados no son chats", () => {
 
     expect(h.store.getChat("status@broadcast")).toBeNull();
     expect(h.store.chatCounts().total).toBe(1);
-    expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 0, dead: 0 });
+    expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 0, dead: 0, sin_hora: 0 });
     expect(h.core.posted).toHaveLength(0);
   });
 });

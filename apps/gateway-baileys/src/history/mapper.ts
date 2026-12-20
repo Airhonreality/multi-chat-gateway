@@ -51,7 +51,7 @@ export type MapResult =
     }
   | {
       status: "skipped";
-      /** "hora_invalida": el mensaje de historial no trae hora válida; no se importa ni se fecha (D69). */
+      /** "hora_invalida": el mensaje de historial no trae hora válida; no se importa ni se fecha (D69). Va a la cuarentena sin_hora (D71). */
       reason: "sin_identificador" | "estado" | "reaccion" | "protocolo" | "voto" | "sistema_vacio" | "ignorado" | "hora_invalida";
     };
 
@@ -271,8 +271,13 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
   const fromMe = key.fromMe === true;
   const kind = chatKindOf(jid);
   const seconds = horaDelEvento(message, ctx);
-  // Sin hora válida no hay fecha que dar: en historial el mensaje no se importa (D69, incidencia contada por el servicio).
-  if (seconds === null) return { status: "skipped", reason: "hora_invalida" };
+  // Sin hora válida no hay fecha que dar: en historial el mensaje no se importa ni se fecha (D69). Es una incidencia de hora
+  // (D71, cuarentena) solo si el mensaje se importaría: se clasifica con origen realtime y una hora de referencia (la hora
+  // solo llega al evento, que aquí se descarta). Así una reacción o un protocolo sin hora se omite por su motivo propio.
+  if (seconds === null) {
+    const clasificado = mapWAMessage(message, { ...ctx, origin: "realtime", recepcionMs: 0 });
+    return clasificado.status === "ok" ? { status: "skipped", reason: "hora_invalida" } : clasificado;
+  }
   const occurredAt = toIso(seconds);
 
   const chat = ctx.chatName(jid, seconds * 1000);

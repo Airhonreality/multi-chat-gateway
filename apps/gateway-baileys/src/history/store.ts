@@ -24,7 +24,8 @@ const RANGO_POR_FUENTE: Readonly<Record<ContactNameSource, number>> = {
  */
 
 export type QueueKind = "message" | "media" | "backfill_chat";
-export type QueueStatus = "pending" | "running" | "done" | "dead";
+/** sin_hora: cuarentena de D71 (mensaje de historial sin hora válida). Nunca se reclama ni cuenta como pendiente. */
+export type QueueStatus = "pending" | "running" | "done" | "dead" | "sin_hora";
 export type ChatKind = "individual" | "group";
 export type ChatState = "pending" | "importing" | "complete" | "partial" | "pendiente_de_red";
 
@@ -107,20 +108,34 @@ function definicionChats(nombre: string): string {
 );`;
 }
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS history_queue (
+/** Índices de history_queue. DROP TABLE se los lleva: la reconstrucción de la cola los vuelve a crear con esta lista. */
+const INDICES_COLA = `
+CREATE INDEX IF NOT EXISTS history_queue_due ON history_queue (status, next_attempt_at);
+-- Cuarentena por chat (D71, P2): solo las filas sin_hora, indexadas por el chat de su WAMessage.
+CREATE INDEX IF NOT EXISTS history_queue_sin_hora ON history_queue (json_extract(payload, '$.chatJid')) WHERE status = 'sin_hora';`;
+
+/**
+ * Definición de history_queue. `sin_hora` es la cuarentena de D71: un mensaje de historial sin hora válida con su WAMessage
+ * completo, que nunca se reclama ni se fecha. Una base anterior no lo admite: ver reconstruirCola.
+ */
+function definicionCola(nombre: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${nombre} (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK (kind IN ('message', 'media', 'backfill_chat')),
   natural_key TEXT NOT NULL UNIQUE,
   payload TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done', 'dead')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done', 'dead', 'sin_hora')),
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL,
   last_error TEXT,
   created_at INTEGER NOT NULL,
   fase TEXT
-);
-CREATE INDEX IF NOT EXISTS history_queue_due ON history_queue (status, next_attempt_at);
+);`;
+}
+
+const SCHEMA = `
+${definicionCola("history_queue")}
+${INDICES_COLA}
 
 ${definicionChats("history_chats")}
 
@@ -222,6 +237,9 @@ export class HistoryStore {
     // estado (bases anteriores a esta unidad), la tabla se reconstruye con las mismas filas.
     const definicion = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'history_chats'").get() as Row | undefined;
     if (definicion && !String(definicion.sql).includes("pendiente_de_red")) this.reconstruirChats();
+    // Unidad 3b (D71): el estado sin_hora de la cola. Una base anterior no lo admite: la tabla se reconstruye con sus filas.
+    const cola = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'history_queue'").get() as Row | undefined;
+    if (cola && !String(cola.sql).includes("'sin_hora'")) this.reconstruirCola();
   }
 
   /**
@@ -256,6 +274,19 @@ export class HistoryStore {
         "INSERT OR IGNORE INTO history_queue (kind, natural_key, payload, status, attempts, next_attempt_at, created_at) VALUES (?, ?, ?, 'pending', 0, ?, ?)",
       )
       .run(kind, naturalKey, JSON.stringify(payload), now, now);
+    return Number(result.changes) > 0;
+  }
+
+  /**
+   * Guarda un mensaje de historial sin hora válida en cuarentena (D71): estado sin_hora desde el principio, así que nunca se
+   * reclama ni cuenta como pendiente. Devuelve true solo si la fila es nueva (una captura repetida no suma).
+   */
+  enqueueSinHora(naturalKey: string, payload: unknown, now: number): boolean {
+    const result = this.db
+      .prepare(
+        "INSERT OR IGNORE INTO history_queue (kind, natural_key, payload, status, attempts, next_attempt_at, created_at) VALUES ('message', ?, ?, 'sin_hora', 0, ?, ?)",
+      )
+      .run(naturalKey, JSON.stringify(payload), now, now);
     return Number(result.changes) > 0;
   }
 
@@ -442,8 +473,48 @@ export class HistoryStore {
     return cambiados;
   }
 
+  /**
+   * Reconstruye history_queue con el estado sin_hora y copia todas sus filas con sus ids, en una transacción. La secuencia
+   * AUTOINCREMENT no retrocede: un id ya usado no vuelve a asignarse aunque su fila se borrara.
+   */
+  private reconstruirCola(): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const secuencia = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'history_queue'").get() as Row | undefined;
+      const maximo = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM history_queue").get() as Row;
+      this.db.exec(definicionCola("history_queue_nueva"));
+      this.db.exec(
+        `INSERT INTO history_queue_nueva (id, kind, natural_key, payload, status, attempts, next_attempt_at, last_error, created_at, fase)
+         SELECT id, kind, natural_key, payload, status, attempts, next_attempt_at, last_error, created_at, fase FROM history_queue`,
+      );
+      // La inserción con ids explícitos fija la secuencia en el mayor id copiado; se conserva la de la tabla anterior si era mayor.
+      this.db.exec("DELETE FROM sqlite_sequence WHERE name = 'history_queue_nueva'");
+      this.db
+        .prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('history_queue_nueva', ?)")
+        .run(Math.max(Number(secuencia?.seq ?? 0), Number(maximo.m)));
+      this.db.exec("DROP TABLE history_queue");
+      this.db.exec("ALTER TABLE history_queue_nueva RENAME TO history_queue");
+      this.db.exec(INDICES_COLA);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /**
+   * Hay mensajes en cuarentena de hora (sin_hora) de este chat (D71, P2): mientras los haya, el chat no puede quedar complete.
+   * Usa el índice parcial history_queue_sin_hora.
+   */
+  tieneIncidenciaHora(chatJid: string): boolean {
+    const fila = this.db
+      .prepare("SELECT 1 AS hay FROM history_queue WHERE status = 'sin_hora' AND json_extract(payload, '$.chatJid') = ? LIMIT 1")
+      .get(chatJid);
+    return fila !== undefined;
+  }
+
   queueCounts(): Record<QueueStatus, number> {
-    const counts: Record<QueueStatus, number> = { pending: 0, running: 0, done: 0, dead: 0 };
+    const counts: Record<QueueStatus, number> = { pending: 0, running: 0, done: 0, dead: 0, sin_hora: 0 };
     const rows = this.db.prepare("SELECT status, COUNT(*) AS n FROM history_queue GROUP BY status").all() as Row[];
     for (const row of rows) {
       counts[row.status as QueueStatus] = Number(row.n);
@@ -464,7 +535,7 @@ export class HistoryStore {
                 json_extract(payload, '$.event.providerMessageId') AS pid,
                 json_extract(payload, '$.event.occurredAt') AS at
          FROM history_queue
-         WHERE kind IN ('message', 'media') AND natural_key LIKE '%|msg'`,
+         WHERE kind IN ('message', 'media') AND natural_key LIKE '%|msg' AND status <> 'sin_hora'`,
       )
       .all() as Row[];
     const index = new Map<string, MessageIndexEntry>();

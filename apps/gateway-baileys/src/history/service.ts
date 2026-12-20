@@ -81,8 +81,14 @@ export interface PauseState {
   auto: boolean;
 }
 
-/** Progreso del contrato más los datos de pausa (solo en el control local, no en el contrato). */
-export type HistoryStatus = HistoryProgress & PauseState;
+/** Progreso del contrato más la pausa y los recuentos de D71 (solo en el control local, no en el contrato). */
+export type HistoryStatus = HistoryProgress &
+  PauseState & {
+    /** Mensajes de historial sin hora válida en cuarentena (estado sin_hora de la cola). */
+    queueSinHora: number;
+    /** Incidencias de hora contadas: una por mensaje en cuarentena, sin duplicar capturas repetidas. */
+    incidenciasHoraInvalida: number;
+  };
 
 type Lane = readonly QueueKind[];
 type Outcome = "processed" | "idle" | "infra";
@@ -94,6 +100,13 @@ interface MessagePayload {
 interface MediaPayload {
   event: HistoryEventV2;
   /** WAMessage completo serializado con BufferJSON (hace falta para descargar el medio). */
+  rawJson: string;
+}
+
+/** Mensaje de historial sin hora válida en cuarentena (D71): su WAMessage completo, sin fecha. */
+interface SinHoraPayload {
+  chatJid: string;
+  providerMessageId: string;
   rawJson: string;
 }
 
@@ -495,11 +508,22 @@ export class HistoryService {
     return Number(this.store.getMeta("incidencias_hora_invalida") ?? "0");
   }
 
-  /** Mensaje de historial sin hora válida: no se importa, suma una incidencia y deja aviso con su id (D69). */
-  private contarHoraInvalida(message: WAMessage): void {
+  /**
+   * Mensaje de historial sin hora válida (D71, P1): se guarda en la cola con estado sin_hora y su WAMessage completo, sin
+   * fecharlo ni mover el cursor. Cuenta una incidencia por mensaje (una captura repetida no suma) y el chat no puede quedar
+   * complete (P2): si ya lo estaba, pasa a partial con motivo hora_invalida.
+   */
+  private ponerEnCuarentena(message: WAMessage): boolean {
+    const jid = message.key.remoteJid ?? "";
+    const id = message.key.id ?? "";
+    const payload = { chatJid: jid, providerMessageId: id, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies SinHoraPayload;
+    const inserted = this.store.enqueueSinHora(`${jid}|${id}|sin_hora`, payload, this.now());
+    if (!inserted) return false;
     const total = this.incidenciasHoraInvalida() + 1;
     this.store.setMeta("incidencias_hora_invalida", String(total));
-    this.deps.logger.warn({ messageId: message.key.id, incidenciasHoraInvalida: total }, "history.hora_invalida");
+    this.deps.logger.warn({ messageId: id, incidenciasHoraInvalida: total }, "history.hora_invalida");
+    if (this.store.getChat(jid)?.state === "complete") this.markChatState(jid, "partial", "hora_invalida");
+    return true;
   }
 
   /** Guarda el nombre de chat del evento. Si la tienda falla, el mensaje sigue su curso y queda un aviso (D69, alcance 3). */
@@ -552,7 +576,7 @@ export class HistoryService {
   private enqueueMessage(message: WAMessage, origin: "history" | "realtime"): boolean {
     const result = mapWAMessage(message, this.mapContext(origin));
     if (result.status === "skipped") {
-      if (result.reason === "hora_invalida") this.contarHoraInvalida(message);
+      if (result.reason === "hora_invalida") return this.ponerEnCuarentena(message);
       return false;
     }
 
@@ -819,10 +843,16 @@ export class HistoryService {
 
   /**
    * Fin de un recorrido (D3): completo_segun_whatsapp solo con ancla válida (mensaje recibido con marca válida). Sin ella,
-   * partial por falta de ancla: un chat sin ancla no se da por completo (DP6, D50).
+   * partial por falta de ancla: un chat sin ancla no se da por completo (DP6, D50). Con ancla pero con una incidencia de hora
+   * sin resolver, partial con motivo hora_invalida (D71, P2); sin ancla, prevalece sin_ancla_valida.
    */
   private cerrarRecorrido(jid: string, chat: ChatRow): void {
     if (tieneAnclaValida(chat)) {
+      if (this.store.tieneIncidenciaHora(jid)) {
+        this.markChatState(jid, "partial", "hora_invalida");
+        this.deps.logger.info({ chatJid: jid }, "history.chat_partial_hora_invalida");
+        return;
+      }
       this.markChatState(jid, "complete", "completo_segun_whatsapp");
       this.deps.logger.info({ chatJid: jid }, "history.chat_complete");
       return;
@@ -1475,9 +1505,10 @@ export class HistoryService {
     };
   }
 
-  /** Estado completo para el control local (contrato + pausa). */
+  /** Estado completo para el control local (contrato + pausa + recuentos de D71). */
   status(): HistoryStatus {
-    return { ...this.progress(), ...this.pause };
+    const queue = this.store.queueCounts();
+    return { ...this.progress(), ...this.pause, queueSinHora: queue.sin_hora, incidenciasHoraInvalida: this.incidenciasHoraInvalida() };
   }
 
   /**

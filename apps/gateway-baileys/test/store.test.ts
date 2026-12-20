@@ -26,7 +26,7 @@ describe("HistoryStore (cola persistente)", () => {
     store.complete(item!.id);
 
     expect(store.enqueue("message", "chat|A1|msg", { n: 3 }, 2000)).toBe(false);
-    expect(store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0 });
+    expect(store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0, sin_hora: 0 });
   });
 
   it("variantes distintas del mismo mensaje (edición, revocación) sí se encolan", () => {
@@ -112,9 +112,9 @@ describe("HistoryStore (cola persistente)", () => {
       first.close();
 
       const second = new HistoryStore(file);
-      expect(second.queueCounts()).toEqual({ pending: 2, running: 1, done: 0, dead: 0 });
+      expect(second.queueCounts()).toEqual({ pending: 2, running: 1, done: 0, dead: 0, sin_hora: 0 });
       expect(second.recoverRunning(2000)).toBe(1);
-      expect(second.queueCounts()).toEqual({ pending: 3, running: 0, done: 0, dead: 0 });
+      expect(second.queueCounts()).toEqual({ pending: 3, running: 0, done: 0, dead: 0, sin_hora: 0 });
       expect(second.getMeta("pause")).toBe('{"paused":true}');
       const chat = second.getChat("c");
       expect(chat).toMatchObject({ displayName: "Chat C", oldestKey: '{"id":"z"}', oldestTs: 500, messagesImported: 4, state: "pending" });

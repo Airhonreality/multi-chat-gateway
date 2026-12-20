@@ -475,7 +475,7 @@ describe("HistoryService: medios", () => {
     expect(h.net.requestPlaceholderResend).toHaveBeenCalledTimes(1);
     expect(h.core.posted[h.core.posted.length - 1]!.content).toMatchObject({ type: "media", media: { objectKey: null, unavailableReason: "telefono_no_responde" } });
     expect(h.service.progress().mediaUnavailable).toBe(1);
-    expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0 });
+    expect(h.store.queueCounts()).toEqual({ pending: 0, running: 0, done: 1, dead: 0, sin_hora: 0 });
   });
 
   it("error de red al descargar se reintenta; no se da el medio por perdido", async () => {

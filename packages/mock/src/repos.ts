@@ -134,6 +134,14 @@ export class MemoryConversationRepository implements ConversationRepository {
     });
   }
 
+  /**
+   * Reemplaza la fila entera, también sus campos de control. Solo lo usa la siembra de fixtures (D99): el código de
+   * producción cambia esos campos con sus operaciones explícitas, nunca con esta.
+   */
+  async sembrar(conversation: Conversation): Promise<void> {
+    this.items.set(conversation.id, { ...conversation });
+  }
+
   /** Hora del último mensaje (C8, D95, D69): solo sube y solo dentro de rango; no toca lo demás de la fila. */
   async avanzarUltimoMensaje(id: string, organizationId: string, instante: Date): Promise<void> {
     const c = this.items.get(id);

@@ -206,11 +206,12 @@ export class MockContainer implements ApplicationPorts {
 
   /**
    * Siembra conversaciones y registra su último inbound en el canal, de modo que
-   * la ventana de atención del canal se calcula sobre datos sembrados.
+   * la ventana de atención del canal se calcula sobre datos sembrados. Reemplaza cada fila entera, con su control
+   * (D99): save() no escribe el control de una fila existente (D97).
    */
   async seedConversations(conversations: ConversationFixture[]): Promise<void> {
     for (const conversation of conversations) {
-      await this.conversations.save(conversation);
+      await this.conversations.sembrar(conversation);
       if (conversation.lastInboundAt) {
         this.channel.recordInbound(conversation.id, conversation.lastInboundAt);
       }

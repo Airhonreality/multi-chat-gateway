@@ -388,10 +388,13 @@ export class LiveContainer implements ApplicationPorts {
     }
   }
 
-  /** Conversaciones y registro de su último inbound en el canal (ventana de atención). */
+  /**
+   * Conversaciones y registro de su último inbound en el canal (ventana de atención). Reemplaza cada fila entera, con su
+   * control (D99): save() no escribe el control de una fila existente (D97).
+   */
   async seedConversations(conversations: ConversationFixture[]): Promise<void> {
     for (const conversation of conversations) {
-      await this.conversations.save(conversation);
+      await this.conversations.sembrar(conversation);
       if (conversation.lastInboundAt) {
         this.channel.recordInbound(conversation.id, conversation.lastInboundAt);
       }

@@ -209,6 +209,23 @@ export class DrizzleConversationRepository implements ConversationRepository {
     );
   }
 
+  /**
+   * Reemplaza la fila entera de la conversación, también sus campos de control (estado, no leídas, modo automático,
+   * versión, último seq, asignación y última entrada). Solo lo usa la siembra de fixtures (D99): el código de producción
+   * cambia esos campos con sus operaciones explícitas, nunca con esta.
+   */
+  async sembrar(conversation: Conversation): Promise<void> {
+    const valores = valoresDeConversacion(conversation);
+    // La clave (id y organización) no cambia en el conflicto: solo se reescribe lo demás de la fila.
+    const { id, organizationId, ...cambiables } = valores;
+    await withTenant(this.db, conversation.organizationId, async (tx) => {
+      await tx
+        .insert(schema.conversations)
+        .values(valores)
+        .onConflictDoUpdate({ target: schema.conversations.id, set: cambiables });
+    });
+  }
+
   async save(conversation: Conversation): Promise<void> {
     const nombreChat = nombreCandidato(conversation.chatDisplayName, conversation.chatDisplayNameRango, conversation.chatDisplayNameMarca);
     const sustitucionChat =
@@ -222,30 +239,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
     await withTenant(this.db, conversation.organizationId, async (tx) => {
       await tx
         .insert(schema.conversations)
-        .values({
-          id: conversation.id,
-          organizationId: conversation.organizationId,
-          channelId: conversation.channelId,
-          contactId: conversation.contactId,
-          identityId: conversation.identityId,
-          automode: conversation.automode,
-          automodeReason: conversation.automodeReason,
-          version: conversation.version,
-          lastSeq: conversation.lastSeq,
-          lastMessageAt: fechaContable(conversation.lastMessageAt),
-          lastInboundAt: conversation.lastInboundAt,
-          assigneeMembershipId: conversation.assigneeMembershipId,
-          status: conversation.status,
-          unreadCount: conversation.unreadCount,
-          chatJid: conversation.chatJid ?? null,
-          chatKind: conversation.chatKind ?? null,
-          chatDisplayName: nombreChat?.texto ?? null,
-          chatDisplayNameRango: nombreChat?.rango ?? null,
-          chatDisplayNameMarca: nombreChat?.marca ?? null,
-          // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
-          createdAt: conversation.createdAt,
-          updatedAt: conversation.updatedAt,
-        })
+        .values(valoresDeConversacion(conversation))
         .onConflictDoUpdate({
           target: schema.conversations.id,
           // Solo lo que no compite con otras escrituras (D97). version, lastSeq, unreadCount, automode, automodeReason,
@@ -374,6 +368,38 @@ export async function casAdvanceConversation(
   const [row] = rows;
   if (!row) return null;
   return { lastSeq: Number(row.lastSeq), version: Number(row.version), rowCount: rows.length };
+}
+
+/**
+ * Valores de la fila de una conversación: los que escribe el INSERT de save() y los que reemplaza sembrar() (D99).
+ * El nombre del chat pasa por la regla DP2 antes de escribirse.
+ */
+function valoresDeConversacion(conversation: Conversation) {
+  const nombreChat = nombreCandidato(conversation.chatDisplayName, conversation.chatDisplayNameRango, conversation.chatDisplayNameMarca);
+  return {
+    id: conversation.id,
+    organizationId: conversation.organizationId,
+    channelId: conversation.channelId,
+    contactId: conversation.contactId,
+    identityId: conversation.identityId,
+    automode: conversation.automode,
+    automodeReason: conversation.automodeReason,
+    version: conversation.version,
+    lastSeq: conversation.lastSeq,
+    lastMessageAt: fechaContable(conversation.lastMessageAt),
+    lastInboundAt: conversation.lastInboundAt,
+    assigneeMembershipId: conversation.assigneeMembershipId,
+    status: conversation.status,
+    unreadCount: conversation.unreadCount,
+    chatJid: conversation.chatJid ?? null,
+    chatKind: conversation.chatKind ?? null,
+    chatDisplayName: nombreChat?.texto ?? null,
+    chatDisplayNameRango: nombreChat?.rango ?? null,
+    chatDisplayNameMarca: nombreChat?.marca ?? null,
+    // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
+    createdAt: conversation.createdAt,
+    updatedAt: conversation.updatedAt,
+  };
 }
 
 function mapConversation(row: ConversationRow): Conversation {

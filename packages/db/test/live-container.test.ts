@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { CATALOG, CONVERSATIONS, DevSecretsPort, ORG_CARPINTERIA, ORG_FUNDACION } from "@agency/mock";
 import { type DbClient, openDatabase, withTenant } from "../src/connection";
 import { createLiveContainer, type LiveContainer } from "../src/live-container";
@@ -77,6 +77,28 @@ describe("E5 live: contenedor sobre PGlite con RLS", () => {
     expect(await client!.db.select().from(schema.conversations)).toHaveLength(CONVERSATIONS.length);
     expect(await client!.db.select().from(schema.catalogItems)).toHaveLength(CATALOG.length);
     expect(await c.conversations.findById(CONVERSATIONS[0]!.id, OTHER)).toBeNull();
+  });
+
+  it("la siembra reemplaza el control de una fila existente: estado, no leídas, modo, versión y último seq (D99)", async () => {
+    const c = await live();
+    await c.seedFixtures();
+    const base = CONVERSATIONS[0]!;
+    await withTenant(client!.db, base.organizationId, async (tx) => {
+      await tx
+        .update(schema.conversations)
+        .set({ status: "closed", unreadCount: 3, automode: "HUMAN", version: 9, lastSeq: 40 })
+        .where(eq(schema.conversations.id, base.id));
+    });
+
+    await c.seedConversations([{ ...base, status: "open", unreadCount: 0, automode: "AI_ON", version: 2, lastSeq: 7 }]);
+
+    expect(await c.conversations.findById(base.id, base.organizationId)).toMatchObject({
+      status: "open",
+      unreadCount: 0,
+      automode: "AI_ON",
+      version: 2,
+      lastSeq: 7,
+    });
   });
 
   it("presupuesto de IA: suma por día y organización, sin cruzar organizaciones", async () => {

@@ -280,3 +280,36 @@ Causa del desfase de (d) y (e): el proceso web arrancó a las 09:43:59 y ejecuta
 - F5 (E2E: 2 mensajes a la cuenta propia y 2 al número de pruebas, con respuesta humana en el teléfono) y F6 (informe final y limpieza de `~/.cache/mcg-work/`): sin empezar.
 - Preferencia del usuario: no enviar mensajes de WhatsApp salvo petición explícita, y revisar antes de continuar.
 - Memoria para una sesión nueva: este documento, `docs/decisiones-director.md` (D1 a D104), `docs/pendientes-humanos.md` y `docs/diseno-pipeline.md` (§7 y §8).
+
+## Alcance recortado (vigente desde D105, 2026-12-20)
+
+**Objetivo bloqueante:** con el gateway encendido, cada mensaje entra una sola vez, en orden y en su chat, y la bandeja se ordena por último mensaje. Si el gateway se apaga durante horas, al volver se recupera lo que WhatsApp entregue, sin duplicados, y lo no recuperable queda registrado con su causa. El histórico antiguo no bloquea.
+
+**Criterios bloqueantes**
+- **R1 Sin duplicados.** Cero filas repetidas por (organización, canal, providerMessageId) en messages. Cero pares de conversaciones de un mismo número (teléfono o mapeo @lid). Medida: consultas de solo lectura sobre una copia en frío.
+- **R2 Cronología.** Por chat, seq consecutivo desde 1, sin huecos ni repetidos, en el mismo orden que (occurredAt, providerMessageId). Cero mensajes con fecha fuera de [2001, 2100). Cero chats con mensajes y lastMessageAt NULL. Medida: copia en frío.
+- **R3 Bandeja.** Los 20 primeros chats por (lastMessageAt desc, id desc) coinciden en orden con WhatsApp Web en el momento de la comprobación. Solo lectura y ritmo humano (D6). Si WhatsApp reordena durante la comparación, se repite.
+- **R4 Apagón.** Con el gateway parado T, el usuario envía N mensajes, dentro de D7. Al reencender: N de N recibidos, 0 duplicados, orden correcto y visibles en 5 minutos como máximo tras la reconexión. Primero T = 15 min y después T = 2 h.
+- **R5 Huecos.** Cada mensaje no recuperable aparece en el informe con un motivo de una lista cerrada. Cero huecos sin motivo.
+- **R6 Escrituras.** Cero escrituras en la base viva fuera del pipeline. La prueba de arquitectura pipeline-sin-escrituras-externas sigue en verde.
+- **R7 Estabilidad.** 48 horas con el gateway encendido, sin reinicios no planeados, sin intervenciones manuales (C10) y sin elementos dead sin revisar.
+
+**Regresión, no bloquea producción:** C1 mínimo. La misma secuencia de eventos capturados, procesada dos veces en bases temporales, da el mismo hash por tabla.
+
+**Aparcado:** C2 y C8 completos; C4 y C5 del histórico antiguo; pasada R y comparación completa con WhatsApp Web (§7.3 y §7.6 del diseño); réplicas A y B con red grabada.
+
+**Unidades**
+- **U1 (solo lectura).** Qué proceso escribe los cinco ficheros de la base viva modificados desde las 00:40 y si es tráfico normal o un bucle. Fuentes: logs de la web y del gateway y metadatos de ficheros. Prohibido abrir PGlite desde otro proceso. Informe de 12 líneas.
+- **U2.** C1 mínimo: prueba en proceso con PGlite temporal, sin red y sin procesos vivos.
+- **U3.** Copia en frío de la base viva y de history.sqlite (requiere A1). Medida de R1 a R3 sobre la copia.
+- **U4.** Diseño de la resincronización tras apagón: ancla por chat, recorrido hacia atrás hasta el último mensaje conocido, topes de profundidad y de tiempo, huecos con motivo. Lo decide el director (D107).
+- **U5.** Implementación con pruebas: resincronización acotada y corrección del estado sucio (recalcular el último mensaje, reordenar todos los chats y normalizar seq con etapas del pipeline). Primero sobre la copia; la base viva solo con A2.
+- **U6.** Reinicio de gateway y web con código nuevo, con las migraciones 3a, 3a2, 3b y 0013 (requiere A1 y copia previa). Después, R4 con T = 15 min y luego T = 2 h (requiere A3).
+- **U7.** R7: 48 horas de vigilancia con registro de reinicios, intervenciones y cola dead.
+- **U8.** Informe corto con R1 a R7 y limpieza de `~/.cache/mcg-work/` (no /tmp).
+
+**Aprobaciones del usuario**
+- **A1:** parada breve de web y gateway para la copia y el reinicio.
+- **A2:** escritura de correcciones en la base viva.
+- **A3:** envío de mensajes desde el teléfono y la cuenta propia durante R4 (D7).
+Todo lo demás lo decide el director. La captura de primera conexión se mantiene abierta.

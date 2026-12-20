@@ -47,10 +47,16 @@ export async function withGatewayHistory(
   try {
     return await handler({ ports, organizationId: auth.organizationId, channelId: auth.channelId, body });
   } catch (error) {
-    // El mensaje solo se registra con HISTORY_ERROR_DETAIL=1 (diagnóstico): puede contener fragmentos de datos.
+    // Nombre y mensaje del error, sin pila. La causa del ORM solo con HISTORY_ERROR_DETAIL=1: puede llevar fragmentos de datos.
     const cause = error instanceof Error && (error as { cause?: unknown }).cause instanceof Error ? ((error as { cause?: Error }).cause as Error).message : "";
-    const detail = process.env.HISTORY_ERROR_DETAIL === "1" ? `${error instanceof Error ? error.message.slice(0, 120) : ""} | causa: ${cause.slice(0, 300)}` : undefined;
-    logger.error("history.gateway.failed", { path, gatewayId: auth.gatewayId, error: error instanceof Error ? error.name : "unknown", detail });
+    const detail = process.env.HISTORY_ERROR_DETAIL === "1" ? `causa: ${cause.slice(0, 300)}` : undefined;
+    logger.error("history.gateway.failed", {
+      path,
+      gatewayId: auth.gatewayId,
+      error: error instanceof Error ? error.name : "unknown",
+      message: error instanceof Error ? error.message.slice(0, 200) : undefined,
+      detail,
+    });
     return historyError(503, "HISTORY_UNAVAILABLE", "El historial no está disponible temporalmente.");
   }
 }

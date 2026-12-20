@@ -2,11 +2,18 @@ import { randomBytes } from "node:crypto";
 import type { HistoryPorts } from "./ports";
 
 /**
- * Adjunta los puertos de historial al contenedor en vivo. No es enumerable para no aparecer en
- * serializaciones ni en el objeto de dependencias de otros módulos.
+ * Adjunta los puertos de historial al contenedor en vivo, con la huella del cableado que los creó
+ * (`wiringId`, ver HISTORY_WIRING_ID). No es enumerable para no aparecer en serializaciones ni en el
+ * objeto de dependencias de otros módulos.
  */
-export function attachHistoryPorts(container: object, ports: HistoryPorts): void {
+export function attachHistoryPorts(container: object, ports: HistoryPorts, wiringId: string): void {
   Object.defineProperty(container, "history", { value: ports, enumerable: false, configurable: true });
+  Object.defineProperty(container, "historyWiringId", { value: wiringId, enumerable: false, configurable: true });
+}
+
+/** Huella del cableado con el que se adjuntaron los puertos al contenedor, o `undefined` si no hay ninguno. */
+export function historyWiringIdOf(container: object): string | undefined {
+  return (container as { historyWiringId?: string }).historyWiringId;
 }
 
 /**

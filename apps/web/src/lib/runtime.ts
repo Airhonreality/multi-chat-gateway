@@ -4,8 +4,8 @@ import { bootMock, MOCK_AI_CONFIG, type MockContainer } from "@agency/mock";
 import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
 import { createMediaStorage } from "@agency/media-storage";
 import { startVoiceNoteWorkerFromEnv } from "@/lib/transcription/voice-note-worker";
-import { attachHistoryPorts, ensureLocalMediaSecret } from "./history/attach";
-import { createHistoryPorts } from "./history/wiring";
+import { attachHistoryPorts, ensureLocalMediaSecret, historyWiringIdOf } from "./history/attach";
+import { createHistoryPorts, HISTORY_WIRING_ID } from "./history/wiring";
 
 /**
  * Punto de entrada de la aplicación para el contenedor. Es el único lugar que lee DATA_MODE,
@@ -36,13 +36,26 @@ export type AppContainer = MockContainer | LiveContainer;
 
 const SLOT = Symbol.for("agency.app-runtime");
 
-export function getRuntime(): Promise<AppRuntime> {
+export async function getRuntime(): Promise<AppRuntime> {
   const holder = globalThis as unknown as Record<symbol, Promise<AppRuntime> | undefined>;
   holder[SLOT] ??= buildRuntime().catch((error: unknown) => {
     holder[SLOT] = undefined;
     throw error;
   });
-  return holder[SLOT];
+  const runtime = await holder[SLOT];
+  if (runtime.mode === "live") alinearHistorial(runtime.container);
+  return runtime;
+}
+
+/**
+ * El contenedor vive en globalThis: un proceso que arrancó con un cableado anterior conserva su `history`
+ * aunque el código haya cambiado (los métodos nuevos no existen y las rutas responden 503). Si la huella del
+ * cableado no coincide con la vigente, se recablean solo los puertos de historial; la base no se vuelve a abrir.
+ */
+function alinearHistorial(container: LiveRuntime["container"]): void {
+  if (historyWiringIdOf(container) === HISTORY_WIRING_ID) return;
+  const storage = createMediaStorage(process.env);
+  attachHistoryPorts(container, createHistoryPorts({ container, storage }), HISTORY_WIRING_ID);
 }
 
 async function buildRuntime(): Promise<AppRuntime> {
@@ -69,7 +82,7 @@ async function buildRuntime(): Promise<AppRuntime> {
     // Historial: puertos conectados a la base y al almacenamiento de medios (MEDIA_STORAGE, por defecto fs).
     ensureLocalMediaSecret();
     const mediaStorage = createMediaStorage(process.env);
-    attachHistoryPorts(container, createHistoryPorts({ container, storage: mediaStorage }));
+    attachHistoryPorts(container, createHistoryPorts({ container, storage: mediaStorage }), HISTORY_WIRING_ID);
     // Transcripción de notas de voz (historial y tiempo real). Desactivada salvo VOICE_TRANSCRIPTION=whisperx.
     startVoiceNoteWorkerFromEnv(container, mediaStorage, process.env);
     // La instalación pendiente NO crea ningún propietario aquí. El propietario lo crea solo el flujo

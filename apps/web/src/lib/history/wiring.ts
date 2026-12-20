@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   abortMediaUpload,
   applyHistoryControl,
@@ -74,6 +75,14 @@ export function aggregateHistoryProgress(items: HistoryProgress[], now: Date): H
     updatedAt: latest,
   };
 }
+
+/**
+ * Huella del cableado: hash del código fuente de `createHistoryPorts`. Se guarda junto a los puertos al
+ * adjuntarlos al contenedor. Si el proceso conserva un contenedor cacheado (globalThis, runtime.ts) creado
+ * con otro código, la huella no coincide y runtime.ts recablea los puertos. Cambia sola con cualquier edición
+ * de la fábrica: no hay que acordarse de subir un número de versión.
+ */
+export const HISTORY_WIRING_ID: string = createHash("sha256").update(createHistoryPorts.toString()).digest("hex").slice(0, 16);
 
 export function createHistoryPorts({ container, storage, clock }: HistoryWiringOptions): HistoryPorts {
   const now = (): Date => (clock ?? container.clock).now();

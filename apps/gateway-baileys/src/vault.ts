@@ -61,7 +61,7 @@ export class SessionVault {
         }
       } catch (error) {
         // Fichero borrado entre readdir y stat (Baileys borra claves usadas): se omite.
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if ((error as { code?: string }).code !== "ENOENT") throw error;
       }
     }
     const ciphertext = encrypt(this.key, JSON.stringify(bundle));

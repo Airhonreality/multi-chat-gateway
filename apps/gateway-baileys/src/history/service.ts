@@ -1285,7 +1285,7 @@ export class HistoryService {
       await this.deps.core.postHistory(event);
       return;
     }
-    let pn: string | null = null;
+    let pn: string | null;
     try {
       pn = await this.deps.net.resolvePn(event.chatJid);
     } catch {

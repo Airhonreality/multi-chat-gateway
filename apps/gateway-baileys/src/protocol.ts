@@ -112,7 +112,7 @@ export class CoreClient implements HistoryCore {
       const sinCuerpo = method === "GET" || method === "HEAD";
       // La señal cubre la respuesta y la lectura del cuerpo: una petición colgada nunca bloquea al llamante.
       const signal = AbortSignal.timeout(this.requestTimeoutMs);
-      const opciones: RequestInit = sinCuerpo ? { method, headers, signal } : { method, headers, body: bodyStr, signal };
+      const opciones: NonNullable<Parameters<typeof fetch>[1]> = sinCuerpo ? { method, headers, signal } : { method, headers, body: bodyStr, signal };
       response = await fetch(`${this.baseUrl}${path}`, opciones);
     } catch (error) {
       throw this.errorDeRed(error, method, path);

@@ -164,11 +164,34 @@ interface ContentMapping {
 }
 
 /**
+ * Contenido normalizado de Baileys. Las claves cambian según el tipo de mensaje, así que el mapper accede a ellas
+ * por nombre; lo que se lee de cada submensaje se tipa en el punto donde se usa.
+ */
+type ContenidoCrudo = NonNullable<ReturnType<typeof normalizeMessageContent>> & Record<string, unknown>;
+
+/** Ubicación fija o en vivo. Solo la fija trae nombre y dirección; la en vivo los lee como ausentes. */
+interface UbicacionCruda {
+  degreesLatitude?: number | null;
+  degreesLongitude?: number | null;
+  name?: string | null;
+  address?: string | null;
+}
+
+/** Campos de un submensaje de medio que lee el mapper (los tipos de medio de Baileys los comparten). */
+interface SubmensajeDeMedio {
+  mimetype?: string | null;
+  fileName?: string | null;
+  fileLength?: unknown;
+  caption?: string | null;
+  ptt?: boolean | null;
+}
+
+/**
  * Mapea el contenido normalizado (sin envoltorios) al contrato. El tamaño no se mira aquí: un medio mayor que el
  * límite se encola igual y la cola lo decide al descargar (D42, D51).
  */
 function mapContent(content: NonNullable<ReturnType<typeof normalizeMessageContent>>): ContentMapping | null {
-  const c = content as Record<string, any>;
+  const c = content as ContenidoCrudo;
 
   if (typeof c.conversation === "string") {
     return { content: { type: "text", text: clipText(c.conversation) }, media: null };
@@ -187,7 +210,7 @@ function mapContent(content: NonNullable<ReturnType<typeof normalizeMessageConte
     { key: "stickerMessage", kind: "sticker" },
   ];
   for (const spec of mediaSpec) {
-    const m = c[spec.key];
+    const m = c[spec.key] as SubmensajeDeMedio | null | undefined;
     if (!m) continue;
     const media = mediaBase(
       spec.kind,
@@ -200,7 +223,7 @@ function mapContent(content: NonNullable<ReturnType<typeof normalizeMessageConte
     return { content: { type: "media", media }, media };
   }
 
-  const location = c.locationMessage ?? c.liveLocationMessage;
+  const location = (c.locationMessage ?? c.liveLocationMessage) as UbicacionCruda | null | undefined;
   if (location && typeof location.degreesLatitude === "number" && typeof location.degreesLongitude === "number") {
     return {
       content: {
@@ -322,7 +345,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
     };
   }
 
-  const c = content as Record<string, any>;
+  const c = content as ContenidoCrudo;
 
   // Protocolo: revocaciones y ediciones aplican sobre el mensaje original; el resto se omite.
   if (c.protocolMessage) {
@@ -426,7 +449,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
 }
 
 /** Id citado en cualquier tipo de mensaje que lleve contextInfo (imagen citada, audio citado…). */
-function mediaContextStanza(c: Record<string, any>): string | null {
+function mediaContextStanza(c: ContenidoCrudo): string | null {
   for (const value of Object.values(c)) {
     const stanza = (value as { contextInfo?: { stanzaId?: string | null } } | null)?.contextInfo?.stanzaId;
     if (typeof stanza === "string" && stanza.length > 0) return stanza;

@@ -1,4 +1,5 @@
-import type { GatewayRepository, SecretsPort } from "@agency/db";
+import type { SecretsAdminPort } from "@agency/core";
+import type { GatewayRepository } from "@agency/db";
 
 /*
  * Re-registro de un gateway Baileys con su identidad ya existente (gatewayId + secreto compartido de
@@ -12,7 +13,7 @@ import type { GatewayRepository, SecretsPort } from "@agency/db";
 
 export interface ReregistroGatewayDeps {
   gateways: Pick<GatewayRepository, "findById" | "createBaileysGateway">;
-  secretsAdmin: Pick<SecretsPort, "put">;
+  secretsAdmin: Pick<SecretsAdminPort, "put">;
 }
 
 export interface ReregistroGatewayInput {

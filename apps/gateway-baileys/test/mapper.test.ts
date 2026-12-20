@@ -170,6 +170,18 @@ describe("mapWAMessage: tipos de contenido", () => {
     expect(r.event.chatKind).toBe("group");
     expect(r.event.chatDisplayName).toBe("Familia");
   });
+
+  it("aviso de sistema cuyo tipo llega como nombre del enum (captura real) no falla y deja el texto del aviso", () => {
+    // La captura de la primera conexión trae el tipo como texto ("GROUP_CREATE"), no como número.
+    const nombre = "GROUP_PARTICIPANT_ADD" as unknown as number;
+    const r = ok(mapWAMessage(waMessage({ id: "SYS2", jid: GROUP, stubType: nombre, stubParams: ["Ana"] }), ctx));
+    expect(r.event.content).toMatchObject({ type: "system", text: "Aviso de sistema (group_participant_add): Ana" });
+  });
+
+  it("aviso de sistema con tipo numérico sin nombre conocido usa tipo_<n>", () => {
+    const r = ok(mapWAMessage(waMessage({ id: "SYS3", jid: GROUP, stubType: 999_999 }), ctx));
+    expect(r.event.content).toMatchObject({ type: "system", text: "Aviso de sistema (tipo_999999)" });
+  });
 });
 
 describe("mapWAMessage: direcciones, grupos y omisiones", () => {

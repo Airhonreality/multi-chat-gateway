@@ -273,10 +273,20 @@ function mapContent(content: NonNullable<ReturnType<typeof normalizeMessageConte
   return null;
 }
 
-function systemText(stubType: number | null | undefined, params: string[] | null | undefined): string {
-  const name = stubType !== null && stubType !== undefined ? (WAMessageStubType[stubType] ?? `tipo_${stubType}`) : "aviso";
+/**
+ * Nombre del tipo de aviso. Baileys lo entrega como número (valor del enum) o como su nombre (la captura real trae
+ * `GROUP_CREATE`); con el nombre, `WAMessageStubType[nombre]` devuelve el número y no el texto, por eso se trata aparte.
+ */
+function nombreDeAviso(stubType: unknown): string {
+  if (stubType === null || stubType === undefined) return "aviso";
+  if (typeof stubType === "string") return stubType.toLowerCase();
+  const nombre = WAMessageStubType[stubType as number];
+  return (typeof nombre === "string" ? nombre : `tipo_${String(stubType)}`).toLowerCase();
+}
+
+function systemText(stubType: unknown, params: string[] | null | undefined): string {
   const detail = params && params.length > 0 ? `: ${params.join(", ")}` : "";
-  return `Aviso de sistema (${name.toLowerCase()})${detail}`;
+  return `Aviso de sistema (${nombreDeAviso(stubType)})${detail}`;
 }
 
 /** Ids de chat: grupos terminan en @g.us. El resto se trata como contacto individual. */

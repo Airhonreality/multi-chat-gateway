@@ -9,6 +9,7 @@ export * from "./identity";
 export * from "./pipeline/nombres";
 export * from "./pipeline/intervenciones";
 export * from "./pipeline/informe";
+export * from "./pipeline/orden-historial";
 export * from "./ai";
 export * from "./crm";
 export * from "./sources";

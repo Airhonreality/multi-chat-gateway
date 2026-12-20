@@ -188,7 +188,7 @@ describe("ingestHistoryEvent: salientes y grupos", () => {
 });
 
 describe("ingestHistoryEvent: sin efectos colaterales", () => {
-  it("no dispara IA, no suma no leídos y no mueve la bandeja, ni con la IA activa", async () => {
+  it("no dispara IA, no suma no leídos ni mueve la última entrada, ni con la IA activa", async () => {
     const before = newConversation({
       automode: "AI_ON",
       unreadCount: 3,
@@ -204,7 +204,9 @@ describe("ingestHistoryEvent: sin efectos colaterales", () => {
     const after = await ports.conversations.findById(before.id, ORG);
     expect(after?.unreadCount).toBe(3);
     expect(after?.lastInboundAt).toEqual(before.lastInboundAt);
-    expect(after?.lastMessageAt).toEqual(before.lastMessageAt);
+    // R2 (D111): la hora del último mensaje avanza con cada mensaje contable del historial (occurredAt, T0 - 3 h).
+    // Lo que no cambia es la bandeja: no leídos, última entrada y automode.
+    expect(after?.lastMessageAt).toEqual(new Date(T0.getTime() - 3 * HOUR));
     expect(after?.automode).toBe("AI_ON");
     expect(jobs.filter((j) => j.name === "ai.run.requested")).toHaveLength(0);
   });

@@ -152,6 +152,16 @@ export interface HistoryMessageRepository {
   findInOrganizationByProviderMessageId(organizationId: string, providerMessageId: string): Promise<Message | null>;
   /** Aplica una edición o eliminación al mensaje existente. Solo los campos presentes en `patch`. */
   patch(id: string, organizationId: string, patch: HistoryMessagePatch): Promise<void>;
+  /**
+   * Mensajes de la conversación cuyo instante de orden (occurredAt, o createdAt) es >= `instante`, con su seq. Solo la
+   * cola: la ingesta la usa para colocar un mensaje antiguo sin leer todo el chat. Incluye el propio mensaje si ya
+   * está guardado; quien llama lo filtra por su clave.
+   */
+  listFromInstant(
+    conversationId: string,
+    organizationId: string,
+    instante: Date,
+  ): Promise<Array<Pick<Message, "id" | "seq" | "occurredAt" | "createdAt" | "providerMessageId">>>;
   /** Reasigna `seq` a los mensajes de la conversación (reconstrucción de orden, ver orderHistoryMessages). */
   assignSeqs(
     conversationId: string,

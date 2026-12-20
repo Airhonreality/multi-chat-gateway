@@ -133,14 +133,17 @@ describe("historial y orden de la conversación", () => {
       expect(res.ok).toBe(true);
     }
 
+    // R2 (D111): cada ingesta ya coloca el histórico en su posición cronológica, sin esperar al cierre de lote.
     const beforeReorder = await ports.messages.findByConversation(conv.id, ORG);
-    expect(beforeReorder.at(-1)?.providerMessageId).toBe("OLD-C"); // sin reordenar, el histórico quedaría al final
+    expect(beforeReorder.map((m) => m.providerMessageId)).toEqual(["OLD-A", "OLD-B", "OLD-C", "LIVE-NOW"]);
+    expect(beforeReorder.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
 
+    // Reordenar después es una red de seguridad: no cambia nada y deja el mismo resultado.
     const out = await reorderConversationHistory({ organizationId: ORG, conversationId: conv.id }, deps);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.value.messageCount).toBe(4);
-    expect(out.value.reassigned).toBeGreaterThan(0);
+    expect(out.value.reassigned).toBe(0);
 
     const ordered = await ports.messages.findByConversation(conv.id, ORG);
     expect(ordered.map((m) => m.providerMessageId)).toEqual(["OLD-A", "OLD-B", "OLD-C", "LIVE-NOW"]);
@@ -162,6 +165,12 @@ describe("historial y orden de la conversación", () => {
     );
 
     const convId = (await ports.conversations.findByChannelIdentity(CHANNEL, channelIdentityId(ORG, JID)))!.id;
+    // Estado heredado de antes de R2: la ingesta dejó el seq en orden de llegada. Se reproduce intercambiando los seq.
+    const porPmid = new Map((await ports.messages.findByConversation(convId, ORG)).map((m) => [m.providerMessageId, m]));
+    await ports.historyMessages!.assignSeqs(convId, ORG, [
+      { id: porPmid.get("H-2")!.id, seq: porPmid.get("H-1")!.seq },
+      { id: porPmid.get("H-1")!.id, seq: porPmid.get("H-2")!.seq },
+    ]);
     const first = await reorderConversationHistory({ organizationId: ORG, conversationId: convId }, deps);
     const second = await reorderConversationHistory({ organizationId: ORG, conversationId: convId }, deps);
     expect(first.ok && first.value.reassigned).toBe(2);

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { HistoryMessagePatch, HistoryMessageRepository, Message } from "@agency/core";
 import { type Db, withTenant } from "./connection";
 import { mapMessage } from "./repositories";
@@ -63,6 +63,38 @@ export class TxHistoryMessages implements HistoryMessageRepository {
         .update(schema.messages)
         .set(set)
         .where(and(eq(schema.messages.id, id), eq(schema.messages.organizationId, organizationId)));
+    });
+  }
+
+  /**
+   * Cola del chat desde un instante de orden (occurredAt o createdAt >= instante), con su seq. La ingesta la usa para
+   * colocar un mensaje antiguo sin leer todo el chat (ver colocarEnOrden en core).
+   */
+  async listFromInstant(
+    conversationId: string,
+    organizationId: string,
+    instante: Date,
+  ): Promise<Array<Pick<Message, "id" | "seq" | "occurredAt" | "createdAt" | "providerMessageId">>> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const m = schema.messages;
+      const instanteDeOrden = sql`coalesce(${m.occurredAt}, ${m.createdAt})`;
+      const rows = await tx
+        .select({
+          id: m.id,
+          seq: m.seq,
+          occurredAt: m.occurredAt,
+          createdAt: m.createdAt,
+          providerMessageId: m.providerMessageId,
+        })
+        .from(m)
+        .where(
+          and(
+            eq(m.conversationId, conversationId),
+            eq(m.organizationId, organizationId),
+            sql`${instanteDeOrden} >= ${instante.toISOString()}::timestamptz`,
+          ),
+        );
+      return rows;
     });
   }
 

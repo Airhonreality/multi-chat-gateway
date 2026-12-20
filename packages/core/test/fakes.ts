@@ -21,6 +21,7 @@ import type {
   TxRepos,
 } from "../src";
 import { ganaNombre } from "../src";
+import { ultimoInstanteContable } from "../src/pipeline/orden-historial";
 
 /** La mayor de dos horas, con null como ausencia (como greatest en SQL). */
 function maxFecha(a: Date | null | undefined, b: Date | null | undefined): Date | null {
@@ -97,6 +98,10 @@ export class FakeConversations {
     const c = this.items.get(id);
     if (!c || c.organizationId !== organizationId) return null;
     return this.providers.get(id) ?? null;
+  }
+
+  async listByOrganization(organizationId: string): Promise<Conversation[]> {
+    return [...this.items.values()].filter((c) => c.organizationId === organizationId).map((c) => ({ ...c }));
   }
 
   async findById(id: string, organizationId: string): Promise<Conversation | null> {
@@ -268,10 +273,20 @@ export class FakeHistoryMessages implements HistoryMessageRepository {
   /** Llamadas a la etapa (g), en orden. La base real recalcula la hora en la misma transacción. */
   readonly recalculos: Array<{ conversationId: string; organizationId: string }> = [];
 
-  constructor(private readonly messages: FakeMessages) {}
+  /** Con `conversations`, la etapa (g) fija la hora del último mensaje igual que la base (regla de ultimoInstanteContable). */
+  constructor(
+    private readonly messages: FakeMessages,
+    private readonly conversations?: FakeConversations,
+  ) {}
 
   async recalcularUltimoMensaje(conversationId: string, organizationId: string): Promise<void> {
     this.recalculos.push({ conversationId, organizationId });
+    const c = this.conversations?.items.get(conversationId);
+    if (!c || c.organizationId !== organizationId) return;
+    const delChat = [...this.messages.items.values()].filter(
+      (m) => m.conversationId === conversationId && m.organizationId === organizationId,
+    );
+    this.conversations!.items.set(conversationId, { ...c, lastMessageAt: ultimoInstanteContable(delChat) });
   }
 
   async findInOrganizationByProviderMessageId(organizationId: string, providerMessageId: string) {
@@ -291,6 +306,17 @@ export class FakeHistoryMessages implements HistoryMessageRepository {
   async patch(id: string, organizationId: string, patch: HistoryMessagePatch): Promise<void> {
     const m = this.messages.items.get(id);
     if (m && m.organizationId === organizationId) this.messages.items.set(id, { ...m, ...patch });
+  }
+  async listFromInstant(conversationId: string, organizationId: string, instante: Date) {
+    const cola = [];
+    for (const m of this.messages.items.values()) {
+      if (m.conversationId !== conversationId || m.organizationId !== organizationId) continue;
+      const instanteOrden = (m.occurredAt ?? m.createdAt).getTime();
+      if (instanteOrden >= instante.getTime()) {
+        cola.push({ id: m.id, seq: m.seq, occurredAt: m.occurredAt ?? null, createdAt: m.createdAt, providerMessageId: m.providerMessageId });
+      }
+    }
+    return cola;
   }
   async assignSeqs(
     conversationId: string,
@@ -503,7 +529,7 @@ export function emptyPorts() {
   const aiDrafts = new FakeAiDrafts();
   const catalog = new FakeCatalog();
   const quotes = new FakeQuotes();
-  const historyMessages = new FakeHistoryMessages(messages);
+  const historyMessages = new FakeHistoryMessages(messages, conversations);
   return withUow({ conversations, messages, outbox, inboundEvents, contacts, aiDrafts, catalog, quotes, historyMessages });
 }
 

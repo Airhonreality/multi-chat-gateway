@@ -288,7 +288,7 @@ Causa del desfase de (d) y (e): el proceso web arrancó a las 09:43:59 y ejecuta
 **Criterios bloqueantes**
 - **R1 Sin duplicados.** Cero filas repetidas por (organización, canal, providerMessageId) en messages. Cero pares de conversaciones de un mismo número (teléfono o mapeo @lid). Medida: consultas de solo lectura sobre una copia en frío.
 - **R2 Cronología.** Por chat, seq consecutivo desde 1, sin huecos ni repetidos, en el mismo orden que (occurredAt, providerMessageId). Cero mensajes con fecha fuera de [2001, 2100). Cero chats con mensajes y lastMessageAt NULL. Medida: copia en frío.
-- **R3 Bandeja.** Los 20 primeros chats por (lastMessageAt desc, id desc) coinciden en orden con WhatsApp Web en el momento de la comprobación. Solo lectura y ritmo humano (D6). Si WhatsApp reordena durante la comparación, se repite.
+- **R3 Bandeja.** Los 20 primeros chats por (coalesce(lastMessageAt, createdAt) desc, id desc), la clave que aplica la bandeja (D111), coinciden en orden con WhatsApp Web en el momento de la comprobación. Solo lectura y ritmo humano (D6). Si WhatsApp reordena durante la comparación, se repite.
 - **R4 Apagón.** Con el gateway parado T, el usuario envía N mensajes, dentro de D7. Al reencender: N de N recibidos, 0 duplicados, orden correcto y visibles en 5 minutos como máximo tras la reconexión. Primero T = 15 min y después T = 2 h.
 - **R5 Huecos.** Cada mensaje no recuperable aparece en el informe con un motivo de una lista cerrada. Cero huecos sin motivo.
 - **R6 Escrituras.** Cero escrituras en la base viva fuera del pipeline. La prueba de arquitectura pipeline-sin-escrituras-externas sigue en verde.
@@ -321,3 +321,4 @@ Todo lo demás lo decide el director. La captura de primera conexión se mantien
 - U6a hecha (503 corregido).
 - U6 en curso (cola 115 y bajando).
 - Pendiente: cola a 0; R1 a R3 sobre la copia; U4 y U5, diseño de la resincronización de apagón; R4 con el número de prueba (requiere que el usuario envíe desde su teléfono); R7 a 48 horas.
+- U5 hecha en copia (bf03cf1, 6ad8f9d); R1 cumple; R2 no cumplía antes y cumple en copia tras reparar; pendiente la base viva (D113) y la verificación final de la cola del gateway.

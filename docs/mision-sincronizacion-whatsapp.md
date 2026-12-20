@@ -4,7 +4,7 @@ Documento de estado del director técnico. Se actualiza al cerrar cada fase.
 
 > **Estado del diseño:** la estrategia del 2026-12-18 (`docs/archivo/estrategia-sincronizacion-determinista.md`) está archivada. Desde el 2026-12-19 el plan de trabajo es la misión pegada por el usuario (fases F1 a F6, criterios C1 a C10, decisiones D1 a D13); este documento recoge el estado y las cifras.
 
-## Estado al salir del director (2026-12-20, 00:05 hora de Bogotá)
+## Estado al salir del director (2026-12-20, ciclo de las 01:30 hora de Bogotá)
 
 Plan vigente: fases F1 a F6 de la misión pegada por el usuario el 2026-12-19. La tabla "Fases" de más abajo es del 2026-12-18 y se conserva como histórico.
 
@@ -12,14 +12,14 @@ Plan vigente: fases F1 a F6 de la misión pegada por el usuario el 2026-12-19. L
 - Captura en curso `2026-12-19-primera-conexion`: 3.417 registros y 0 fallos a las 00:05 del 2026-12-20. Sigue abierta: cerrarla es decisión del usuario.
 - Salud a las 00:05: gateway con respuesta 200 y conectado; navegador con sesión iniciada; memoria disponible 6,7 GiB (el umbral para no lanzar sub-agentes es 3 GiB).
 - F1 entregada: `docs/diagnostico-orden-y-lectura.md` (commit 834a775; su frase sobre el límite de scroll se corrigió por D44).
-- F2 en corrección: `docs/diseno-pipeline.md` (sin commit). Lo corrige un sub-agente con la revisión del director (D38 a D42). D44 quita el tope de scroll y D45 define C2 con la lista completa. Pendiente: revisar el resultado, comitear y seguir con F3.
-- F3 a F6 pendientes, en el orden de la misión: medios uniformes; nombres como etapa; historial sin atajos (cursor en segundos, D27); corrección del orden mediante el pipeline (D8); informe con contador de intervenciones (C10); eliminación de scripts de un solo uso (D9 y D28).
+- F2 cerrada: `docs/diseno-pipeline.md` aceptado y comiteado (5da82d4; D53 a D55). La segunda revisión dio CON ERRORES; sus 17 puntos se aplicaron y se comprobaron por contenido.
+- F3 unidad 1 (medios uniformes) cerrada: commit 89b4d47, verificada por el director (D57 a D60). Quedan pendientes en F3, en orden: nombres como etapa (unidad 2, C5); historial sin atajos (unidad 3, token de D47, cursor en segundos, D27); corrección del orden (unidad 4, D8); informe con contador de intervenciones (unidad 5, C10; COUNT al leer, D60); eliminación de scripts de un solo uso (unidad 6, D9, D28, D54).
 - Commits de la sesión (2026-12-19 y 2026-12-20): d72b8c4 y d339865 (reinicio y visor), bf97d82 (registro), 7bdaeab y 5a0a3f9 (documentos y enlaces), ef87698 (TMPDIR y espera al parar el gateway), e3ffae3 (decisiones), 834a775 (F1), 1dd012b (D37), 8a1c6ac (D43), 29b8536 (corrección de hora), 5a51b46 (D44).
 - Riesgos que se vigilan en cada ciclo: restricción, aviso o cierre de sesión de WhatsApp (`estado.log` del navegador y log del gateway). Hasta ahora ninguno. Un diálogo de WhatsApp Web se leyó y era benigno (D36).
 - Límite de uso de la cuenta: se agotó dos veces el 2026-12-19 y se restableció a las 00:00 del 2026-12-20. Pendiente no bloqueante en `docs/pendientes-humanos.md`.
 - Regla del navegador: se quitó la prohibición de scroll masivo (D44, decisión del usuario). Se mantienen el ritmo humano y los límites de envío de D7 (2 y 2 por ciclo E2E).
 - Pendientes humanos no bloqueantes: `docs/pendientes-humanos.md`.
-- Próximo paso: cuando el diseño corregido vuelva, revisión con sub-agente, commit y F3 unidad 1 (medios uniformes).
+- Próximo paso: unidad 2 (nombres como etapa, C5).
 
 ## Objetivo
 

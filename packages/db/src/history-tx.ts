@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { HistoryMessagePatch, HistoryMessageRepository, Message } from "@agency/core";
 import { type Db, withTenant } from "./connection";
 import { mapMessage } from "./repositories";
+import { recalcularUltimoMensaje as recalcularUltimosMensajes } from "./ultimo-mensaje";
 import * as schema from "./schema";
 
 /**
@@ -63,6 +64,14 @@ export class TxHistoryMessages implements HistoryMessageRepository {
         .set(set)
         .where(and(eq(schema.messages.id, id), eq(schema.messages.organizationId, organizationId)));
     });
+  }
+
+  /**
+   * Etapa (g) de un chat (§3.7): la misma entrada que la pasada completa, acotada a esa conversación. Usa la
+   * transacción de `this.db` (withTenant la reutiliza), así que va con el orden en un único commit.
+   */
+  async recalcularUltimoMensaje(conversationId: string, organizationId: string): Promise<void> {
+    await recalcularUltimosMensajes(this.db, organizationId, [conversationId]);
   }
 
   /**

@@ -1,4 +1,4 @@
-import { and, eq, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { type Db, withTenant } from "./connection";
 import * as schema from "./schema";
 
@@ -50,23 +50,36 @@ export interface RecalculoUltimoMensaje {
  *
  * Instante de un mensaje: en historial, su marca original (sin fecha inventada); en tiempo real, su marca si la
  * tiene, o la hora de recepción (created_at).
+ *
+ * Entrada única de la etapa (g). Sin `conversationIds` recalcula toda la organización: la usan el arranque o el
+ * gateway tras migrar. Con `conversationIds` se acota a esas conversaciones: el cierre de un chat la llama con su id
+ * (TxHistoryMessages, dentro de la misma transacción). Lista vacía: no hace nada.
  */
-export async function recalcularUltimoMensaje(db: Db, organizationId: string): Promise<RecalculoUltimoMensaje> {
+export async function recalcularUltimoMensaje(
+  db: Db,
+  organizationId: string,
+  conversationIds?: readonly string[],
+): Promise<RecalculoUltimoMensaje> {
+  if (conversationIds !== undefined && conversationIds.length === 0) return { revisadas: 0, cambiadas: 0 };
   return withTenant(db, organizationId, async (tx) => {
     const m = schema.messages;
     const c = schema.conversations;
     const instante = sql`(case when ${m.origin} = 'history' then ${m.occurredAt} else coalesce(${m.occurredAt}, ${m.createdAt}) end)`;
     const ultimo = sql`(select max(${sqlSiEnRango(instante)}) from ${m} where ${m.conversationId} = ${c.id} and ${m.organizationId} = ${organizationId} and ${notInArray(m.status, [...ESTADOS_DE_RESERVA])})`;
 
+    const alcance = and(
+      eq(c.organizationId, organizationId),
+      conversationIds === undefined ? undefined : inArray(c.id, [...conversationIds]),
+    );
     const [conteo] = await tx
       .select({ revisadas: sql<number>`count(*)::int` })
       .from(c)
-      .where(eq(c.organizationId, organizationId));
+      .where(alcance);
     const revisadas = conteo?.revisadas ?? 0;
     const cambiadas = await tx
       .update(c)
       .set({ lastMessageAt: ultimo })
-      .where(and(eq(c.organizationId, organizationId), sql`${c.lastMessageAt} is distinct from ${ultimo}`))
+      .where(and(alcance, sql`${c.lastMessageAt} is distinct from ${ultimo}`))
       .returning({ id: c.id });
     return { revisadas, cambiadas: cambiadas.length };
   });

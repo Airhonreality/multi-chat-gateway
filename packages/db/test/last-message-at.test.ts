@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { channelIdentityId } from "@agency/core";
+import { channelIdentityId, reorderConversationHistory } from "@agency/core";
+import { DevSecretsPort } from "@agency/mock";
 import { type DbClient } from "../src/connection";
+import { createLiveContainer } from "../src/live-container";
 import { DrizzleHistoryRepository, type HistoryMessageInput } from "../src/history-repo";
 import { DrizzleConversationRepository } from "../src/repositories";
 import * as schema from "../src/schema";
@@ -310,6 +312,70 @@ describe("último mensaje: recálculo de la bandeja y escrituras con rango (D8, 
     expect(await ultimoDe(f.conversationId)).toBeNull();
 
     await repo.save({ ...base, lastMessageAt: new Date("2026-12-10T10:00:00Z") });
+    expect(await ultimoDe(f.conversationId)).toBe("2026-12-10T10:00:00.000Z");
+  });
+
+  /* Etapa (g) cableada en el cierre de un chat: reorderConversationHistory del contenedor vivo (D8, §3.7). */
+  async function contenedor() {
+    return createLiveContainer({ pglite: client, secrets: new DevSecretsPort() });
+  }
+
+  it("etapa (g) por lote: reordenar un lote repetido no cambia la hora ni los mensajes", async () => {
+    await mensaje(f.conversationId, 1, { origen: "history", occurredAt: new Date("2026-12-10T10:00:00Z"), creado: "2026-12-20T12:00:00Z" });
+    await mensaje(f.conversationId, 2, { origen: "history", occurredAt: new Date("2026-12-11T09:00:00Z"), creado: "2026-12-20T12:00:01Z" });
+    const c = await contenedor();
+    const entrada = { organizationId: f.orgId, conversationId: f.conversationId };
+
+    expect((await reorderConversationHistory(entrada, c)).ok).toBe(true);
+    expect(await ultimoDe(f.conversationId)).toBe("2026-12-11T09:00:00.000Z");
+
+    const segunda = await reorderConversationHistory(entrada, c);
+    expect(segunda.ok && segunda.value.reassigned).toBe(0);
+    expect(await ultimoDe(f.conversationId)).toBe("2026-12-11T09:00:00.000Z");
+    expect((await recalcularUltimoMensaje(client.db, f.orgId)).cambiadas).toBe(0);
+  });
+
+  it("etapa (g) por lote: una marca de 1970 no entra en la hora del último mensaje", async () => {
+    await mensaje(f.conversationId, 1, { origen: "history", occurredAt: new Date(0), creado: "2026-12-20T12:00:00Z" });
+    await mensaje(f.conversationId, 2, { origen: "history", occurredAt: new Date("2026-12-11T09:00:00Z"), creado: "2026-12-20T12:00:01Z" });
+    const solo1970 = await otraConversacion("2026-12-01T00:00:00Z");
+    await mensaje(solo1970, 1, { origen: "history", occurredAt: new Date(0), creado: "2026-12-20T12:00:00Z" });
+    const c = await contenedor();
+
+    await reorderConversationHistory({ organizationId: f.orgId, conversationId: f.conversationId }, c);
+    await reorderConversationHistory({ organizationId: f.orgId, conversationId: solo1970 }, c);
+    expect(await ultimoDe(f.conversationId)).toBe("2026-12-11T09:00:00.000Z");
+    expect(await ultimoDe(solo1970)).toBeNull();
+  });
+
+  it("etapa (g) por lote: una conversación sin mensajes conserva createdAt como clave de la bandeja (§3.7)", async () => {
+    const a = await otraConversacion("2026-12-11T00:00:00Z"); // sin mensajes
+    const b = await otraConversacion("2026-12-01T00:00:00Z");
+    await mensaje(b, 1, { origen: "history", occurredAt: new Date("2026-12-15T08:30:00Z"), creado: "2026-12-20T12:00:00Z" });
+    const sinMensajes = await otraConversacion("2026-12-05T00:00:00Z");
+    const c = await contenedor();
+    for (const conversationId of [a, b, sinMensajes]) {
+      await reorderConversationHistory({ organizationId: f.orgId, conversationId }, c);
+    }
+
+    expect(await ultimoDe(a)).toBeNull();
+    expect(await ultimoDe(sinMensajes)).toBeNull();
+    expect(await ultimoDe(b)).toBe("2026-12-15T08:30:00.000Z");
+    const orden = (await repo.listByOrganization(f.orgId)).map((x) => x.id).filter((id) => [a, b, sinMensajes].includes(id));
+    expect(orden).toEqual([b, a, sinMensajes]);
+  });
+
+  it("entrada de organización: recalcula toda la organización o solo las conversaciones indicadas", async () => {
+    await mensaje(f.conversationId, 1, { origen: "history", occurredAt: new Date("2026-12-10T10:00:00Z"), creado: "2026-12-20T12:00:00Z" });
+    const y = await otraConversacion("2026-12-01T00:00:00Z");
+    await mensaje(y, 1, { origen: "history", occurredAt: new Date("2026-12-12T10:00:00Z"), creado: "2026-12-20T12:00:00Z" });
+
+    expect(await recalcularUltimoMensaje(client.db, f.orgId, [])).toEqual({ revisadas: 0, cambiadas: 0 });
+    expect(await recalcularUltimoMensaje(client.db, f.orgId, [y])).toEqual({ revisadas: 1, cambiadas: 1 });
+    expect(await ultimoDe(f.conversationId)).toBeNull();
+    expect(await ultimoDe(y)).toBe("2026-12-12T10:00:00.000Z");
+
+    expect(await recalcularUltimoMensaje(client.db, f.orgId)).toEqual({ revisadas: 2, cambiadas: 1 });
     expect(await ultimoDe(f.conversationId)).toBe("2026-12-10T10:00:00.000Z");
   });
 });

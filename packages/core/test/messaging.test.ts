@@ -338,6 +338,67 @@ describe("relayOutbox: estados de entrega", () => {
   });
 });
 
+describe("C8: la hora de la conversación avanza solo cuando el envío sale de la cola (D95)", () => {
+  const HORA = 3_600_000;
+  const antes = new Date(T0.getTime() - 3 * HORA);
+  const conAntes = () => newConversation({ lastMessageAt: antes });
+
+  it("reservar un envío no mueve la hora de la conversación", async () => {
+    const { ports, deps, conv } = setup(conAntes());
+    await queuedMessage(deps, conv.id);
+    expect((await ports.conversations.findById(conv.id, ORG))?.lastMessageAt).toEqual(antes);
+  });
+
+  it("un envío que llega a sent mueve la hora al instante del mensaje (su reserva), no al del envío", async () => {
+    const { ports, deps, conv } = setup(conAntes());
+    const id = await queuedMessage(deps, conv.id);
+    const luego = new FixedClock(new Date(T0.getTime() + HORA));
+    await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, clock: luego, channel: new ScriptedChannel() as never });
+    expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "sent" });
+    expect((await ports.conversations.findById(conv.id, ORG))?.lastMessageAt).toEqual(T0);
+  });
+
+  it("un envío cancelado no mueve la hora de la conversación", async () => {
+    const { ports, deps, conv } = setup(conAntes());
+    const id = await queuedMessage(deps, conv.id);
+    await ports.messages.updateStatus(id, ORG, "canceled");
+    const channel = new ScriptedChannel();
+    await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, channel: channel as never });
+    expect(channel.sent).toHaveLength(0);
+    expect((await ports.conversations.findById(conv.id, ORG))?.lastMessageAt).toEqual(antes);
+  });
+
+  it("un envío fallido mueve la hora al instante del mensaje", async () => {
+    const { ports, deps, conv } = setup(conAntes());
+    const id = await queuedMessage(deps, conv.id);
+    const channel = new ScriptedChannel();
+    channel.script = ["permanent"];
+    await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, channel: channel as never });
+    expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "failed" });
+    expect((await ports.conversations.findById(conv.id, ORG))?.lastMessageAt).toEqual(T0);
+  });
+
+  it("un resultado desconocido (unknown) mueve la hora al instante del mensaje", async () => {
+    const { ports, deps, conv } = setup(conAntes());
+    const id = await queuedMessage(deps, conv.id);
+    const channel = new ScriptedChannel();
+    channel.script = ["unknown"];
+    await relayOutbox({ workerId: "w1", limit: 10 }, { ...deps, channel: channel as never });
+    expect(await ports.messages.findById(id, ORG)).toMatchObject({ status: "unknown" });
+    expect((await ports.conversations.findById(conv.id, ORG))?.lastMessageAt).toEqual(T0);
+  });
+
+  it("un mensaje entrante fija la hora de la conversación a su marca, como antes", async () => {
+    const { ports, deps } = setup(undefined, false);
+    const res = await ingestInbound(
+      { event: inboundEvent(), organizationId: ORG, channelId: CHANNEL, signatureVerified: true },
+      deps,
+    );
+    if (!res.ok) throw new Error("la ingesta debía aceptarse");
+    expect((await ports.conversations.findById(res.value.conversationId!, ORG))?.lastMessageAt).toEqual(T0);
+  });
+});
+
 describe("retryMessage: reintentar un envío fallido", () => {
   it("crea un mensaje nuevo con el mismo texto desde un fallido", async () => {
     const { ports, deps, conv } = setup();

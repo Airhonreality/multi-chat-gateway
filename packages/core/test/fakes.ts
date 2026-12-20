@@ -97,6 +97,14 @@ export class FakeConversations {
   async save(conversation: Conversation): Promise<void> {
     this.items.set(conversation.id, { ...conversation });
   }
+  /** Como el adaptador real: solo sube la hora y no toca el resto de la fila. */
+  async avanzarUltimoMensaje(id: string, organizationId: string, instante: Date): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    if (c.lastMessageAt === null || c.lastMessageAt.getTime() < instante.getTime()) {
+      this.items.set(id, { ...c, lastMessageAt: instante });
+    }
+  }
   async incrementSeqAndVersion(
     id: string,
     organizationId: string,
@@ -195,7 +203,14 @@ export class FakeMessages {
 
 /** Operaciones de historial sobre el mismo mapa de mensajes que FakeMessages (mismo almacén). */
 export class FakeHistoryMessages implements HistoryMessageRepository {
+  /** Llamadas a la etapa (g), en orden. La base real recalcula la hora en la misma transacción. */
+  readonly recalculos: Array<{ conversationId: string; organizationId: string }> = [];
+
   constructor(private readonly messages: FakeMessages) {}
+
+  async recalcularUltimoMensaje(conversationId: string, organizationId: string): Promise<void> {
+    this.recalculos.push({ conversationId, organizationId });
+  }
 
   async findInOrganizationByProviderMessageId(organizationId: string, providerMessageId: string) {
     for (const m of this.messages.items.values()) {

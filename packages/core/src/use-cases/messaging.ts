@@ -32,6 +32,7 @@ import {
 import type { AiDraftStatus } from "@agency/contracts";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import { drainPendingReceipts } from "./receipts";
+import { avanzarUltimoMensaje } from "./ultimo-mensaje";
 
 /** Reloj e identificadores: inyectados, nunca globales. */
 export interface RuntimeDeps {
@@ -148,10 +149,7 @@ async function queueText(
     lastError: null,
   });
 
-  const latest = await tx.conversations.findById(p.conversation.id, p.conversation.organizationId);
-  if (latest) {
-    await tx.conversations.save({ ...latest, lastMessageAt: now, updatedAt: now });
-  }
+  // Reservar no mueve la hora de la conversación (C8, D95): avanza cuando el envío llega a un estado contable.
   return messageId;
 }
 
@@ -743,7 +741,11 @@ export async function relayOutbox(
         await deps.outbox.markRetry(item.id, new Date(now.getTime() + delay), result.error);
         continue;
       }
-      await deps.messages.updateStatus(message.id, item.organizationId, "failed", null, result.error);
+      // Fallido ya cuenta para la hora de la conversación (C8, D95): estado y hora en la misma unidad de trabajo.
+      await deps.uow.run(async (tx) => {
+        await tx.messages.updateStatus(message.id, item.organizationId, "failed", null, result.error);
+        await avanzarUltimoMensaje(tx, item.organizationId, message);
+      });
       await deps.outbox.markDead(item.id, result.error);
       summary.failed += 1;
       continue;
@@ -751,7 +753,10 @@ export async function relayOutbox(
 
     const providerMessageId = result.value.providerMessageId;
     if (providerMessageId === null) {
-      await deps.messages.updateStatus(message.id, item.organizationId, "unknown", null, null);
+      await deps.uow.run(async (tx) => {
+        await tx.messages.updateStatus(message.id, item.organizationId, "unknown", null, null);
+        await avanzarUltimoMensaje(tx, item.organizationId, message);
+      });
       summary.unknown += 1;
     } else {
       // Guardar el wamid y aplicar los recibos que llegaron antes (ver applyDeliveryStatus) en
@@ -759,6 +764,7 @@ export async function relayOutbox(
       await deps.uow.run(async (tx) => {
         await tx.receipts.lockProviderMessageId(item.organizationId, providerMessageId);
         await tx.messages.updateStatus(message.id, item.organizationId, "sent", providerMessageId, null);
+        await avanzarUltimoMensaje(tx, item.organizationId, message);
         await drainPendingReceipts(tx, item.organizationId, message.id, providerMessageId);
       });
       summary.sent += 1;

@@ -9,6 +9,7 @@ import type {
 import type { Message } from "../domain";
 import { ok } from "../ports";
 import { nextDeliveryStatus } from "../domain";
+import { avanzarUltimoMensaje } from "./ultimo-mensaje";
 
 /** Orden de los recibos con la misma hora: el de menor avance primero. */
 const RANK: Record<PendingReceipt["status"], number> = { sent: 0, delivered: 1, read: 2, failed: 3 };
@@ -34,7 +35,7 @@ export async function applyDeliveryStatus(
 }
 
 async function applyInTx(
-  tx: Pick<TxRepos, "receipts">,
+  tx: Pick<TxRepos, "receipts" | "conversations">,
   input: ApplyDeliveryStatusInput,
 ): Promise<ApplyDeliveryStatusOutput> {
   const receipt: PendingReceipt = {
@@ -68,7 +69,7 @@ async function applyInTx(
  * el relay dentro de su unidad de trabajo, después de guardar el wamid y el estado `sent`.
  */
 export async function drainPendingReceipts(
-  tx: Pick<TxRepos, "receipts" | "messages">,
+  tx: Pick<TxRepos, "receipts" | "messages" | "conversations">,
   organizationId: string,
   messageId: string,
   providerMessageId: string,
@@ -85,7 +86,7 @@ export async function drainPendingReceipts(
  * estados sobre el estado que dejó el anterior: un recibo que no avanza no cambia nada.
  */
 async function applyReceipts(
-  tx: Pick<TxRepos, "receipts">,
+  tx: Pick<TxRepos, "receipts" | "conversations">,
   organizationId: string,
   message: Message,
   receipts: PendingReceipt[],
@@ -109,6 +110,8 @@ async function applyReceipts(
           : current.error,
     };
     await tx.receipts.applyReceipt(current.id, organizationId, patch);
+    // Llegar a fallido o a enviado cuenta para la hora de la conversación (C8, D95), aunque el relay no lo haya visto.
+    if (next === "sent" || next === "failed") await avanzarUltimoMensaje(tx, organizationId, current);
     current = { ...current, ...patch };
     changed.add(receipt);
   }

@@ -82,6 +82,12 @@ function keysetAfter(sortAt: SQL, id: AnyColumn, page?: PageRequest): SQL | unde
 // Conversaciones
 // ---------------------------------------------------------------------------
 
+/**
+ * Clave de orden de las conversaciones (§3.7): hora del último mensaje o, si no hay, la de creación, en milisegundos.
+ * La bandeja y la vista de progreso la usan tal cual, con id descendente como desempate: una sola clave.
+ */
+export const claveOrdenConversacion = sql`date_trunc('milliseconds', coalesce(${schema.conversations.lastMessageAt}, ${schema.conversations.createdAt}))`;
+
 export class DrizzleConversationRepository implements ConversationRepository {
   constructor(private readonly db: Db) {}
 
@@ -114,7 +120,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
   async listByOrganization(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
     if (page) assertPageRequest(page);
     const c = schema.conversations;
-    const sortAt = sql`date_trunc('milliseconds', coalesce(${c.lastMessageAt}, ${c.createdAt}))`;
+    const sortAt = claveOrdenConversacion;
     return withTenant(this.db, organizationId, async (tx) => {
       const base = tx
         .select()
@@ -136,6 +142,22 @@ export class DrizzleConversationRepository implements ConversationRepository {
         eq(schema.conversations.identityId, identityId),
       ));
     return row ? mapConversation(row) : null;
+  }
+
+  /**
+   * Hora del último mensaje (C8, D95, D69): una sola sentencia, greatest sobre la columna. No lee la fila ni escribe
+   * lastSeq, version ni el resto, así que una escritura concurrente no se pisa. Fuera de rango no cambia nada.
+   */
+  async avanzarUltimoMensaje(id: string, organizationId: string, instante: Date): Promise<void> {
+    const c = schema.conversations;
+    await withTenant(this.db, organizationId, (tx) =>
+      tx
+        .update(c)
+        .set({
+          lastMessageAt: sql`greatest(${c.lastMessageAt}, ${sqlSiEnRango(sql`${instante.toISOString()}::timestamptz`)})`,
+        })
+        .where(and(eq(c.id, id), eq(c.organizationId, organizationId))),
+    );
   }
 
   async save(conversation: Conversation): Promise<void> {

@@ -195,3 +195,36 @@ describe("historial y orden de la conversación", () => {
     if (!res.ok) expect(res.error.code).toBe("NOT_FOUND");
   });
 });
+
+describe("etapa (g): la hora del último mensaje se recalcula al reordenar (D8, §3.7)", () => {
+  it("cada reordenación llama a la etapa (g) de su conversación, también cuando no cambia nada", async () => {
+    const ports = emptyPorts();
+    await ports.conversations.save(newConversation({ identityId: channelIdentityId(ORG, JID), lastSeq: 0, version: 0 }));
+    const deps = { ...ports, clock: new FixedClock(T0), ids: new SequentialIds() };
+    await ingestHistoryEvent(
+      { event: historyEvent("H-1", -4), organizationId: ORG, channelId: CHANNEL, signatureVerified: true },
+      deps,
+    );
+    const convId = (await ports.conversations.findByChannelIdentity(CHANNEL, channelIdentityId(ORG, JID)))!.id;
+
+    await reorderConversationHistory({ organizationId: ORG, conversationId: convId }, deps);
+    const second = await reorderConversationHistory({ organizationId: ORG, conversationId: convId }, deps);
+    expect(second.ok && second.value.reassigned).toBe(0);
+    expect(ports.historyMessages.recalculos).toEqual([
+      { conversationId: convId, organizationId: ORG },
+      { conversationId: convId, organizationId: ORG },
+    ]);
+  });
+
+  it("una conversación sin mensajes también pasa por la etapa (g), que no le fija hora", async () => {
+    const ports = emptyPorts();
+    const conv = newConversation({ lastSeq: 0, version: 0, lastMessageAt: null });
+    await ports.conversations.save(conv);
+    const deps = { ...ports, clock: new FixedClock(T0), ids: new SequentialIds() };
+
+    const res = await reorderConversationHistory({ organizationId: ORG, conversationId: conv.id }, deps);
+    expect(res.ok && res.value.messageCount).toBe(0);
+    expect(ports.historyMessages.recalculos).toEqual([{ conversationId: conv.id, organizationId: ORG }]);
+    expect((await ports.conversations.findById(conv.id, ORG))?.lastMessageAt).toBeNull();
+  });
+});

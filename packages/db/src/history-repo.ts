@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { phoneJidOfE164 } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 import { asignacionesNombre, nombreCandidato } from "./nombre-whatsapp";
+import { claveOrdenConversacion } from "./repositories";
 import { sqlSiEnRango } from "./ultimo-mensaje";
 
 /*
@@ -508,7 +509,7 @@ export class DrizzleHistoryRepository {
         .select()
         .from(schema.conversations)
         .where(and(eq(schema.conversations.channelId, channelId), isNotNull(schema.conversations.chatJid)))
-        .orderBy(desc(schema.conversations.lastMessageAt), asc(schema.conversations.id)),
+        .orderBy(desc(claveOrdenConversacion), desc(schema.conversations.id)),
     );
   }
 

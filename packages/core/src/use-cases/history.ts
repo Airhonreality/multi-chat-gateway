@@ -526,7 +526,9 @@ export interface ReorderConversationHistoryOutput {
  * Reconstruye el `seq` de todos los mensajes de una conversación en orden cronológico
  * (plan §3.3, decisión recomendada). Llamarlo al cerrar un lote o un chat. Es idempotente: si el
  * orden ya es el correcto no escribe nada. La reasignación y la actualización de la conversación van
- * en la misma unidad de trabajo.
+ * en la misma unidad de trabajo. Cierra también la etapa (g) de la conversación: la hora del último
+ * mensaje (§3.7). El cierre del lote la llama para cada chat; hasta que exista ese cierre no tiene
+ * llamadores de producción.
  */
 export async function reorderConversationHistory(
   input: ReorderConversationHistoryInput,
@@ -554,6 +556,8 @@ export async function reorderConversationHistory(
     if (latest.lastSeq !== messages.length) {
       await tx.conversations.save({ ...latest, lastSeq: messages.length });
     }
+    // Etapa (g) (§3.7): la hora del último mensaje se recalcula con el orden ya fijado, en esta misma unidad.
+    await history.recalcularUltimoMensaje(conversationId, organizationId);
     return { messageCount: messages.length, reassigned: changed.length };
   });
 }

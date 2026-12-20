@@ -36,6 +36,13 @@ export interface ConversationRepository {
     identityId: string,
   ): Promise<Conversation | null>;
   save(conversation: Conversation): Promise<void>;
+  /**
+   * Hora del último mensaje (C8, D95): lastMessageAt = max(actual, instante), sin leer ni reescribir la fila, así
+   * que no pisa lastSeq ni version de una escritura concurrente. Lo llaman los puntos donde un mensaje llega a un
+   * estado contable (sent, failed, unknown), nunca al reservarlo. Opcional: el adaptador en memoria de packages/mock
+   * aún no lo implementa; la etapa (g) de la pasada deja la hora correcta de todos modos.
+   */
+  avanzarUltimoMensaje?(id: string, organizationId: string, instante: Date): Promise<void>;
   incrementSeqAndVersion(
     id: string,
     organizationId: string,
@@ -133,6 +140,11 @@ export interface HistoryMessageRepository {
     organizationId: string,
     assignments: Array<{ id: string; seq: number }>,
   ): Promise<void>;
+  /**
+   * Etapa (g) de la pasada (§3.7): recalcula conversations.last_message_at de la conversación a partir de sus
+   * mensajes contables. Idempotente, y no escribe nada más. Se llama dentro de la misma unidad de trabajo que el orden.
+   */
+  recalcularUltimoMensaje(conversationId: string, organizationId: string): Promise<void>;
 }
 
 export interface HistoryMessagePatch {

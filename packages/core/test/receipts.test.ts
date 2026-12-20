@@ -4,7 +4,7 @@ import {
   nextDeliveryStatus,
   type Message,
 } from "../src";
-import { FakeMessages, ORG, T0 } from "./fakes";
+import { FakeConversations, FakeMessages, ORG, T0, newConversation } from "./fakes";
 
 const CONV = "a0000000-0000-4000-8000-000000000001";
 const WAMID = "wamid.HBgLOUT001";
@@ -39,10 +39,12 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 function setup(message: Message = outbound()) {
   const receipts = new FakeMessages();
   receipts.items.set(message.id, message);
+  // La cadena de recibos avanza la hora de la conversación (C8), así que la unidad de trabajo entrega conversations.
+  const conversations = new FakeConversations();
   const apply = (status: "sent" | "delivered" | "read" | "failed", minutes = 1, errorCode: string | null = null) =>
     applyDeliveryStatus(
       { organizationId: ORG, providerMessageId: WAMID, status, occurredAt: at(minutes), errorCode },
-      { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts }) } as never },
+      { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts, conversations }) } as never },
     );
   return { receipts, apply, message };
 }
@@ -157,5 +159,26 @@ describe("applyDeliveryStatus", () => {
     const res = await apply("read", 1);
     expect(res.ok && res.value.outcome).toBe("ignored");
     expect(receipts.items.get(message.id)?.status).toBe("received");
+  });
+});
+
+describe("C8: un recibo que lleva el envío a fallido mueve la hora de la conversación (D95)", () => {
+  it("la conversación avanza al instante de creación del mensaje, sin tocar su versión", async () => {
+    const antes = new Date(T0.getTime() - 3 * 3_600_000);
+    const creado = new Date(T0.getTime() - 60_000);
+    const receipts = new FakeMessages();
+    const msg = outbound({ createdAt: creado });
+    receipts.items.set(msg.id, msg);
+    const conversations = new FakeConversations();
+    await conversations.save(newConversation({ lastMessageAt: antes, version: 4 }));
+
+    const res = await applyDeliveryStatus(
+      { organizationId: ORG, providerMessageId: WAMID, status: "failed", occurredAt: at(1), errorCode: "PERMANENT" },
+      { receipts, uow: { run: (fn: (r: unknown) => Promise<unknown>) => fn({ receipts, conversations }) } as never },
+    );
+    expect(res.ok && res.value.outcome).toBe("applied");
+    const conv = await conversations.findById(CONV, ORG);
+    expect(conv?.lastMessageAt).toEqual(creado);
+    expect(conv?.version).toBe(4);
   });
 });

@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers";
 import { describe, expect, it } from "vitest";
 import type { HistoryAnchor } from "@agency/contracts";
 import { CONTACT, makeHarness, syncBatch, waMessage, BASE_SEGUNDOS_PRUEBA } from "./helpers";

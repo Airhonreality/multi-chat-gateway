@@ -104,7 +104,8 @@ describe("historial: nombre del chat en la conversación", () => {
     unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Ana agenda", providerMessageId: "HIST-NAME-4" })));
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana agenda");
 
-    await ports.contacts.upsert({ ...((await ports.contacts.findById(conversation.contactId, ORG)) as object), displayName: "Ana Pérez" } as never);
+    // Nombre elegido a mano = de la agenda (rango 3, DP2): un nombre de chat (rango 2) no lo sustituye.
+    await ports.contacts.upsert({ ...((await ports.contacts.findById(conversation.contactId, ORG)) as object), displayName: "Ana Pérez", displayNameRango: 3 } as never);
     unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Otro nombre", providerMessageId: "HIST-NAME-5" })));
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana Pérez");
   });
@@ -148,11 +149,12 @@ describe("historial: nombre del chat en la conversación", () => {
       chatJid: PN,
     });
     await ports.conversations.save(conversation);
-    const contact = (displayName: string) =>
+    const contact = (displayName: string, displayNameRango: number | null = null) =>
       ({
         id: conversation.contactId,
         organizationId: ORG,
         displayName,
+        displayNameRango,
         phoneE164: null,
         email: null,
         tags: [],
@@ -173,9 +175,41 @@ describe("historial: nombre del chat en la conversación", () => {
     expect(dup.isDuplicate).toBe(true);
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana agenda");
 
-    // Un nombre elegido a mano no se sustituye por un duplicado posterior.
-    await ports.contacts.upsert(contact("Ana Pérez"));
+    // Un nombre elegido a mano (agenda, rango 3) no se sustituye por un duplicado posterior (rango 2).
+    await ports.contacts.upsert(contact("Ana Pérez", 3));
     unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Otro nombre", providerMessageId: "HIST-DUP-1" })));
     expect((await ports.contacts.findById(conversation.contactId, ORG))?.displayName).toBe("Ana Pérez");
+  });
+});
+
+describe("nombre de chat por rango y marca en la conversación (DP2, unidad 2b)", () => {
+  it("un nombre de chat de agenda (rango 3) no lo sustituye un nombre de rango 2, aunque llegue después y sea más reciente", async () => {
+    const { ports, deps } = setup();
+    const primero = unwrap(
+      await ingest(deps, historyEvent({ chatDisplayName: "Ana García", chatDisplayNameRango: 3, chatDisplayNameMarca: 100, providerMessageId: "HIST-R-1" })),
+    );
+    unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Ana", chatDisplayNameRango: 2, chatDisplayNameMarca: 200, providerMessageId: "HIST-R-2" })));
+
+    expect((await ports.conversations.findById(primero.conversationId, ORG))?.chatDisplayName).toBe("Ana García");
+  });
+
+  it("dentro del mismo rango, el nombre de chat con la marca más reciente gana aunque llegue antes", async () => {
+    const { ports, deps } = setup();
+    const primero = unwrap(
+      await ingest(deps, historyEvent({ chatDisplayName: "Ana", chatDisplayNameRango: 2, chatDisplayNameMarca: 200, providerMessageId: "HIST-R-3" })),
+    );
+    unwrap(await ingest(deps, historyEvent({ chatDisplayName: "Ana Pérez", chatDisplayNameRango: 2, chatDisplayNameMarca: 100, providerMessageId: "HIST-R-4" })));
+
+    expect((await ports.conversations.findById(primero.conversationId, ORG))?.chatDisplayName).toBe("Ana");
+  });
+
+  it("la conversación guarda el rango y la marca del nombre de chat que gana", async () => {
+    const { ports, deps } = setup();
+    const out = unwrap(
+      await ingest(deps, historyEvent({ chatDisplayName: "Ana chat", chatDisplayNameRango: 2, chatDisplayNameMarca: 1234, providerMessageId: "HIST-R-5" })),
+    );
+
+    const conv = await ports.conversations.findById(out.conversationId, ORG);
+    expect({ rango: conv?.chatDisplayNameRango, marca: conv?.chatDisplayNameMarca }).toEqual({ rango: 2, marca: 1234 });
   });
 });

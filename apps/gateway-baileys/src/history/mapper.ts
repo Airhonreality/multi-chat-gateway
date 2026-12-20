@@ -27,8 +27,11 @@ export interface MapContext {
   organizationId: string;
   channelId: string;
   origin: "history" | "realtime";
-  /** Nombre del chat ya conocido (de la sincronización), o null. */
-  chatName: (jid: string) => string | null;
+  /**
+   * Nombre de chat ya resuelto (agenda, nombre de chat o pushName) con su rango y su marca (DP2), o null. `marcaEvento` es
+   * el tiempo del evento en ms; null si el evento no trae tiempo (el llamador usa el momento de recepción).
+   */
+  chatName: (jid: string, marcaEvento: number | null) => { texto: string; rango: number; marca: number } | null;
 }
 
 export type MapResult =
@@ -252,6 +255,7 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
   const seconds = toNumber(message.messageTimestamp) ?? 0;
   const occurredAt = toIso(seconds);
 
+  const chat = ctx.chatName(jid, seconds > 0 ? seconds * 1000 : null);
   const base = {
     schemaVersion: 2 as const,
     organizationId: ctx.organizationId,
@@ -259,7 +263,9 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
     provider: "baileys-gateway" as const,
     chatJid: jid,
     chatKind: kind,
-    chatDisplayName: ctx.chatName(jid),
+    chatDisplayName: chat?.texto ?? null,
+    chatDisplayNameRango: chat?.rango ?? null,
+    chatDisplayNameMarca: chat?.marca ?? null,
     chatAlternateJid: key.remoteJidAlt ?? null,
     origin: ctx.origin,
   };

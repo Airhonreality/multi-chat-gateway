@@ -34,6 +34,9 @@ export interface Conversation {
   chatJid?: string | null;
   /** Nombre del chat que trae el proveedor (historial). Se rellena cuando llega; nunca se borra con un evento sin nombre. */
   chatDisplayName?: string | null;
+  /** Rango (DP2) y marca del nombre de chat guardado. Opcionales: los nombres anteriores a la unidad 2b no los tienen (cuentan como 0). */
+  chatDisplayNameRango?: number | null;
+  chatDisplayNameMarca?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -116,6 +119,9 @@ export interface Contact {
   notesPinned: string | null;
   /** Operador responsable del contacto (CRM). Opcional: los contactos previos no lo tienen. */
   ownerMembershipId?: string | null;
+  /** Rango (DP2) y marca del nombre guardado. Opcionales: los nombres anteriores a la unidad 2b no los tienen (cuentan como 0). */
+  displayNameRango?: number | null;
+  displayNameMarca?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }

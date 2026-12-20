@@ -55,6 +55,13 @@ export const HistoryEventV2 = z.object({
   chatKind: z.enum(["individual", "group"]),
   chatDisplayName: z.string().nullable(),
   /**
+   * Rango del nombre de chat (DP2): 3 agenda, 2 nombre de chat de WhatsApp, 1 pushName, 0 heredado sin rango. Opcional:
+   * ausente = 2 (nombre de chat), como en los eventos anteriores a la unidad 2b.
+   */
+  chatDisplayNameRango: z.number().int().min(0).max(3).nullable().optional(),
+  /** Marca del nombre de chat, en ms desde la época. Opcional: ausente = marca del mensaje (occurredAt). */
+  chatDisplayNameMarca: z.number().int().nonnegative().nullable().optional(),
+  /**
    * Alias del chat (remoteJidAlt de Baileys): si `chatJid` es un @lid y el proveedor conoce su número,
    * el @s.whatsapp.net del mismo contacto. El núcleo enruta a la conversación del número. Ausente o null:
    * comportamiento anterior.

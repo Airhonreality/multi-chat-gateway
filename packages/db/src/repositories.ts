@@ -39,7 +39,7 @@ import type { MessageStatus } from "@agency/contracts";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
 import { createCrmRepositories } from "./crm-repositories";
-import { nombreRealWhatsapp } from "./nombre-whatsapp";
+import { asignacionesNombre, nombreCandidato, nombreRealWhatsapp } from "./nombre-whatsapp";
 
 /*
  * Convención de acceso:
@@ -138,6 +138,15 @@ export class DrizzleConversationRepository implements ConversationRepository {
   }
 
   async save(conversation: Conversation): Promise<void> {
+    const nombreChat = nombreCandidato(conversation.chatDisplayName, conversation.chatDisplayNameRango, conversation.chatDisplayNameMarca);
+    const sustitucionChat =
+      nombreChat === null
+        ? null
+        : asignacionesNombre(nombreChat, {
+            texto: schema.conversations.chatDisplayName,
+            rango: schema.conversations.chatDisplayNameRango,
+            marca: schema.conversations.chatDisplayNameMarca,
+          });
     await withTenant(this.db, conversation.organizationId, async (tx) => {
       await tx
         .insert(schema.conversations)
@@ -158,7 +167,9 @@ export class DrizzleConversationRepository implements ConversationRepository {
           unreadCount: conversation.unreadCount,
           chatJid: conversation.chatJid ?? null,
           chatKind: conversation.chatKind ?? null,
-          chatDisplayName: nombreRealWhatsapp(conversation.chatDisplayName),
+          chatDisplayName: nombreChat?.texto ?? null,
+          chatDisplayNameRango: nombreChat?.rango ?? null,
+          chatDisplayNameMarca: nombreChat?.marca ?? null,
           // La hora de creación la fija la aplicación (reloj inyectado), como en el mock: la bandeja la ordena por ella.
           createdAt: conversation.createdAt,
           updatedAt: conversation.updatedAt,
@@ -176,8 +187,14 @@ export class DrizzleConversationRepository implements ConversationRepository {
             assigneeMembershipId: conversation.assigneeMembershipId,
             status: conversation.status,
             unreadCount: conversation.unreadCount,
-            // Un nombre nuevo sustituye al guardado; un objeto sin nombre no borra el que ya hay.
-            chatDisplayName: sql`coalesce(${nombreRealWhatsapp(conversation.chatDisplayName)}, ${schema.conversations.chatDisplayName})`,
+            // Un nombre de chat sustituye al guardado solo si gana la regla de DP2; un objeto sin nombre no borra el que ya hay.
+            ...(sustitucionChat === null
+              ? {}
+              : {
+                  chatDisplayName: sustitucionChat.texto,
+                  chatDisplayNameRango: sustitucionChat.rango,
+                  chatDisplayNameMarca: sustitucionChat.marca,
+                }),
             updatedAt: new Date(),
           },
         });
@@ -298,6 +315,8 @@ function mapConversation(row: ConversationRow): Conversation {
     chatJid: row.chatJid ?? null,
     ...(row.chatKind ? { chatKind: row.chatKind } : {}),
     chatDisplayName: row.chatDisplayName ?? null,
+  chatDisplayNameRango: row.chatDisplayNameRango ?? null,
+  chatDisplayNameMarca: row.chatDisplayNameMarca ?? null,
     id: row.id,
     organizationId: row.organizationId,
     channelId: row.channelId,
@@ -702,12 +721,18 @@ export class DrizzleContactRepository implements ContactRepository {
   }
 
   async upsert(contact: Contact): Promise<void> {
-    const nombreReal = nombreRealWhatsapp(contact.displayName);
-    const values = {
-      id: contact.id,
-      organizationId: contact.organizationId,
-      // Sin nombre real el campo queda vacío (la UI muestra el teléfono); nunca un handle ni un número.
-      displayName: nombreReal ?? "",
+    // Rango y marca solo acompañan a un nombre real: sin nombre real la fila no tiene rango ni marca.
+    const nombre = nombreCandidato(contact.displayName, contact.displayNameRango, contact.displayNameMarca);
+    const nombreReal = nombre?.texto ?? null;
+    const sustitucion =
+      nombre === null
+        ? null
+        : asignacionesNombre(nombre, {
+            texto: schema.contacts.displayName,
+            rango: schema.contacts.displayNameRango,
+            marca: schema.contacts.displayNameMarca,
+          });
+    const camposSinNombre = {
       phoneE164: contact.phoneE164,
       email: contact.email,
       tags: contact.tags,
@@ -717,6 +742,15 @@ export class DrizzleContactRepository implements ContactRepository {
       notesPinned: contact.notesPinned,
       ownerMembershipId: contact.ownerMembershipId ?? null,
     };
+    const values = {
+      id: contact.id,
+      organizationId: contact.organizationId,
+      // Sin nombre real el campo queda vacío (la UI muestra el teléfono); nunca un handle ni un número.
+      displayName: nombre?.texto ?? "",
+      displayNameRango: nombre?.rango ?? null,
+      displayNameMarca: nombre?.marca ?? null,
+      ...camposSinNombre,
+    };
     await withTenant(this.db, contact.organizationId, async (tx) => {
       await tx
         .insert(schema.contacts)
@@ -724,9 +758,16 @@ export class DrizzleContactRepository implements ContactRepository {
         .onConflictDoUpdate({
           target: schema.contacts.id,
           set: {
-            ...values,
-            // Nunca se escribe "" sobre un nombre real (I-N1, AC7): sin nombre real nuevo se conserva el guardado.
-            displayName: sql`coalesce(${nombreReal}, ${schema.contacts.displayName})`,
+            ...camposSinNombre,
+            // Un nombre real sustituye al guardado solo si gana la regla de DP2. Sin nombre real la fila conserva el suyo:
+            // nunca se escribe "" sobre un real (I-N1, AC7).
+            ...(sustitucion === null
+              ? {}
+              : {
+                  displayName: sustitucion.texto,
+                  displayNameRango: sustitucion.rango,
+                  displayNameMarca: sustitucion.marca,
+                }),
             updatedAt: new Date(),
           },
         });
@@ -741,7 +782,7 @@ export class DrizzleContactRepository implements ContactRepository {
       if (previo === "" || nombreRealWhatsapp(previo) !== null) return;
       await tx
         .update(schema.contacts)
-        .set({ displayName: "" })
+        .set({ displayName: "", displayNameRango: null, displayNameMarca: null })
         .where(and(eq(schema.contacts.id, contact.id), eq(schema.contacts.displayName, previo)));
     });
   }
@@ -752,6 +793,8 @@ function mapContact(row: ContactRow): Contact {
     id: row.id,
     organizationId: row.organizationId,
     displayName: row.displayName,
+    displayNameRango: row.displayNameRango ?? null,
+    displayNameMarca: row.displayNameMarca ?? null,
     phoneE164: row.phoneE164,
     email: row.email,
     tags: row.tags,

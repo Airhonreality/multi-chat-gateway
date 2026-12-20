@@ -8,7 +8,7 @@ const ctx: MapContext = {
   organizationId: ORG,
   channelId: CHANNEL,
   origin: "history",
-  chatName: (jid) => (jid === GROUP ? "Familia" : null),
+  chatName: (jid) => (jid === GROUP ? { texto: "Familia", rango: 2, marca: 1 } : null),
 };
 
 function ok(result: MapResult) {

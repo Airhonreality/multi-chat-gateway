@@ -21,7 +21,7 @@ import type {
 import type { ChannelPort, Clock, IdGenerator, JobPort } from "../ports";
 import { CHANNEL_UNAVAILABLE, err, ok } from "../ports";
 import { channelIdentityId, phoneE164OfJid } from "../identity";
-import { completeContactFromInbound } from "./contact-completion";
+import { completeContactFromInbound, nombreDeEntrante } from "./contact-completion";
 import { routedPhoneJidOfLid } from "./lid-route";
 import { DEFAULT_RETRY_POLICY, backoffDelayMs, shouldRetry, type RetryPolicy } from "../jobs";
 import {
@@ -339,10 +339,13 @@ async function planIngestInTx(
 
   if (!conversation) {
     const contactId = deps.ids.next();
+    const nombreEntrante = nombreDeEntrante(event.contactDisplayName, event.occurredAt);
     await tx.contacts.upsert({
       id: contactId,
       organizationId,
       displayName: event.contactDisplayName ?? event.externalContactId,
+      displayNameRango: nombreEntrante?.rango ?? null,
+      displayNameMarca: nombreEntrante?.marca ?? null,
       // El teléfono lo fija completeContactFromInbound, que comprueba que no lo tenga otro contacto.
       phoneE164: null,
       email: null,
@@ -378,7 +381,7 @@ async function planIngestInTx(
   // Conversación existente (p. ej. la que creó el historial): el teléfono y el pushName completan el contacto.
   await completeContactFromInbound(tx, organizationId, conversation.contactId, {
     phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
-    displayName: event.contactDisplayName ?? null,
+    nombre: nombreDeEntrante(event.contactDisplayName, event.occurredAt),
   }, now);
 
   let reserved: { lastSeq: number; version: number } | null = null;

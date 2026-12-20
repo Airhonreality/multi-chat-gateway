@@ -2,8 +2,18 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { esNombreReal } from "@agency/core/src/identity";
+import { RANGO_FUENTE } from "@agency/core/src/pipeline/nombres";
 import { type ContactName, type ContactNameSource } from "./contact-names";
 import { parseFase, type FaseMedio } from "./medios";
+
+/**
+ * Rango (DP2) de cada fuente de nombre de contacto. El notify del historial y el pushName cuentan como pushName (1):
+ * `push_name` es el campo `notify` de Baileys (contact-names.ts).
+ */
+const RANGO_POR_FUENTE: Readonly<Record<ContactNameSource, number>> = {
+  address_book: RANGO_FUENTE.agenda,
+  push_name: RANGO_FUENTE.pushName,
+};
 
 /**
  * Cola persistente de la importación de historial (plan §3.1). Usa `node:sqlite` (sin dependencias
@@ -36,6 +46,8 @@ export interface ChatRow {
   jid: string;
   kind: ChatKind;
   displayName: string | null;
+  /** Marca del nombre de chat (ms). Null en chats con nombre anterior a la unidad 2b. */
+  displayNameMarca: number | null;
   /** JSON de la clave del mensaje más antiguo conocido (cursor de backfill). */
   oldestKey: string | null;
   /** Timestamp del mensaje más antiguo, en segundos (como lo entrega WhatsApp). */
@@ -92,6 +104,7 @@ CREATE TABLE IF NOT EXISTS history_chats (
   jid TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('individual', 'group')),
   display_name TEXT,
+  display_name_marca INTEGER,
   oldest_key TEXT,
   oldest_ts INTEGER,
   newest_ts INTEGER,
@@ -109,6 +122,8 @@ CREATE TABLE IF NOT EXISTS history_names (
   jid TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   source TEXT NOT NULL CHECK (source IN ('address_book', 'push_name')),
+  rango INTEGER,
+  marca INTEGER,
   updated_at INTEGER NOT NULL
 );
 `;
@@ -135,6 +150,7 @@ function toChat(row: Row): ChatRow {
     jid: String(row.jid),
     kind: row.kind as ChatKind,
     displayName: row.display_name === null ? null : String(row.display_name),
+    displayNameMarca: row.display_name_marca === null || row.display_name_marca === undefined ? null : Number(row.display_name_marca),
     oldestKey: row.oldest_key === null ? null : String(row.oldest_key),
     oldestTs: row.oldest_ts === null ? null : Number(row.oldest_ts),
     newestTs: row.newest_ts === null ? null : Number(row.newest_ts),
@@ -173,6 +189,12 @@ export class HistoryStore {
     // Migración aditiva: la fase de los medios (diseño §2.3). Las bases anteriores no la tienen.
     const queueColumns = this.db.prepare("PRAGMA table_info(history_queue)").all() as Row[];
     if (!queueColumns.some((c) => c.name === "fase")) this.db.exec("ALTER TABLE history_queue ADD COLUMN fase TEXT");
+
+    // Unidad 2b (DP2): rango y marca por nombre. Migración aditiva: las filas anteriores quedan sin rango ni marca (cuentan 0).
+    if (!chatColumns.some((c) => c.name === "display_name_marca")) this.db.exec("ALTER TABLE history_chats ADD COLUMN display_name_marca INTEGER");
+    const nameColumns = this.db.prepare("PRAGMA table_info(history_names)").all() as Row[];
+    if (!nameColumns.some((c) => c.name === "rango")) this.db.exec("ALTER TABLE history_names ADD COLUMN rango INTEGER");
+    if (!nameColumns.some((c) => c.name === "marca")) this.db.exec("ALTER TABLE history_names ADD COLUMN marca INTEGER");
   }
 
   close(): void {
@@ -533,13 +555,23 @@ export class HistoryStore {
   /* ---------------------------- chats ---------------------------- */
 
   /** Crea el chat si no existe; si llega un nombre nuevo, lo actualiza. */
-  ensureChat(jid: string, kind: ChatKind, displayName: string | null): void {
+  ensureChat(jid: string, kind: ChatKind, displayName: string | null, marca: number | null = null): void {
+    // Nombre de chat de WhatsApp (rango 2) con su marca (DP2): gana la marca más reciente; con la misma marca, el texto
+    // mayor. Un valor que no es nombre real no se guarda; sin nombre solo asegura la fila del chat.
+    const nombre = displayName !== null && esNombreReal(displayName) ? displayName.trim() : null;
+    // La marca solo acompaña a un nombre: sin nombre la fila no guarda marca. Sin marca conocida cuenta como 0 (heredado).
+    const marcaNombre = nombre === null ? null : marca;
     this.db
       .prepare(
-        `INSERT INTO history_chats (jid, kind, display_name) VALUES (?, ?, ?)
-         ON CONFLICT(jid) DO UPDATE SET display_name = COALESCE(excluded.display_name, history_chats.display_name)`,
+        `INSERT INTO history_chats (jid, kind, display_name, display_name_marca) VALUES (?, ?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET display_name = excluded.display_name, display_name_marca = excluded.display_name_marca
+         WHERE excluded.display_name IS NOT NULL AND (
+           COALESCE(excluded.display_name_marca, 0) > COALESCE(history_chats.display_name_marca, 0)
+           OR (COALESCE(excluded.display_name_marca, 0) = COALESCE(history_chats.display_name_marca, 0)
+               AND excluded.display_name > COALESCE(history_chats.display_name, ''))
+         )`,
       )
-      .run(jid, kind, displayName);
+      .run(jid, kind, nombre, marcaNombre);
   }
 
   /**
@@ -548,10 +580,16 @@ export class HistoryStore {
    * guardado antes por otra versión no bloquea el nombre real: se reemplaza.
    */
   upsertNames(entries: readonly ContactName[], now: number): void {
+    // Regla de DP2 dentro de la sentencia (atómica): gana el rango mayor; con el mismo rango, la marca más reciente; con
+    // la misma marca, el texto mayor (SQLite compara por bytes UTF-8, el orden de código). Un heredado sin rango cuenta 0.
     const stmt = this.db.prepare(
-      `INSERT INTO history_names (jid, name, source, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(jid) DO UPDATE SET name = excluded.name, source = excluded.source, updated_at = excluded.updated_at
-       WHERE excluded.source = 'address_book' OR history_names.source = 'push_name'`,
+      `INSERT INTO history_names (jid, name, source, rango, marca, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(jid) DO UPDATE SET name = excluded.name, source = excluded.source, rango = excluded.rango,
+         marca = excluded.marca, updated_at = excluded.updated_at
+       WHERE excluded.rango > COALESCE(history_names.rango, 0)
+         OR (excluded.rango = COALESCE(history_names.rango, 0) AND excluded.marca > COALESCE(history_names.marca, 0))
+         OR (excluded.rango = COALESCE(history_names.rango, 0) AND excluded.marca = COALESCE(history_names.marca, 0)
+             AND excluded.name > history_names.name)`,
     );
     const actual = this.db.prepare("SELECT name FROM history_names WHERE jid = ?");
     const borrar = this.db.prepare("DELETE FROM history_names WHERE jid = ?");
@@ -560,15 +598,24 @@ export class HistoryStore {
       if (!esNombreReal(name)) continue;
       const previo = actual.get(entry.jid) as Row | undefined;
       if (previo && !esNombreReal(String(previo.name))) borrar.run(entry.jid);
-      stmt.run(entry.jid, name, entry.source, now);
+      // La marca de un contacto es el momento en que el gateway lo recibió: el evento no trae tiempo propio.
+      stmt.run(entry.jid, name, entry.source, RANGO_POR_FUENTE[entry.source], now, now);
     }
   }
 
-  /** Nombre guardado del JID. Un valor que no es nombre (ver esNombreReal) se trata como ausente. */
-  getName(jid: string): { name: string; source: ContactNameSource } | null {
-    const row = this.db.prepare("SELECT name, source FROM history_names WHERE jid = ?").get(jid) as Row | undefined;
+  /**
+   * Nombre guardado del JID, con su rango y su marca (un heredado sin rango cuenta 0). Un valor que no es nombre
+   * (ver esNombreReal) se trata como ausente.
+   */
+  getName(jid: string): { name: string; source: ContactNameSource; rango: number; marca: number } | null {
+    const row = this.db.prepare("SELECT name, source, rango, marca FROM history_names WHERE jid = ?").get(jid) as Row | undefined;
     if (!row || !esNombreReal(String(row.name))) return null;
-    return { name: String(row.name), source: row.source as ContactNameSource };
+    return {
+      name: String(row.name),
+      source: row.source as ContactNameSource,
+      rango: row.rango === null || row.rango === undefined ? 0 : Number(row.rango),
+      marca: row.marca === null || row.marca === undefined ? 0 : Number(row.marca),
+    };
   }
 
   getChat(jid: string): ChatRow | null {

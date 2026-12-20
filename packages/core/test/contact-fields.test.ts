@@ -142,7 +142,8 @@ describe("nombre del contacto con el pushName del tiempo real", () => {
     await ports.conversations.save(
       newConversation({ id: NUMBER_CONV, contactId: NUMBER_CONTACT, identityId: channelIdentityId(ORG, PN), chatJid: PN, lastSeq: 5, version: 5 }),
     );
-    await ports.contacts.upsert(contact({ displayName: "Mi cliente" }));
+    // Nombre elegido en la agenda (rango 3, DP2): un pushName (rango 1) no lo sustituye.
+    await ports.contacts.upsert(contact({ displayName: "Mi cliente", displayNameRango: 3 }));
 
     await ingest(lidEvent("wamid.N003", { contactDisplayName: "Ana" }), deps);
 
@@ -175,5 +176,47 @@ describe("teléfono único por organización (contacts_org_phone_unique)", () =>
     const conv = await ports.conversations.findById(res.value.conversationId!, ORG);
     expect(ports.contacts.items.get(conv!.contactId)?.phoneE164).toBeNull();
     expect(ports.contacts.items.get(other)?.phoneE164).toBe(PHONE);
+  });
+});
+
+describe("nombre del contacto por rango y marca (DP2, unidad 2b)", () => {
+  // El pushName del evento en vivo lleva su marca en occurredAt (ISO), y esa es la marca que se compara.
+  const ANTES = "2026-12-18T09:00:00.000Z";
+  const DESPUES = "2026-12-18T11:00:00.000Z";
+
+  it("un pushName más reciente sustituye al pushName guardado (mismo rango, marca más nueva)", async () => {
+    const { ports, deps } = setup();
+    await ports.conversations.save(
+      newConversation({ id: NUMBER_CONV, contactId: NUMBER_CONTACT, identityId: channelIdentityId(ORG, PN), chatJid: PN, lastSeq: 5, version: 5 }),
+    );
+    await ports.contacts.upsert(contact({ displayName: "Ana vieja", displayNameRango: 1, displayNameMarca: Date.parse(ANTES) }));
+
+    await ingest(lidEvent("wamid.R001", { contactDisplayName: "Ana nueva", occurredAt: DESPUES }), deps);
+
+    expect(ports.contacts.items.get(NUMBER_CONTACT)?.displayName).toBe("Ana nueva");
+  });
+
+  it("un pushName más antiguo que el guardado no lo sustituye aunque llegue después", async () => {
+    const { ports, deps } = setup();
+    await ports.conversations.save(
+      newConversation({ id: NUMBER_CONV, contactId: NUMBER_CONTACT, identityId: channelIdentityId(ORG, PN), chatJid: PN, lastSeq: 5, version: 5 }),
+    );
+    await ports.contacts.upsert(contact({ displayName: "Ana nueva", displayNameRango: 1, displayNameMarca: Date.parse(DESPUES) }));
+
+    await ingest(lidEvent("wamid.R002", { contactDisplayName: "Ana vieja", occurredAt: ANTES }), deps);
+
+    expect(ports.contacts.items.get(NUMBER_CONTACT)?.displayName).toBe("Ana nueva");
+  });
+
+  it("un nombre heredado sin rango (anterior a la migración) cede ante un pushName de rango 1", async () => {
+    const { ports, deps } = setup();
+    await ports.conversations.save(
+      newConversation({ id: NUMBER_CONV, contactId: NUMBER_CONTACT, identityId: channelIdentityId(ORG, PN), chatJid: PN, lastSeq: 5, version: 5 }),
+    );
+    await ports.contacts.upsert(contact({ displayName: "Mi cliente" }));
+
+    await ingest(lidEvent("wamid.R003", { contactDisplayName: "Ana", occurredAt: DESPUES }), deps);
+
+    expect(ports.contacts.items.get(NUMBER_CONTACT)?.displayName).toBe("Ana");
   });
 });

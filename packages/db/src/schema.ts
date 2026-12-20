@@ -476,6 +476,9 @@ export const contacts = pgTable("contacts", {
     .notNull()
     .references(() => organizations.id, { onDelete: "cascade" }),
   displayName: text("display_name").notNull(),
+  // Rango (DP2) y marca del nombre guardado (unidad 2b). Nullable: las filas anteriores no los tienen (cuentan como 0).
+  displayNameRango: integer("display_name_rango"),
+  displayNameMarca: bigint("display_name_marca", { mode: "number" }),
   phoneE164: text("phone_e164"),
   email: text("email"),
   tags: text("tags").array().notNull().default([]),
@@ -549,6 +552,9 @@ export const conversations = pgTable(
     chatJid: text("chat_jid"),
     chatKind: chatKindEnum("chat_kind"),
     chatDisplayName: text("chat_display_name"),
+    // Rango (DP2) y marca del nombre de chat (unidad 2b). Nullable: las filas anteriores cuentan como 0.
+    chatDisplayNameRango: integer("chat_display_name_rango"),
+    chatDisplayNameMarca: bigint("chat_display_name_marca", { mode: "number" }),
     historyState: historyImportStateEnum("history_state").notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

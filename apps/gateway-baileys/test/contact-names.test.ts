@@ -58,7 +58,7 @@ describe("HistoryStore: nombres por JID", () => {
     store.upsertNames([{ jid: CONTACT, name: "@ana", source: "address_book" }], 1);
     expect(store.getName(CONTACT)).toBeNull();
     store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 2);
-    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name" });
+    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name", rango: 1, marca: 2 });
     store.close();
   });
 
@@ -69,7 +69,7 @@ describe("HistoryStore: nombres por JID", () => {
       .run(CONTACT, "@ana");
     expect(store.getName(CONTACT)).toBeNull();
     store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 2);
-    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name" });
+    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name", rango: 1, marca: 2 });
     store.close();
   });
 });
@@ -79,10 +79,10 @@ describe("HistoryStore: nombres por JID (agenda y pushName)", () => {
     const store = new HistoryStore(":memory:");
     store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 1);
     expect(store.getChat(CONTACT)).toBeNull();
-    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name" });
+    expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name", rango: 1, marca: 1 });
     store.upsertNames([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }], 2);
     store.upsertNames([{ jid: CONTACT, name: "Otro wa", source: "push_name" }], 3);
-    expect(store.getName(CONTACT)).toEqual({ name: "Ana agenda", source: "address_book" });
+    expect(store.getName(CONTACT)).toEqual({ name: "Ana agenda", source: "address_book", rango: 3, marca: 2 });
     store.close();
   });
 });

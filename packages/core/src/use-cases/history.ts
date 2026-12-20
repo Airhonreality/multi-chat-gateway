@@ -16,12 +16,13 @@ import type {
 import type { Clock, HistoryImportPort } from "../ports";
 import { err, ok } from "../ports";
 import type { Conversation, Message } from "../domain";
-import { SIN_NOMBRE_CONTACTO, channelIdentityId, phoneE164OfJid } from "../identity";
+import { SIN_NOMBRE_CONTACTO, channelIdentityId, esNombreReal, phoneE164OfJid } from "../identity";
 import { routedPhoneJidOfLid } from "./lid-route";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import type { RuntimeDeps } from "./messaging";
 import { carryTranscription } from "../transcription/state";
-import { completeContactFromInbound } from "./contact-completion";
+import { completeContactFromInbound, marcaDe } from "./contact-completion";
+import { ganaNombre, RANGO_FUENTE, type NombreGuardado } from "../pipeline/nombres";
 
 /* ------------------------------------------------------------------ */
 /*  Historial de WhatsApp (docs/08-plan-historial-completo.md)        */
@@ -147,7 +148,7 @@ async function planHistoryInTx(
     const owner = await tx.conversations.findById(anywhere.conversationId, organizationId);
     await completeContactFromInbound(tx, organizationId, owner?.contactId ?? null, {
       phoneE164: null,
-      displayName: historyContactName(event),
+      nombre: nombreContactoDeHistorial(event),
     }, deps.clock.now());
     return { conversationId: anywhere.conversationId, messageId: anywhere.id, isDuplicate: true, patched };
   }
@@ -155,16 +156,22 @@ async function planHistoryInTx(
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
   if (!conversation) conversation = await createHistoryConversation(tx, event, routedJid, deps);
-  // El nombre del chat llega en cada evento: si la conversación aún no lo tiene (o cambió), se guarda. Sin nombre, no se toca.
-  const chatName = event.chatDisplayName?.trim() || null;
-  if (chatName && conversation.chatDisplayName !== chatName) {
-    conversation = { ...conversation, chatDisplayName: chatName };
+  // El nombre del chat llega en cada evento: solo sustituye al guardado si gana la regla de DP2 (rango, marca, texto).
+  // Sin nombre real, no se toca.
+  const nombreChat = nombreChatDeEvento(event);
+  if (nombreChat && ganaNombre(nombreChat, nombreChatGuardado(conversation))) {
+    conversation = {
+      ...conversation,
+      chatDisplayName: nombreChat.texto,
+      chatDisplayNameRango: nombreChat.rango,
+      chatDisplayNameMarca: nombreChat.marca,
+    };
     await tx.conversations.save(conversation);
   }
   await saveHistoryAlias(tx, event, routedJid, conversation.contactId, deps);
   await completeContactFromInbound(tx, organizationId, conversation.contactId, {
     phoneE164: phoneE164OfJid(routedJid),
-    displayName: historyContactName(event),
+    nombre: nombreContactoDeHistorial(event),
   }, deps.clock.now());
 
   const existing = await history.findByProviderMessageId(conversation.id, organizationId, event.providerMessageId);
@@ -218,12 +225,46 @@ async function planHistoryInTx(
 /** Nombre que aparece en la bandeja. Sin nombre de chat, el pushName del remitente solo vale en chats individuales entrantes (en grupos es el del participante). */
 export { SIN_NOMBRE_CONTACTO };
 
-export function historyContactName(event: Pick<HistoryEventV2, "chatDisplayName" | "chatKind" | "direction" | "senderDisplayName">): string {
-  const chatName = event.chatDisplayName?.trim();
-  if (chatName) return chatName;
-  const senderName = event.senderDisplayName?.trim();
-  if (event.chatKind === "individual" && event.direction === "inbound" && senderName) return senderName;
-  return SIN_NOMBRE_CONTACTO;
+/**
+ * Nombre de chat del evento con su rango y su marca (DP2). Si el evento no trae rango, es un nombre de chat (2); si no
+ * trae marca, la marca es la del mensaje. Sin nombre real, null.
+ */
+export function nombreChatDeEvento(
+  event: Pick<HistoryEventV2, "chatDisplayName" | "chatDisplayNameRango" | "chatDisplayNameMarca" | "occurredAt">,
+): NombreGuardado | null {
+  const texto = event.chatDisplayName?.trim() ?? "";
+  if (!esNombreReal(texto)) return null;
+  return {
+    texto,
+    rango: event.chatDisplayNameRango ?? RANGO_FUENTE.chat,
+    marca: event.chatDisplayNameMarca ?? marcaDe(event.occurredAt),
+  };
+}
+
+/**
+ * Nombre que el evento de historial aporta al contacto: el del chat si lo hay; si no, el pushName del remitente en un
+ * chat individual entrante (notify y pushName son rango 1). Sin nombre real, null (el contacto no se toca).
+ */
+export function nombreContactoDeHistorial(
+  event: Pick<HistoryEventV2, "chatDisplayName" | "chatDisplayNameRango" | "chatDisplayNameMarca" | "occurredAt" | "chatKind" | "direction" | "senderDisplayName">,
+): NombreGuardado | null {
+  const chat = nombreChatDeEvento(event);
+  if (chat) return chat;
+  const remitente = event.senderDisplayName?.trim() ?? "";
+  if (event.chatKind === "individual" && event.direction === "inbound" && esNombreReal(remitente)) {
+    return { texto: remitente, rango: RANGO_FUENTE.pushName, marca: marcaDe(event.occurredAt) };
+  }
+  return null;
+}
+
+/** Nombre de chat que tiene ya la conversación, con su rango y su marca (null si no tiene un nombre real). */
+function nombreChatGuardado(conversation: Conversation): NombreGuardado | null {
+  if (!conversation.chatDisplayName) return null;
+  return {
+    texto: conversation.chatDisplayName,
+    rango: conversation.chatDisplayNameRango ?? null,
+    marca: conversation.chatDisplayNameMarca ?? null,
+  };
 }
 
 /** Guarda el @lid como identidad alternativa del contacto cuando el chat se enrutó al número. */
@@ -254,10 +295,14 @@ async function createHistoryConversation(
   const now = deps.clock.now();
   const contactId = deps.ids.next();
   const isGroup = event.chatKind === "group";
+  const nombreContacto = nombreContactoDeHistorial(event);
+  const nombreChat = nombreChatDeEvento(event);
   await tx.contacts.upsert({
     id: contactId,
     organizationId: event.organizationId,
-    displayName: historyContactName(event),
+    displayName: nombreContacto?.texto ?? SIN_NOMBRE_CONTACTO,
+    displayNameRango: nombreContacto?.rango ?? null,
+    displayNameMarca: nombreContacto?.marca ?? null,
     // El teléfono lo fija completeContactFromInbound (comprueba unicidad), igual que en vivo.
     phoneE164: null,
     email: null,
@@ -288,7 +333,9 @@ async function createHistoryConversation(
     unreadCount: 0,
     chatKind: event.chatKind,
     chatJid: routedJid,
-    chatDisplayName: event.chatDisplayName?.trim() || null,
+    chatDisplayName: nombreChat?.texto ?? null,
+    chatDisplayNameRango: nombreChat?.rango ?? null,
+    chatDisplayNameMarca: nombreChat?.marca ?? null,
     createdAt: now,
     updatedAt: now,
   };

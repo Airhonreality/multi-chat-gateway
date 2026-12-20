@@ -22,7 +22,7 @@ import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "
 import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
 import { type ContactName } from "./contact-names";
 import { esNombreReal } from "@agency/core/src/identity";
-import { resolverNombre, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
+import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
 /**
  * Servicio de historial del gateway (plan §3.1, §5, §6, §13.4). Es el único camino de historial:
@@ -360,7 +360,8 @@ export class HistoryService {
       if (esEstado(chat.id)) continue;
       const kind = chat.id.endsWith("@g.us") ? "group" : "individual";
       // Un nombre de chat que no es nombre (handle, número) no se guarda: ver esNombreReal.
-      this.store.ensureChat(chat.id, kind, esNombreReal(chat.name) ? (chat.name ?? null) : null);
+      // El evento de la lista de chats no trae tiempo: su marca es el momento de recepción (this.now()).
+      this.store.ensureChat(chat.id, kind, esNombreReal(chat.name) ? (chat.name ?? null) : null, this.now());
     }
     for (const message of batch.messages) {
       if (esEstado(message.key.remoteJid)) continue;
@@ -423,7 +424,7 @@ export class HistoryService {
     const result = mapWAMessage(message, this.mapContext("realtime"));
     if (result.status === "skipped") return;
     const { event, variant } = result;
-    this.store.ensureChat(event.chatJid, event.chatKind as ChatKind, event.chatDisplayName);
+    this.guardarNombreDeChatDelEvento(event.chatJid, event.chatKind as ChatKind, event);
     this.anchorCursor(message, event.chatJid, variant);
   }
 
@@ -432,7 +433,7 @@ export class HistoryService {
       organizationId: this.deps.organizationId,
       channelId: this.deps.channelId,
       origin,
-      chatName: (jid) => this.chatNameOf(jid),
+      chatName: (jid, marcaEvento) => this.nombreDeChat(jid, marcaEvento ?? this.now()),
     };
   }
 
@@ -466,7 +467,7 @@ export class HistoryService {
 
     const { event, variant, needsMedia } = result;
     const jid = event.chatJid;
-    this.store.ensureChat(jid, event.chatKind as ChatKind, event.chatDisplayName);
+    this.guardarNombreDeChatDelEvento(jid, event.chatKind as ChatKind, event);
     this.anchorCursor(message, jid, variant);
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
@@ -631,19 +632,59 @@ export class HistoryService {
   }
 
   /**
-   * Nombre del chat para los eventos (DP2, función de la etapa de nombres): el de agenda manda; después el nombre del
-   * chat de WhatsApp y, por último, el pushName. Sin ninguno devuelve null (no se inventa). Cada fuente aparece una
-   * sola vez aquí, así que la marca no decide: la tienda ya guarda la agenda por encima del pushName.
+   * Nombre del chat para los eventos (DP2, función de la etapa de nombres): la agenda, el nombre de chat de WhatsApp o el
+   * pushName, por rango; dentro del rango, la marca más reciente. Se devuelve con su rango y su marca para que el núcleo
+   * aplique la misma regla. La observación del chat lleva la marca del evento (sin tiempo, la de recepción). Sin nombre
+   * real, null (no se inventa).
    */
-  private chatNameOf(jid: string): string | null {
+  private nombreDeChat(jid: string, marcaEvento: number): NombreResuelto | null {
     const observaciones: ObservacionNombre[] = [];
-    const known = this.store.getName(jid);
-    if (known) {
-      const fuente = known.source === "address_book" ? "agenda" : "pushName";
-      observaciones.push({ id: jid, texto: known.name, fuente, marca: 0 });
+    const nombreGuardado = this.nombreDeNombres(jid);
+    if (nombreGuardado) observaciones.push(nombreGuardado);
+    const chat = this.store.getChat(jid);
+    if (chat?.displayName) {
+      // La observación del chat lleva la marca del evento (DP2), no la guardada. Un nombre guardado sin marca es anterior
+      // a la unidad 2b: cuenta como rango 0 (heredado) y pierde frente a cualquier nombre con rango.
+      const rango = chat.displayNameMarca === null ? 0 : RANGO_FUENTE.chat;
+      observaciones.push({ id: jid, texto: chat.displayName, fuente: "chat", marca: marcaEvento, rango });
     }
-    observaciones.push({ id: jid, texto: this.store.getChat(jid)?.displayName ?? null, fuente: "chat", marca: 0 });
-    return resolverNombre(observaciones)?.texto ?? null;
+    return resolverNombre(observaciones);
+  }
+
+  /** Nombre que la tienda guarda para un número (agenda o pushName), con su rango y su marca. */
+  private nombreDelNumero(jid: string): NombreResuelto | null {
+    const observacion = this.nombreDeNombres(jid);
+    return observacion ? resolverNombre([observacion]) : null;
+  }
+
+  /** Observación del nombre que la tienda guarda para el JID (agenda o pushName), con su rango y su marca. */
+  private nombreDeNombres(jid: string): ObservacionNombre | null {
+    const known = this.store.getName(jid);
+    if (!known) return null;
+    return {
+      id: jid,
+      texto: known.name,
+      fuente: known.source === "address_book" ? "agenda" : "pushName",
+      marca: known.marca,
+      rango: known.rango,
+    };
+  }
+
+  /**
+   * Guarda el nombre de chat de WhatsApp que trae un evento de historial, con su marca. Solo cuenta el de rango 2: el
+   * resto (agenda o pushName) ya lo guarda la tienda de nombres y no se mezcla en el nombre de chat (DP2).
+   */
+  private guardarNombreDeChatDelEvento(
+    jid: string,
+    kind: ChatKind,
+    event: {
+      chatDisplayName?: string | null | undefined;
+      chatDisplayNameRango?: number | null | undefined;
+      chatDisplayNameMarca?: number | null | undefined;
+    },
+  ): void {
+    const esNombreDeChat = event.chatDisplayNameRango === RANGO_FUENTE.chat;
+    this.store.ensureChat(jid, kind, esNombreDeChat ? (event.chatDisplayName ?? null) : null, event.chatDisplayNameMarca ?? this.now());
   }
 
   /** Cambia el estado de un chat y lo deja pendiente de comunicar al núcleo (ver flushChatStates). */
@@ -1086,9 +1127,17 @@ export class HistoryService {
       await this.deps.core.postHistory(event);
       return;
     }
-    // Un @lid sin nombre propio toma el que el número tiene en el almacén de nombres (agenda o pushName).
-    const chatDisplayName = event.chatDisplayName ?? this.store.getName(pn)?.name ?? null;
-    await this.deps.core.postHistory({ ...event, chatAlternateJid: pn, chatDisplayName });
+    // Un @lid sin nombre propio toma el que el número tiene en el almacén de nombres (agenda o pushName), con su rango y marca.
+    const nombre = event.chatDisplayName
+      ? { texto: event.chatDisplayName, rango: event.chatDisplayNameRango ?? null, marca: event.chatDisplayNameMarca ?? null }
+      : this.nombreDelNumero(pn);
+    await this.deps.core.postHistory({
+      ...event,
+      chatAlternateJid: pn,
+      chatDisplayName: nombre?.texto ?? null,
+      chatDisplayNameRango: nombre?.rango ?? null,
+      chatDisplayNameMarca: nombre?.marca ?? null,
+    });
   }
 
   private async processClaimed(item: QueueItem): Promise<Outcome> {

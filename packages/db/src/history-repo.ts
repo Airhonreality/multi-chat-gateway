@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm"
 import { phoneJidOfE164 } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
-import { nombreRealWhatsapp } from "./nombre-whatsapp";
+import { asignacionesNombre, nombreCandidato } from "./nombre-whatsapp";
 
 /*
  * Repositorio de historial (docs/08-plan-historial-completo.md, §3.3, §3.4, §13.3).
@@ -59,6 +59,9 @@ export interface HistoryChatInput {
   chatJid: string;
   chatKind: "individual" | "group";
   chatDisplayName: string | null;
+  /** Rango (DP2) y marca del nombre de chat (unidad 2b). Sin ellos, el nombre cuenta como 0. */
+  chatDisplayNameRango?: number | null;
+  chatDisplayNameMarca?: number | null;
 }
 
 /** Edición o eliminación de un mensaje ya existente, identificado por su id de WhatsApp. */
@@ -142,6 +145,15 @@ export class DrizzleHistoryRepository {
    * Actualiza el nombre y el tipo de chat si cambian. No toca automode ni la bandeja.
    */
   async ensureConversation(input: HistoryChatInput): Promise<{ id: string; created: boolean }> {
+    const nombre = nombreCandidato(input.chatDisplayName, input.chatDisplayNameRango, input.chatDisplayNameMarca);
+    const sustitucion =
+      nombre === null
+        ? null
+        : asignacionesNombre(nombre, {
+            texto: schema.conversations.chatDisplayName,
+            rango: schema.conversations.chatDisplayNameRango,
+            marca: schema.conversations.chatDisplayNameMarca,
+          });
     return withTenant(this.db, input.organizationId, async (tx) => {
       const inserted = await tx
         .insert(schema.conversations)
@@ -152,7 +164,9 @@ export class DrizzleHistoryRepository {
           contactId: input.contactId,
           chatJid: input.chatJid,
           chatKind: input.chatKind,
-          chatDisplayName: nombreRealWhatsapp(input.chatDisplayName),
+          chatDisplayName: nombre?.texto ?? null,
+          chatDisplayNameRango: nombre?.rango ?? null,
+          chatDisplayNameMarca: nombre?.marca ?? null,
         })
         .onConflictDoNothing()
         .returning({ id: schema.conversations.id });
@@ -175,7 +189,13 @@ export class DrizzleHistoryRepository {
           .set({
             chatJid: input.chatJid,
             chatKind: input.chatKind,
-            chatDisplayName: sql`coalesce(${nombreRealWhatsapp(input.chatDisplayName)}, ${schema.conversations.chatDisplayName})`,
+            ...(sustitucion === null
+              ? {}
+              : {
+                  chatDisplayName: sustitucion.texto,
+                  chatDisplayNameRango: sustitucion.rango,
+                  chatDisplayNameMarca: sustitucion.marca,
+                }),
           })
           .where(eq(schema.conversations.id, id));
       }

@@ -9,11 +9,22 @@ export function marcaDe(occurredAt: string | Date): number {
 }
 
 /**
- * Nombre que trae un mensaje entrante: su pushName (rango 1), con la marca del mensaje. Null si no es nombre real.
+ * Nombre que trae un mensaje entrante (unidad 2c). El gateway envía el nombre ya resuelto con su rango y su marca (agenda o
+ * nombre de chat del mismo contacto, o su pushName). Sin rango ni marca, es su pushName (rango 1) con la marca del mensaje.
+ * Null si el texto no es nombre real.
  */
-export function nombreDeEntrante(contactDisplayName: string | null | undefined, occurredAt: string | Date): NombreGuardado | null {
-  if (!esNombreReal(contactDisplayName)) return null;
-  return { texto: (contactDisplayName ?? "").trim(), rango: RANGO_FUENTE.pushName, marca: marcaDe(occurredAt) };
+export function nombreDeEntrante(entrante: {
+  contactDisplayName: string | null | undefined;
+  contactDisplayNameRango?: number | null | undefined;
+  contactDisplayNameMarca?: number | null | undefined;
+  occurredAt: string | Date;
+}): NombreGuardado | null {
+  if (!esNombreReal(entrante.contactDisplayName)) return null;
+  return {
+    texto: (entrante.contactDisplayName ?? "").trim(),
+    rango: entrante.contactDisplayNameRango ?? RANGO_FUENTE.pushName,
+    marca: entrante.contactDisplayNameMarca ?? marcaDe(entrante.occurredAt),
+  };
 }
 
 /**

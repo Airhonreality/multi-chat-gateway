@@ -232,6 +232,13 @@ export const InboundEventV1 = z.object({
    */
   alternateContactId: z.string().min(1).nullable().optional(),
   contactDisplayName: z.string().nullable(),
+  /**
+   * Rango de `contactDisplayName` (DP2, unidad 2c): 3 agenda, 2 nombre de chat, 1 pushName, 0 heredado sin rango. El gateway
+   * lo envía con el nombre que gana entre el pushName del mensaje y lo que ya guarda del contacto. Ausente o null: 1 (pushName).
+   */
+  contactDisplayNameRango: z.number().int().min(0).max(3).nullable().optional(),
+  /** Marca de `contactDisplayName`, en ms desde la época. Ausente o null: la marca de `occurredAt` (tiempo del mensaje). */
+  contactDisplayNameMarca: z.number().int().nonnegative().nullable().optional(),
   occurredAt: ISODateTime,
   direction: z.literal("inbound"),
   content: z.discriminatedUnion("type", [

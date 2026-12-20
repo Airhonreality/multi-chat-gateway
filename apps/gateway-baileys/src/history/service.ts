@@ -651,8 +651,11 @@ export class HistoryService {
     return resolverNombre(observaciones);
   }
 
-  /** Nombre que la tienda guarda para un número (agenda o pushName), con su rango y su marca. */
-  private nombreDelNumero(jid: string): NombreResuelto | null {
+  /**
+   * Nombre real que la tienda guarda para un JID (agenda o pushName del historial), con su rango y su marca (DP2). Lo usan
+   * el camino en vivo (mensaje entrante de un contacto conocido) y el historial (un @lid con número conocido). Null si no hay.
+   */
+  nombreGuardado(jid: string): NombreResuelto | null {
     const observacion = this.nombreDeNombres(jid);
     return observacion ? resolverNombre([observacion]) : null;
   }
@@ -1130,7 +1133,7 @@ export class HistoryService {
     // Un @lid sin nombre propio toma el que el número tiene en el almacén de nombres (agenda o pushName), con su rango y marca.
     const nombre = event.chatDisplayName
       ? { texto: event.chatDisplayName, rango: event.chatDisplayNameRango ?? null, marca: event.chatDisplayNameMarca ?? null }
-      : this.nombreDelNumero(pn);
+      : this.nombreGuardado(pn);
     await this.deps.core.postHistory({
       ...event,
       chatAlternateJid: pn,

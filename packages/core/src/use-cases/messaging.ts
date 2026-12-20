@@ -339,7 +339,7 @@ async function planIngestInTx(
 
   if (!conversation) {
     const contactId = deps.ids.next();
-    const nombreEntrante = nombreDeEntrante(event.contactDisplayName, event.occurredAt);
+    const nombreEntrante = nombreDeEntrante(event);
     await tx.contacts.upsert({
       id: contactId,
       organizationId,
@@ -378,10 +378,10 @@ async function planIngestInTx(
     await tx.conversations.save(conversation);
     if (routedPhone) await saveLidAlias(tx, event, contactId, now);
   }
-  // Conversación existente (p. ej. la que creó el historial): el teléfono y el pushName completan el contacto.
+  // Conversación existente (p. ej. la que creó el historial): el teléfono y el nombre en vivo completan el contacto (DP2).
   await completeContactFromInbound(tx, organizationId, conversation.contactId, {
     phoneE164: phoneE164OfJid(routedPhone ?? event.externalContactId),
-    nombre: nombreDeEntrante(event.contactDisplayName, event.occurredAt),
+    nombre: nombreDeEntrante(event),
   }, now);
 
   let reserved: { lastSeq: number; version: number } | null = null;

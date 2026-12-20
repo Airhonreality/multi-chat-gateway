@@ -9,6 +9,7 @@ import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
 import { cuentaComoDesconexion } from "./history/rate-guard";
 import { esNombreReal } from "@agency/core/src/identity";
+import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
 type AckResult = GatewayAckBody["result"];
 
@@ -106,6 +107,7 @@ export class Gateway {
   /** Texto entrante en tiempo real: InboundEventV1 (dispara el flujo normal del núcleo). */
   private async toEvent(message: IncomingMessage): Promise<InboundEventV1> {
     const alternateContactId = await this.phoneJidOfLid(message.jid);
+    const nombre = this.nombreDelEntrante(message, alternateContactId);
     return {
       schemaVersion: 1,
       organizationId: this.config.organizationId,
@@ -115,11 +117,40 @@ export class Gateway {
       providerMessageId: message.id,
       externalContactId: message.jid,
       ...(alternateContactId ? { alternateContactId } : {}),
-      contactDisplayName: esNombreReal(message.pushName) ? (message.pushName ?? null) : null,
+      contactDisplayName: nombre?.texto ?? null,
+      ...(nombre ? { contactDisplayNameRango: nombre.rango, contactDisplayNameMarca: nombre.marca } : {}),
       occurredAt: new Date(message.timestamp * 1000).toISOString(),
       direction: "inbound",
       content: { type: "text", text: message.text },
     };
+  }
+
+  /**
+   * Nombre que el evento lleva al núcleo (DP2, unidad 2c): el que gana entre el pushName del mensaje (rango 1, con la marca
+   * del propio mensaje) y lo que la tienda del gateway guarda del contacto (agenda o pushName del historial), con su rango y
+   * su marca. Es la misma regla que el núcleo: gana el rango mayor y, con el mismo rango, la marca más reciente. Sin nombre
+   * real, null.
+   */
+  private nombreDelEntrante(message: IncomingMessage, alternateContactId: string | null): NombreResuelto | null {
+    const observaciones: ObservacionNombre[] = [];
+    if (esNombreReal(message.pushName)) {
+      observaciones.push({ id: message.jid, texto: message.pushName ?? "", fuente: "pushName", marca: message.timestamp * 1000 });
+    }
+    const jids = new Set([message.jid, ...(alternateContactId ? [alternateContactId] : [])]);
+    for (const jid of jids) {
+      let guardado: NombreResuelto | null = null;
+      try {
+        guardado = this.history.nombreGuardado(jid);
+      } catch (error) {
+        // Sin el nombre guardado el mensaje sale igual, con su pushName: una lectura fallida no puede perder el mensaje.
+        this.logger.warn({ error: String(error) }, "gateway.stored_name_failed");
+      }
+      // Un nombre guardado sin rango (heredado, 0) no se envía: el evento solo lleva nombres con rango (agenda, chat o pushName).
+      if (guardado && guardado.rango >= RANGO_FUENTE.pushName) {
+        observaciones.push({ id: jid, texto: guardado.texto, fuente: guardado.fuente, marca: guardado.marca, rango: guardado.rango });
+      }
+    }
+    return resolverNombre(observaciones);
   }
 
   /**

@@ -133,3 +133,36 @@ describe("contracts: AI schemas", () => {
     expect(j.verdict).toBe("approve");
   });
 });
+
+describe("contracts: InboundEventV1 con nombre en vivo resuelto (unidad 2c, DP2)", () => {
+  const base = {
+    schemaVersion: 1,
+    organizationId: "00000000-0000-4000-8000-000000000001",
+    channelId: "00000000-0000-4000-8000-000000000002",
+    provider: "baileys-gateway",
+    providerEventId: "evt-2c",
+    providerMessageId: "msg-2c",
+    externalContactId: "5215512345678@s.whatsapp.net",
+    contactDisplayName: "Ana agenda",
+    occurredAt: "2026-12-18T09:00:00.000Z",
+    direction: "inbound",
+    content: { type: "text", text: "Hola" },
+  };
+
+  it("acepta y conserva el rango y la marca del nombre en vivo", () => {
+    const ev = InboundEventV1.parse({ ...base, contactDisplayNameRango: 3, contactDisplayNameMarca: 1_750_000_000_000 });
+    expect(ev.contactDisplayNameRango).toBe(3);
+    expect(ev.contactDisplayNameMarca).toBe(1_750_000_000_000);
+  });
+
+  it("sigue aceptando un evento sin rango ni marca (los anteriores a la unidad 2c)", () => {
+    const ev = InboundEventV1.parse(base);
+    expect(ev.contactDisplayNameRango).toBeUndefined();
+    expect(ev.contactDisplayNameMarca).toBeUndefined();
+  });
+
+  it("rechaza un rango fuera de 0 a 3 y una marca negativa", () => {
+    expect(() => InboundEventV1.parse({ ...base, contactDisplayNameRango: 4 })).toThrow();
+    expect(() => InboundEventV1.parse({ ...base, contactDisplayNameMarca: -1 })).toThrow();
+  });
+});

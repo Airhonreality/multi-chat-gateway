@@ -170,7 +170,8 @@ describe("entrada en vivo: el nombre del contacto no es un handle", () => {
       client as unknown as BaileysClient,
       core as never,
       {} as never,
-      {} as never,
+      // Historial sin nombres guardados: el nombre del evento lo decide el pushName (unidad 2c).
+      { nombreGuardado: () => null } as never,
     );
     const onMessage = client.handlers.onMessage as (m: IncomingMessage) => void;
     const mensaje = (id: string, pushName: string): IncomingMessage => ({

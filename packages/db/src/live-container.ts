@@ -257,9 +257,7 @@ export class LiveContainer implements ApplicationPorts {
     this.historyRepo = createHistoryRepository(client.db, { clock: this.clock, ids: this.ids });
     this.mediaObjects = new DrizzleMediaObjects(createHistoryRepository(client.db, { clock: this.clock, ids: this.ids }));
     this.voiceNotes = new DrizzleVoiceNoteQueue(client.db);
-    this.uow = {
-      run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db, options.ids), tx as Db))),
-    };
+    this.uow = crearUnidadDeTrabajo(client, options.ids);
 
     const simulated = {
       capabilities: CHANNELS[0]!.capabilities as ChannelCapabilities,
@@ -438,6 +436,16 @@ export class LiveContainer implements ApplicationPorts {
     }
     return conflicts;
   }
+}
+
+/**
+ * Unidad de trabajo sobre una base: cada `run` abre una transacción y da repositorios ligados a ella. Es la única vía de
+ * escritura de los casos de uso (R6): el contenedor en vivo y las etapas de mantenimiento la usan igual.
+ */
+export function crearUnidadDeTrabajo(client: DbClient, ids?: IdGenerator): UnitOfWork<TxRepos> {
+  return {
+    run: (fn) => client.db.transaction((tx) => fn(toTxRepos(createRepositories(tx as Db, ids), tx as Db))),
+  };
 }
 
 /** Repositorios que ven los casos de uso dentro de una unidad de trabajo (ver TxRepos en core). */

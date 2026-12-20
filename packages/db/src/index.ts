@@ -22,3 +22,5 @@ export * from "./media-objects-port";
 export * from "./voice-note-queue";
 export * from "./nombre-whatsapp";
 export * from "./ultimo-mensaje";
+export * from "./invariantes-historial";
+export * from "./reparacion-orden-historial";

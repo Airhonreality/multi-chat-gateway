@@ -189,6 +189,53 @@ describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D
     });
   });
 
+  /** Hace que la ingesta de un evento concreto lance `error`; el resto de eventos siguen su curso normal. */
+  function ingestaQueFallaCon(providerMessageId: string, error: unknown): void {
+    const original = enRuta.ports!;
+    enRuta.ports = {
+      ...original,
+      ingestHistoryEvent: async (entrada) => {
+        if (entrada.event.providerMessageId === providerMessageId) throw error;
+        return original.ingestHistoryEvent(entrada);
+      },
+    };
+  }
+
+  it("un evento con error no transitorio: el lote responde 200, el resto se ingiere y el fallido sale con ok:false y code INTERNAL (D102)", async () => {
+    const lineas = capturarLog();
+    ingestaQueFallaCon("X-MID", new TypeError("mensaje que siempre falla"));
+    const lote = [
+      evento(orgId, channelId, { providerMessageId: "A-10", occurredAt: "2026-12-18T10:00:00.000Z" }),
+      evento(orgId, channelId, { providerMessageId: "X-MID", occurredAt: "2026-12-18T09:30:00.000Z" }),
+      evento(orgId, channelId, { chatJid: CHAT_B, senderJid: CHAT_B, providerMessageId: "B-1", occurredAt: "2026-12-18T08:00:00.000Z" }),
+    ];
+
+    const res = await postLote(lote);
+
+    expect(res.status).toBe(200);
+    const cuerpo = (await res.json()) as { results: Array<{ providerMessageId: string; ok: boolean; code?: string }> };
+    expect(cuerpo.results.find((r) => r.providerMessageId === "X-MID")).toMatchObject({ ok: false, code: "INTERNAL" });
+    expect(cuerpo.results.filter((r) => r.providerMessageId !== "X-MID").every((r) => r.ok)).toBe(true);
+    expect(await ordenDelChat(CHAT_A)).toEqual(["A-10"]);
+    expect(await ordenDelChat(CHAT_B)).toEqual(["B-1"]);
+    expect(lineas.find((l) => l.msg === "history.event.failed")).toMatchObject({ providerMessageId: "X-MID", error: "TypeError" });
+  });
+
+  it("el cierre sigue cerrando los chats ingeridos aunque otro evento del mismo chat falle", async () => {
+    ingestaQueFallaCon("X-MID", new TypeError("mensaje que siempre falla"));
+    // Llegan P-10, luego el que falla y luego P-09: el cierre debe dejar P-09 antes que P-10.
+    const lote = [
+      evento(orgId, channelId, { providerMessageId: "P-10", occurredAt: "2026-12-18T10:00:00.000Z" }),
+      evento(orgId, channelId, { providerMessageId: "X-MID", occurredAt: "2026-12-18T09:30:00.000Z" }),
+      evento(orgId, channelId, { providerMessageId: "P-09", occurredAt: "2026-12-18T09:00:00.000Z" }),
+    ];
+
+    const res = await postLote(lote);
+
+    expect(res.status).toBe(200);
+    expect(await ordenDelChat(CHAT_A)).toEqual(["P-09", "P-10"]);
+  });
+
   /** Captura las líneas del logger de la prueba (ya redactadas, con `msg` y los campos). */
   function capturarLog(): Array<Record<string, unknown>> {
     const lineas: Array<Record<string, unknown>> = [];

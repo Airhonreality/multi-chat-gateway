@@ -2,6 +2,8 @@ import { z } from "zod";
 import { HistoryEventV2 } from "@agency/contracts";
 import { historyError } from "@/lib/history/responses";
 import { parseBody, withGatewayHistory } from "@/lib/history/gateway-route";
+import { esErrorTransitorio } from "@/lib/history/errores-transitorios";
+import type { HistoryIngestResult } from "@/lib/history/ports";
 import { logger } from "@/lib/log/logger";
 
 /** Lote máximo de eventos por petición. El gateway trocea por encima de este tamaño. */
@@ -16,6 +18,9 @@ const HistoryEventBatch = z.object({
  * Autenticación HMAC del gateway. Cada evento debe ser de la organización y canal del gateway; si
  * alguno no lo es, se rechaza el lote entero (403). Respuesta por evento: `ok`, `duplicate`, `skipped` (estado
  * de WhatsApp aceptado sin crear nada) o `code`. Tras ingerir, cierra el lote: reordena cada chat que tocó (D97).
+ * Fallos (D102): un evento con fallo no transitorio queda `ok: false` con `code: "INTERNAL"` y no afecta al resto; un
+ * fallo transitorio de base o red responde 503 para el lote (ver errores-transitorios.ts). Límite conocido: un evento
+ * que no cumple el esquema rechaza el lote entero (400); se mide en F4.
  * El tiempo real sigue usando `/api/webhooks/baileys-gateway` (InboundEventV1).
  */
 export async function POST(request: Request): Promise<Response> {
@@ -30,7 +35,20 @@ export async function POST(request: Request): Promise<Response> {
     // Conversaciones que toca el lote: al cierre se reordenan una vez por chat (etapa g, D97).
     const conversaciones = new Set<string>();
     for (const event of parsed.events) {
-      const result = await ports.ingestHistoryEvent({ organizationId, channelId, event });
+      let result: HistoryIngestResult;
+      try {
+        result = await ports.ingestHistoryEvent({ organizationId, channelId, event });
+      } catch (error) {
+        // Fallo transitorio (base o red caídas): el lote entero responde 503 y el gateway lo reintenta sin gastar intento.
+        if (esErrorTransitorio(error)) throw error;
+        // Fallo determinista de este evento (D102): solo él queda rechazado. El resto del lote se ingiere y se cierra.
+        logger.error("history.event.failed", {
+          providerMessageId: event.providerMessageId,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        results.push({ providerMessageId: event.providerMessageId, ok: false, code: "INTERNAL" });
+        continue;
+      }
       if (result.ok && result.conversationId) conversaciones.add(result.conversationId);
       results.push(
         result.ok

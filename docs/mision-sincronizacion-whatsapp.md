@@ -313,3 +313,11 @@ Causa del desfase de (d) y (e): el proceso web arrancó a las 09:43:59 y ejecuta
 - **A2:** escritura de correcciones en la base viva.
 - **A3:** envío de mensajes desde el teléfono y la cuenta propia durante R4 (D7).
 Todo lo demás lo decide el director. La captura de primera conexión se mantiene abierta.
+
+### Estado 2026-12-20 12:40
+
+- U1 hecha (proceso 2871820 y bucle del gateway).
+- U2b hecha (C1 IGUALES).
+- U6a hecha (503 corregido).
+- U6 en curso (cola 115 y bajando).
+- Pendiente: cola a 0; R1 a R3 sobre la copia; U4 y U5, diseño de la resincronización de apagón; R4 con el número de prueba (requiere que el usuario envíe desde su teléfono); R7 a 48 horas.

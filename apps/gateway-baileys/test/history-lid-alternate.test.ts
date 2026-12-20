@@ -61,7 +61,7 @@ describe("historial: nombre de un chat @lid con número conocido", () => {
   it("sin nombre de chat, el evento toma el nombre que el número tiene en la agenda", async () => {
     const h = makeHarness();
     h.net.resolvePn.mockResolvedValue(PN);
-    h.service.captureContacts([{ jid: PN, name: "Ana agenda", source: "address_book" }]);
+    h.service.captureContacts([{ jid: PN, name: "Ana agenda", source: "address_book", marca: 1_750_000_000_000 }]);
     h.service.captureSync(
       syncBatch({ messages: [waMessage({ id: "H5", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: null }] }),
     );
@@ -73,7 +73,7 @@ describe("historial: nombre de un chat @lid con número conocido", () => {
   it("el nombre propio del chat @lid no se sustituye por el del número", async () => {
     const h = makeHarness();
     h.net.resolvePn.mockResolvedValue(PN);
-    h.service.captureContacts([{ jid: PN, name: "Ana agenda", source: "address_book" }]);
+    h.service.captureContacts([{ jid: PN, name: "Ana agenda", source: "address_book", marca: 1_750_000_000_000 }]);
     h.service.captureSync(
       syncBatch({ messages: [waMessage({ id: "H6", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana chat" }] }),
     );

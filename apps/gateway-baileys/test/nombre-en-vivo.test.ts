@@ -53,7 +53,7 @@ function primerEvento(core: { postInbound: { mock: { calls: unknown[][] } } }): 
 describe("camino en vivo: el nombre del evento lleva su rango y su marca (DP2, unidad 2c)", () => {
   it("(a) un contacto que el gateway conoce como agenda lleva el nombre de agenda con rango 3", async () => {
     const h = makeHarness();
-    h.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }]);
+    h.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book", marca: RELOJ }]);
     const { core, onMessage } = setup(h.service);
 
     onMessage(mensaje());
@@ -66,7 +66,7 @@ describe("camino en vivo: el nombre del evento lleva su rango y su marca (DP2, u
 
   it("(a2) un @lid cuyo número tiene nombre de agenda lleva ese nombre y su alias", async () => {
     const h = makeHarness();
-    h.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }]);
+    h.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book", marca: RELOJ }]);
     const { core, onMessage } = setup(h.service, async () => CONTACT);
 
     onMessage(mensaje({ jid: LID, id: "W2" }));
@@ -83,7 +83,8 @@ describe("camino en vivo: el nombre del evento lleva su rango y su marca (DP2, u
   it("(a3) entre dos nombres de rango 1 gana la marca más reciente: aquí, la de la tienda, posterior al mensaje", async () => {
     const h = makeHarness();
     h.setNow(MARCA_MENSAJE + 60_000);
-    h.service.captureContacts([{ jid: CONTACT, name: "Ana notify", source: "push_name" }]);
+    // La marca es la hora de recepción del contacto (D64), pasada de forma explícita: el reloj de la tienda no la fija.
+    h.service.captureContacts([{ jid: CONTACT, name: "Ana notify", source: "push_name", marca: MARCA_MENSAJE + 60_000 }]);
     const { core, onMessage } = setup(h.service);
 
     onMessage(mensaje());
@@ -98,7 +99,7 @@ describe("camino en vivo: el nombre del evento lleva su rango y su marca (DP2, u
 
   it("(a4) entre dos nombres de rango 1 gana el pushName del mensaje si es más reciente que el de la tienda", async () => {
     const h = makeHarness(); // reloj RELOJ, anterior a la marca del mensaje
-    h.service.captureContacts([{ jid: CONTACT, name: "Ana notify", source: "push_name" }]);
+    h.service.captureContacts([{ jid: CONTACT, name: "Ana notify", source: "push_name", marca: RELOJ }]);
     const { core, onMessage } = setup(h.service);
 
     onMessage(mensaje());

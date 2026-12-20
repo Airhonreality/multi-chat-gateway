@@ -325,16 +325,31 @@ export class HistoryService {
   /*  Captura                                                            */
   /* ------------------------------------------------------------------ */
 
-  /** Nombres de contacto (agenda o pushName). Guardan el nombre por JID; no crean chats ni disparan backfill. */
+  /**
+   * Nombres de contacto (agenda o pushName). Guardan el nombre por JID con la marca de cada entrada (DP2); el reloj de la
+   * tienda solo fija updated_at. No crean chats ni disparan backfill.
+   */
   captureContacts(names: readonly ContactName[]): void {
     if (names.length === 0) return;
     this.store.upsertNames(names, this.now());
   }
 
+  /**
+   * Nombres de un lote. Si la tienda falla al guardarlos, el lote sigue (sus mensajes no dependen de los nombres) y queda
+   * un aviso en el log (D69, alcance 3).
+   */
+  private capturarNombresDelLote(names: readonly ContactName[]): void {
+    try {
+      this.captureContacts(names);
+    } catch (error) {
+      this.deps.logger.warn({ contactos: names.length, error: errorMessage(error) }, "history.names_store_failed");
+    }
+  }
+
   /** Lote de `messaging-history.set`. */
   captureSync(batch: HistoryBatch): void {
     const isOnDemand = batch.syncType === SYNC_TYPE_ON_DEMAND;
-    this.captureContacts(batch.contacts ?? []);
+    this.capturarNombresDelLote(batch.contacts ?? []);
     // Diagnóstico: qué trae cada lote (tipo, cobertura de chats, mensajes y si es el último).
     this.deps.logger.info(
       {
@@ -392,6 +407,8 @@ export class HistoryService {
   /** Mensaje en tiempo real que no es texto entrante (salientes y medios). */
   captureRealtime(message: WAMessage): void {
     this.deliverResend(message);
+    // Sin hora válida el evento lleva la hora de recepción (mapper, D69): queda un aviso con el id para revisarlo.
+    if (messageSeconds(message) === null) this.deps.logger.warn({ messageId: message.key.id }, "history.hora_invalida_en_vivo");
     this.enqueueMessage(message, "realtime");
   }
 
@@ -424,8 +441,29 @@ export class HistoryService {
     const result = mapWAMessage(message, this.mapContext("realtime"));
     if (result.status === "skipped") return;
     const { event, variant } = result;
-    this.guardarNombreDeChatDelEvento(event.chatJid, event.chatKind as ChatKind, event);
+    this.guardarNombreDeChatSeguro(event.chatJid, event.chatKind as ChatKind, event);
     this.anchorCursor(message, event.chatJid, variant);
+  }
+
+  /** Incidencias de hora inválida en historial (mensajes no importados), acumuladas en la tienda (D69). */
+  incidenciasHoraInvalida(): number {
+    return Number(this.store.getMeta("incidencias_hora_invalida") ?? "0");
+  }
+
+  /** Mensaje de historial sin hora válida: no se importa, suma una incidencia y deja aviso con su id (D69). */
+  private contarHoraInvalida(message: WAMessage): void {
+    const total = this.incidenciasHoraInvalida() + 1;
+    this.store.setMeta("incidencias_hora_invalida", String(total));
+    this.deps.logger.warn({ messageId: message.key.id, incidenciasHoraInvalida: total }, "history.hora_invalida");
+  }
+
+  /** Guarda el nombre de chat del evento. Si la tienda falla, el mensaje sigue su curso y queda un aviso (D69, alcance 3). */
+  private guardarNombreDeChatSeguro(jid: string, kind: ChatKind, event: HistoryEventV2): void {
+    try {
+      this.guardarNombreDeChatDelEvento(jid, kind, event);
+    } catch (error) {
+      this.deps.logger.warn({ messageId: event.providerMessageId, error: errorMessage(error) }, "history.chat_name_store_failed");
+    }
   }
 
   private mapContext(origin: "history" | "realtime"): MapContext {
@@ -433,6 +471,7 @@ export class HistoryService {
       organizationId: this.deps.organizationId,
       channelId: this.deps.channelId,
       origin,
+      recepcionMs: this.now(),
       chatName: (jid, marcaEvento) => this.nombreDeChat(jid, marcaEvento ?? this.now()),
     };
   }
@@ -443,7 +482,9 @@ export class HistoryService {
    */
   private anchorCursor(message: WAMessage, jid: string, variant: string): void {
     const seconds = messageSeconds(message);
-    if (variant === "msg" && seconds > 0 && !message.key.fromMe) {
+    // Sin hora válida el mensaje no ancla el cursor ni marca el más reciente (D69).
+    if (seconds === null) return;
+    if (variant === "msg" && !message.key.fromMe) {
       const key = message.key;
       const keyJson = JSON.stringify({
         remoteJid: key.remoteJid,
@@ -454,7 +495,7 @@ export class HistoryService {
       this.store.advanceCursor(jid, keyJson, seconds);
       this.enqueueBackfillIfPending(jid);
     }
-    if (variant === "msg" && seconds > 0) this.store.advanceNewest(jid, seconds);
+    if (variant === "msg") this.store.advanceNewest(jid, seconds);
   }
 
   /**
@@ -463,11 +504,14 @@ export class HistoryService {
    */
   private enqueueMessage(message: WAMessage, origin: "history" | "realtime"): boolean {
     const result = mapWAMessage(message, this.mapContext(origin));
-    if (result.status === "skipped") return false;
+    if (result.status === "skipped") {
+      if (result.reason === "hora_invalida") this.contarHoraInvalida(message);
+      return false;
+    }
 
     const { event, variant, needsMedia } = result;
     const jid = event.chatJid;
-    this.guardarNombreDeChatDelEvento(jid, event.chatKind as ChatKind, event);
+    this.guardarNombreDeChatSeguro(jid, event.chatKind as ChatKind, event);
     this.anchorCursor(message, jid, variant);
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
@@ -607,14 +651,18 @@ export class HistoryService {
     // ancla entrante, grupo B), la respuesta puede traer solo mensajes propios: el avance usa el más antiguo de
     // cualquier dirección. Si no avanza, el chat se cierra igual (sin bucles).
     const cursorPropio = (JSON.parse(chat.oldestKey) as WAMessageKey).fromMe === true;
-    const avanzables = messages.filter((m) => messageSeconds(m) > 0 && (cursorPropio || !m.key.fromMe));
+    // Solo mueven el cursor los mensajes con hora válida (D69): sin hora no tienen posición en el historial.
+    const avanzables = messages.flatMap((m) => {
+      const segundos = messageSeconds(m);
+      return segundos !== null && (cursorPropio || !m.key.fromMe) ? [{ mensaje: m, segundos }] : [];
+    });
     if (avanzables.length > 0) {
-      const oldest = avanzables.reduce((a, b) => (messageSeconds(b) < messageSeconds(a) ? b : a));
-      const seconds = messageSeconds(oldest);
+      const oldest = avanzables.reduce((a, b) => (b.segundos < a.segundos ? b : a));
+      const { mensaje, segundos } = oldest;
       store.advanceCursor(
         chatJid,
-        JSON.stringify({ remoteJid: oldest.key.remoteJid, fromMe: oldest.key.fromMe ?? false, id: oldest.key.id, participant: oldest.key.participant ?? undefined }),
-        seconds,
+        JSON.stringify({ remoteJid: mensaje.key.remoteJid, fromMe: mensaje.key.fromMe ?? false, id: mensaje.key.id, participant: mensaje.key.participant ?? undefined }),
+        segundos,
       );
     }
     const after = store.getChat(chatJid);
@@ -759,7 +807,7 @@ export class HistoryService {
       return;
     }
 
-    const seconds = messages.map(messageSeconds).filter((s) => s > 0);
+    const seconds = messages.map(messageSeconds).filter((s): s is number => s !== null);
     const oldestTs = seconds.length > 0 ? Math.min(...seconds) : null;
     const newestTs = seconds.length > 0 ? Math.max(...seconds) : null;
     this.deps.logger.info(
@@ -1040,11 +1088,11 @@ export class HistoryService {
     );
   }
 
-  /** True si el mensaje es más antiguo que la ventana de retención (0 = regla desactivada o timestamp desconocido). */
+  /** True si el mensaje es más antiguo que la ventana de retención (regla desactivada o timestamp desconocido: false). */
   private beyondMediaRetention(raw: WAMessage): boolean {
     const retentionMs = this.deps.config.mediaRetentionMs;
     const seconds = messageSeconds(raw);
-    if (retentionMs <= 0 || seconds <= 0) return false;
+    if (retentionMs <= 0 || seconds === null) return false;
     return this.now() - seconds * 1000 > retentionMs;
   }
 

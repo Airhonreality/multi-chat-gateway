@@ -16,6 +16,7 @@ import type { CaptureSource, CredsLike } from "./raw-capture";
 import { InfraError } from "./protocol";
 import { resolveSendJid } from "./history/identity";
 import { contactNamesOf, type ContactName } from "./history/contact-names";
+import { segundosDeMensaje } from "./message-time";
 import { SessionVault } from "./vault";
 import { resolveSyncMarker } from "./sync-marker";
 import { promises as fs } from "node:fs";
@@ -24,7 +25,8 @@ export interface IncomingMessage {
   jid: string;
   text: string;
   id: string;
-  timestamp: number;
+  /** Segundos del mensaje en WhatsApp; null si no trae una hora válida (el gateway usa la de recepción y avisa, D69). */
+  timestamp: number | null;
   pushName: string | null;
   fromMe: boolean;
 }
@@ -83,8 +85,8 @@ export function esEstado(jid: string | null | undefined): boolean {
   return typeof jid === "string" && (jid === "status@broadcast" || jid.endsWith("@broadcast"));
 }
 
-/** Convierte un WAMessage entrante de texto; null si es saliente o no es texto plano. */
-function toIncomingText(message: WAMessage): IncomingMessage | null {
+/** Convierte un WAMessage entrante de texto; null si es saliente o no es texto plano. La hora pasa por el conversor único. */
+export function toIncomingText(message: WAMessage): IncomingMessage | null {
   if (message.key.fromMe) return null;
   const text = messageText(message);
   if (!text) return null;
@@ -92,7 +94,7 @@ function toIncomingText(message: WAMessage): IncomingMessage | null {
     jid: message.key.remoteJid ?? "",
     text,
     id: message.key.id ?? "",
-    timestamp: typeof message.messageTimestamp === "number" ? message.messageTimestamp : 0,
+    timestamp: segundosDeMensaje(message.messageTimestamp),
     pushName: message.pushName ?? null,
     fromMe: false,
   };
@@ -144,6 +146,8 @@ export class BaileysClient {
     private readonly syncFullHistory = true,
     /** true si el almacén de historial del gateway está vacío: fuerza la sincronización completa al reconectar. */
     private readonly historyEmpty: () => boolean = () => false,
+    /** Reloj de recepción (ms): marca de los nombres de contacto, que no traen tiempo propio (D64). Inyectable en pruebas. */
+    private readonly ahora: () => number = () => Date.now(),
   ) {}
 
   get qrCode(): string {
@@ -270,7 +274,7 @@ export class BaileysClient {
       }
     });
     sock.ev.on("contacts.upsert", (contacts) => {
-      const names = contactNamesOf(contacts);
+      const names = contactNamesOf(contacts, this.ahora());
       if (names.length > 0) this.handlers.onContacts?.(names);
     });
     sock.ev.on("messaging-history.set", (set) => {
@@ -278,7 +282,7 @@ export class BaileysClient {
         syncType: set.syncType ?? null,
         isLatest: set.isLatest ?? false,
         chats: (set.chats ?? []).flatMap((chat) => (chat.id ? [{ id: chat.id, name: chat.name ?? null }] : [])),
-        contacts: contactNamesOf(set.contacts ?? []),
+        contacts: contactNamesOf(set.contacts ?? [], this.ahora()),
         messages: set.messages ?? [],
         peerDataRequestSessionId: set.peerDataRequestSessionId ?? null,
       });

@@ -26,6 +26,8 @@ export class Gateway {
     public readonly core: CoreClient,
     public readonly vault: SessionVault,
     public readonly history: HistoryService,
+    /** Reloj de recepción (ms): hora de un mensaje entrante que WhatsApp no trae válida (D69). Inyectable en pruebas. */
+    private readonly ahora: () => number = () => Date.now(),
   ) {
     this.wireHandlers();
   }
@@ -107,7 +109,8 @@ export class Gateway {
   /** Texto entrante en tiempo real: InboundEventV1 (dispara el flujo normal del núcleo). */
   private async toEvent(message: IncomingMessage): Promise<InboundEventV1> {
     const alternateContactId = await this.phoneJidOfLid(message.jid);
-    const nombre = this.nombreDelEntrante(message, alternateContactId);
+    const marca = this.marcaDelEntrante(message);
+    const nombre = this.nombreDelEntrante(message, alternateContactId, marca);
     return {
       schemaVersion: 1,
       organizationId: this.config.organizationId,
@@ -119,22 +122,32 @@ export class Gateway {
       ...(alternateContactId ? { alternateContactId } : {}),
       contactDisplayName: nombre?.texto ?? null,
       ...(nombre ? { contactDisplayNameRango: nombre.rango, contactDisplayNameMarca: nombre.marca } : {}),
-      occurredAt: new Date(message.timestamp * 1000).toISOString(),
+      occurredAt: new Date(marca).toISOString(),
       direction: "inbound",
       content: { type: "text", text: message.text },
     };
   }
 
   /**
-   * Nombre que el evento lleva al núcleo (DP2, unidad 2c): el que gana entre el pushName del mensaje (rango 1, con la marca
-   * del propio mensaje) y lo que la tienda del gateway guarda del contacto (agenda o pushName del historial), con su rango y
-   * su marca. Es la misma regla que el núcleo: gana el rango mayor y, con el mismo rango, la marca más reciente. Sin nombre
-   * real, null.
+   * Marca del mensaje entrante en ms (D69): su hora en WhatsApp. Si WhatsApp no trae una hora válida, la hora de recepción
+   * del reloj del gateway, con un aviso con el id del mensaje. Nunca 1970.
    */
-  private nombreDelEntrante(message: IncomingMessage, alternateContactId: string | null): NombreResuelto | null {
+  private marcaDelEntrante(message: IncomingMessage): number {
+    if (message.timestamp !== null) return message.timestamp * 1000;
+    this.logger.warn({ messageId: message.id }, "gateway.hora_mensaje_invalida");
+    return this.ahora();
+  }
+
+  /**
+   * Nombre que el evento lleva al núcleo (DP2, unidad 2c): el que gana entre el pushName del mensaje (rango 1, con la marca
+   * del propio mensaje, `marca`) y lo que la tienda del gateway guarda del contacto (agenda o pushName del historial), con su
+   * rango y su marca. Es la misma regla que el núcleo: gana el rango mayor y, con el mismo rango, la marca más reciente. Sin
+   * nombre real, null.
+   */
+  private nombreDelEntrante(message: IncomingMessage, alternateContactId: string | null, marca: number): NombreResuelto | null {
     const observaciones: ObservacionNombre[] = [];
     if (esNombreReal(message.pushName)) {
-      observaciones.push({ id: message.jid, texto: message.pushName ?? "", fuente: "pushName", marca: message.timestamp * 1000 });
+      observaciones.push({ id: message.jid, texto: message.pushName ?? "", fuente: "pushName", marca });
     }
     const jids = new Set([message.jid, ...(alternateContactId ? [alternateContactId] : [])]);
     for (const jid of jids) {

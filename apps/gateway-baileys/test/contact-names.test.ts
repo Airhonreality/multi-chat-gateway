@@ -6,18 +6,27 @@ import type { BaileysClient, IncomingMessage } from "../src/socket";
 import { HistoryStore } from "../src/history/store";
 import { CONTACT, makeHarness, syncBatch, waMessage } from "./helpers";
 
+/**
+ * Momento de recepción de la prueba (unidad 2d, D64): la marca de un nombre que llega sin tiempo propio. Es el reloj por
+ * defecto de makeHarness.
+ */
+const RECIBIDO = 1_750_000_000_000;
+
 describe("contactNamesOf: nombres que emite Baileys", () => {
   it("prefiere el nombre de la agenda y cae al pushName; omite lo que no tiene nombre", () => {
     expect(
-      contactNamesOf([
-        { id: "5215512345678@s.whatsapp.net", name: "Ana agenda", notify: "Ana wa" },
-        { id: "123@lid", notify: "Beto" },
-        { id: "456@lid", name: "   ", notify: null },
-        { id: "789@lid" },
-      ]),
+      contactNamesOf(
+        [
+          { id: "5215512345678@s.whatsapp.net", name: "Ana agenda", notify: "Ana wa" },
+          { id: "123@lid", notify: "Beto" },
+          { id: "456@lid", name: "   ", notify: null },
+          { id: "789@lid" },
+        ],
+        RECIBIDO,
+      ),
     ).toEqual([
-      { jid: "5215512345678@s.whatsapp.net", name: "Ana agenda", source: "address_book" },
-      { jid: "123@lid", name: "Beto", source: "push_name" },
+      { jid: "5215512345678@s.whatsapp.net", name: "Ana agenda", source: "address_book", marca: RECIBIDO },
+      { jid: "123@lid", name: "Beto", source: "push_name", marca: RECIBIDO },
     ]);
   });
 });
@@ -25,39 +34,42 @@ describe("contactNamesOf: nombres que emite Baileys", () => {
 describe("contactNamesOf: la marca '(sin nombre)' no es nombre", () => {
   it("ni de agenda ni de pushName se emite como nombre", () => {
     expect(
-      contactNamesOf([
-        { id: "573126314409@s.whatsapp.net", name: "(sin nombre)" },
-        { id: "280293961420929@lid", name: "  ", notify: "(sin nombre)" },
-      ]),
+      contactNamesOf(
+        [
+          { id: "573126314409@s.whatsapp.net", name: "(sin nombre)" },
+          { id: "280293961420929@lid", name: "  ", notify: "(sin nombre)" },
+        ],
+        RECIBIDO,
+      ),
     ).toEqual([]);
   });
 });
 
 describe("contactNamesOf: un handle o un número nunca es nombre", () => {
   it("descarta el handle '@x' de la agenda y usa el pushName", () => {
-    expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "Nombre" }])).toEqual([
-      { jid: "123@lid", name: "Nombre", source: "push_name" },
+    expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "Nombre" }], RECIBIDO)).toEqual([
+      { jid: "123@lid", name: "Nombre", source: "push_name", marca: RECIBIDO },
     ]);
   });
 
   it("descarta un identificador numérico como nombre de agenda", () => {
-    expect(contactNamesOf([{ id: CONTACT, name: "5215512345678" }])).toEqual([]);
-    expect(contactNamesOf([{ id: CONTACT, name: "+52 55 1234 5678", notify: "Ana" }])).toEqual([
-      { jid: CONTACT, name: "Ana", source: "push_name" },
+    expect(contactNamesOf([{ id: CONTACT, name: "5215512345678" }], RECIBIDO)).toEqual([]);
+    expect(contactNamesOf([{ id: CONTACT, name: "+52 55 1234 5678", notify: "Ana" }], RECIBIDO)).toEqual([
+      { jid: CONTACT, name: "Ana", source: "push_name", marca: RECIBIDO },
     ]);
   });
 
   it("un handle sin pushName válido no produce ningún nombre", () => {
-    expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "@y" }])).toEqual([]);
+    expect(contactNamesOf([{ id: "123@lid", name: "@x", notify: "@y" }], RECIBIDO)).toEqual([]);
   });
 });
 
 describe("HistoryStore: nombres por JID", () => {
   it("un handle guardado como agenda no bloquea el pushName real", () => {
     const store = new HistoryStore(":memory:");
-    store.upsertNames([{ jid: CONTACT, name: "@ana", source: "address_book" }], 1);
+    store.upsertNames([{ jid: CONTACT, name: "@ana", source: "address_book", marca: 1 }], 1);
     expect(store.getName(CONTACT)).toBeNull();
-    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 2);
+    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name", marca: 2 }], 2);
     expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name", rango: 1, marca: 2 });
     store.close();
   });
@@ -68,7 +80,7 @@ describe("HistoryStore: nombres por JID", () => {
       .prepare("INSERT INTO history_names (jid, name, source, updated_at) VALUES (?, ?, 'address_book', 1)")
       .run(CONTACT, "@ana");
     expect(store.getName(CONTACT)).toBeNull();
-    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 2);
+    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name", marca: 2 }], 2);
     expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name", rango: 1, marca: 2 });
     store.close();
   });
@@ -77,11 +89,11 @@ describe("HistoryStore: nombres por JID", () => {
 describe("HistoryStore: nombres por JID (agenda y pushName)", () => {
   it("guarda el nombre sin crear chat y la agenda sustituye al pushName, nunca al revés", () => {
     const store = new HistoryStore(":memory:");
-    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name" }], 1);
+    store.upsertNames([{ jid: CONTACT, name: "Ana wa", source: "push_name", marca: 1 }], 1);
     expect(store.getChat(CONTACT)).toBeNull();
     expect(store.getName(CONTACT)).toEqual({ name: "Ana wa", source: "push_name", rango: 1, marca: 1 });
-    store.upsertNames([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }], 2);
-    store.upsertNames([{ jid: CONTACT, name: "Otro wa", source: "push_name" }], 3);
+    store.upsertNames([{ jid: CONTACT, name: "Ana agenda", source: "address_book", marca: 2 }], 2);
+    store.upsertNames([{ jid: CONTACT, name: "Otro wa", source: "push_name", marca: 3 }], 3);
     expect(store.getName(CONTACT)).toEqual({ name: "Ana agenda", source: "address_book", rango: 3, marca: 2 });
     store.close();
   });
@@ -90,7 +102,7 @@ describe("HistoryStore: nombres por JID (agenda y pushName)", () => {
 describe("HistoryService: nombre de chat desde los contactos", () => {
   it("un mensaje de un chat sin nombre usa el nombre de agenda recibido por contactos", async () => {
     const h = makeHarness();
-    h.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }]);
+    h.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book", marca: RECIBIDO }]);
     h.service.captureSync(syncBatch({ messages: [waMessage({ id: "N1", message: { conversation: "hola" } })] }));
     await h.service.drain();
     expect(h.core.posted.find((e) => e.providerMessageId === "N1")).toMatchObject({ chatDisplayName: "Ana agenda" });
@@ -98,7 +110,7 @@ describe("HistoryService: nombre de chat desde los contactos", () => {
 
   it("sin nombre de agenda usa el pushName; sin ningún nombre no inventa uno", async () => {
     const h = makeHarness();
-    h.service.captureContacts([{ jid: CONTACT, name: "Ana wa", source: "push_name" }]);
+    h.service.captureContacts([{ jid: CONTACT, name: "Ana wa", source: "push_name", marca: RECIBIDO }]);
     h.service.captureSync(syncBatch({ messages: [waMessage({ id: "N2", message: { conversation: "hola" } })] }));
     await h.service.drain();
     expect(h.core.posted.find((e) => e.providerMessageId === "N2")).toMatchObject({ chatDisplayName: "Ana wa" });
@@ -113,7 +125,7 @@ describe("HistoryService: nombre de chat desde los contactos", () => {
 describe("HistoryService: el nombre del chat sigue agenda > nombre de chat > pushName (DP2)", () => {
   it("con agenda gana la agenda; sin agenda gana el nombre de chat al pushName", async () => {
     const conAgenda = makeHarness();
-    conAgenda.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book" }]);
+    conAgenda.service.captureContacts([{ jid: CONTACT, name: "Ana agenda", source: "address_book", marca: RECIBIDO }]);
     conAgenda.service.captureSync(
       syncBatch({
         chats: [{ id: CONTACT, name: "Ana chat" }],

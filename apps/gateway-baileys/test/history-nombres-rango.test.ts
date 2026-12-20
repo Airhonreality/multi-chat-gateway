@@ -15,8 +15,9 @@ import { CONTACT, makeHarness, syncBatch, waMessage } from "./helpers";
 /** Reloj por defecto de makeHarness: la marca de un evento sin tiempo propio es el momento de recepción. */
 const RELOJ = 1_750_000_000_000;
 
-const agenda = (name: string): ContactName => ({ jid: CONTACT, name, source: "address_book" });
-const pushName = (name: string): ContactName => ({ jid: CONTACT, name, source: "push_name" });
+/** Cada observación lleva su marca de evento (unidad 2d): la tienda la guarda tal cual. */
+const agenda = (name: string, marca: number): ContactName => ({ jid: CONTACT, name, source: "address_book", marca });
+const pushName = (name: string, marca: number): ContactName => ({ jid: CONTACT, name, source: "push_name", marca });
 
 let dir: string;
 
@@ -63,11 +64,11 @@ function columnas(archivo: string, tabla: string): string[] {
 describe("history_names: la regla por rango y marca (DP2, unidad 2b)", () => {
   it("[agenda, pushName] y [pushName, agenda] dan la agenda", () => {
     const uno = new HistoryStore(":memory:");
-    uno.upsertNames([agenda("Ana García")], 1);
-    uno.upsertNames([pushName("Ana")], 2);
+    uno.upsertNames([agenda("Ana García", 1)], 1);
+    uno.upsertNames([pushName("Ana", 2)], 2);
     const dos = new HistoryStore(":memory:");
-    dos.upsertNames([pushName("Ana")], 2);
-    dos.upsertNames([agenda("Ana García")], 1);
+    dos.upsertNames([pushName("Ana", 2)], 2);
+    dos.upsertNames([agenda("Ana García", 1)], 1);
 
     expect(uno.getName(CONTACT)?.name).toBe("Ana García");
     expect(dos.getName(CONTACT)?.name).toBe("Ana García");
@@ -75,11 +76,11 @@ describe("history_names: la regla por rango y marca (DP2, unidad 2b)", () => {
 
   it("dos pushName: gana la marca más reciente en ambos órdenes, aunque llegue antes", () => {
     const uno = new HistoryStore(":memory:");
-    uno.upsertNames([pushName("Ana")], 10);
-    uno.upsertNames([pushName("Ana Pérez")], 20);
+    uno.upsertNames([pushName("Ana", 10)], 10);
+    uno.upsertNames([pushName("Ana Pérez", 20)], 20);
     const dos = new HistoryStore(":memory:");
-    dos.upsertNames([pushName("Ana Pérez")], 20);
-    dos.upsertNames([pushName("Ana")], 10);
+    dos.upsertNames([pushName("Ana Pérez", 20)], 20);
+    dos.upsertNames([pushName("Ana", 10)], 10);
 
     expect(uno.getName(CONTACT)?.name).toBe("Ana Pérez");
     expect(dos.getName(CONTACT)?.name).toBe("Ana Pérez");
@@ -87,7 +88,7 @@ describe("history_names: la regla por rango y marca (DP2, unidad 2b)", () => {
 
   it("getName devuelve rango y marca; el notify del historial es un pushName de rango 1", () => {
     const store = new HistoryStore(":memory:");
-    store.upsertNames([pushName("Ana")], 42);
+    store.upsertNames([pushName("Ana", 42)], 42);
 
     expect(store.getName(CONTACT)).toEqual({ name: "Ana", source: "push_name", rango: 1, marca: 42 });
   });
@@ -96,7 +97,7 @@ describe("history_names: la regla por rango y marca (DP2, unidad 2b)", () => {
     const archivo = path.join(dir, "anterior.sqlite");
     crearBaseAnterior(archivo);
     const store = new HistoryStore(archivo);
-    store.upsertNames([pushName("Ana")], 5);
+    store.upsertNames([pushName("Ana", 5)], 5);
 
     expect(store.getName(CONTACT)?.name).toBe("Ana");
     store.close();
@@ -150,7 +151,7 @@ describe("HistoryService: el nombre de chat sale con rango 2 y con la marca del 
     });
   });
 
-  it("un evento sin tiempo usa el momento de recepción como marca (el gateway no tiene otro reloj para él)", async () => {
+  it("un evento de historial sin hora válida no se importa ni se fecha: cuenta como incidencia (D69)", async () => {
     const h = makeHarness();
     h.service.captureSync(
       syncBatch({
@@ -160,10 +161,15 @@ describe("HistoryService: el nombre de chat sale con rango 2 y con la marca del 
     );
     await h.service.drain();
 
-    expect(h.core.posted.find((e) => e.providerMessageId === "C2")).toMatchObject({
-      chatDisplayName: "Ana chat",
-      chatDisplayNameRango: 2,
-      chatDisplayNameMarca: RELOJ,
-    });
+    expect(h.core.posted.find((e) => e.providerMessageId === "C2")).toBeUndefined();
+    expect(h.service.incidenciasHoraInvalida()).toBe(1);
+  });
+
+  it("la lista de chats, que no trae tiempo, marca su nombre con la hora de recepción (D64)", async () => {
+    const h = makeHarness();
+    h.service.captureSync(syncBatch({ chats: [{ id: CONTACT, name: "Ana chat" }], messages: [] }));
+    await h.service.drain();
+
+    expect(h.store.getChat(CONTACT)).toMatchObject({ displayName: "Ana chat", displayNameMarca: RELOJ });
   });
 });

@@ -47,6 +47,20 @@ export function silentLogger() {
   return pino({ level: "silent" });
 }
 
+/** Logger espía (unidad 2d): registra info, warn, error y debug para comprobar que los avisos quedan en el log. */
+export interface FakeLogger {
+  info: Mock;
+  warn: Mock;
+  error: Mock;
+  debug: Mock;
+  child: () => FakeLogger;
+}
+
+export function fakeLogger(): FakeLogger {
+  const log: FakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child: () => log };
+  return log;
+}
+
 export interface FakeCore extends HistoryCore {
   posted: HistoryEventV2[];
   progress: HistoryProgress[];
@@ -128,7 +142,7 @@ export interface Harness {
   advance: (ms: number) => void;
 }
 
-export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: string; realSleep?: boolean } = {}): Harness {
+export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: string; realSleep?: boolean; logger?: unknown } = {}): Harness {
   const store = new HistoryStore(options.file ?? ":memory:");
   const core = fakeCore();
   const net = fakeNet();
@@ -142,7 +156,7 @@ export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: s
     config: { ...TEST_CONFIG, ...options.config },
     organizationId: ORG,
     channelId: CHANNEL,
-    logger: silentLogger(),
+    logger: (options.logger ?? silentLogger()) as ReturnType<typeof silentLogger>,
     now: () => clock,
     // Los lanes usan sleep en bucle: con sleep vacío bloquearían el event loop. Con realSleep, esperas cortas.
     sleep: options.realSleep ? (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))) : async () => undefined,

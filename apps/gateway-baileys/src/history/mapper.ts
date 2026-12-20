@@ -7,6 +7,7 @@ import {
 } from "@whiskeysockets/baileys";
 import type { HistoryContent, HistoryEventV2, HistoryMedia, HistoryMediaKind } from "@agency/contracts";
 import { esNombreReal } from "@agency/core/src/identity";
+import { segundosDeMensaje } from "../message-time";
 
 /**
  * Traduce un WAMessage de Baileys a HistoryEventV2 (plan §4). Es pura: no toca red ni base de datos.
@@ -28,6 +29,11 @@ export interface MapContext {
   channelId: string;
   origin: "history" | "realtime";
   /**
+   * Momento de recepción en ms (reloj del servicio). Solo lo usa el origen realtime para un mensaje sin hora válida: el
+   * evento lleva esa hora. En historial no se usa: un mensaje sin hora no se importa (D69).
+   */
+  recepcionMs?: number;
+  /**
    * Nombre de chat ya resuelto (agenda, nombre de chat o pushName) con su rango y su marca (DP2), o null. `marcaEvento` es
    * el tiempo del evento en ms; null si el evento no trae tiempo (el llamador usa el momento de recepción).
    */
@@ -45,7 +51,8 @@ export type MapResult =
     }
   | {
       status: "skipped";
-      reason: "sin_identificador" | "estado" | "reaccion" | "protocolo" | "voto" | "sistema_vacio" | "ignorado";
+      /** "hora_invalida": el mensaje de historial no trae hora válida; no se importa ni se fecha (D69). */
+      reason: "sin_identificador" | "estado" | "reaccion" | "protocolo" | "voto" | "sistema_vacio" | "ignorado" | "hora_invalida";
     };
 
 const IGNORED_CONTENT_KEYS = new Set([
@@ -71,9 +78,20 @@ function toNumber(value: unknown): number | null {
   return null;
 }
 
-/** Timestamp del mensaje en segundos (WhatsApp lo entrega como number o Long). */
-export function messageSeconds(message: WAMessage): number {
-  return toNumber(message.messageTimestamp) ?? 0;
+/** Hora del mensaje en segundos (D69: el conversor único); null si WhatsApp no trae una hora válida. */
+export function messageSeconds(message: WAMessage): number | null {
+  return segundosDeMensaje(message.messageTimestamp);
+}
+
+/**
+ * Hora del evento en segundos (D69). Sin hora válida, en vivo (realtime) toma la de recepción del servicio; en historial
+ * es null: no se inventa una fecha y el mensaje no se importa.
+ */
+function horaDelEvento(message: WAMessage, ctx: MapContext): number | null {
+  const segundos = messageSeconds(message);
+  if (segundos !== null) return segundos;
+  if (ctx.origin === "realtime" && ctx.recepcionMs !== undefined) return Math.floor(ctx.recepcionMs / 1000);
+  return null;
 }
 
 /** Objeto del medio del mensaje (contenido desenvuelto), o null si el mensaje no tiene medio. */
@@ -252,10 +270,12 @@ export function mapWAMessage(message: WAMessage, ctx: MapContext): MapResult {
 
   const fromMe = key.fromMe === true;
   const kind = chatKindOf(jid);
-  const seconds = toNumber(message.messageTimestamp) ?? 0;
+  const seconds = horaDelEvento(message, ctx);
+  // Sin hora válida no hay fecha que dar: en historial el mensaje no se importa (D69, incidencia contada por el servicio).
+  if (seconds === null) return { status: "skipped", reason: "hora_invalida" };
   const occurredAt = toIso(seconds);
 
-  const chat = ctx.chatName(jid, seconds > 0 ? seconds * 1000 : null);
+  const chat = ctx.chatName(jid, seconds * 1000);
   const base = {
     schemaVersion: 2 as const,
     organizationId: ctx.organizationId,

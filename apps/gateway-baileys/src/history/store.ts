@@ -578,6 +578,7 @@ export class HistoryStore {
    * Guarda nombres por JID. La agenda sustituye a un pushName; un pushName nunca sustituye a la agenda.
    * Los valores que no son nombre (vacíos, handles, números; ver esNombreReal) se ignoran. Un valor de ese tipo
    * guardado antes por otra versión no bloquea el nombre real: se reemplaza.
+   * La marca de cada entrada es la de su evento (DP2, unidad 2d); `now` (reloj de la tienda) solo fija updated_at.
    */
   upsertNames(entries: readonly ContactName[], now: number): void {
     // Regla de DP2 dentro de la sentencia (atómica): gana el rango mayor; con el mismo rango, la marca más reciente; con
@@ -598,8 +599,7 @@ export class HistoryStore {
       if (!esNombreReal(name)) continue;
       const previo = actual.get(entry.jid) as Row | undefined;
       if (previo && !esNombreReal(String(previo.name))) borrar.run(entry.jid);
-      // La marca de un contacto es el momento en que el gateway lo recibió: el evento no trae tiempo propio.
-      stmt.run(entry.jid, name, entry.source, RANGO_POR_FUENTE[entry.source], now, now);
+      stmt.run(entry.jid, name, entry.source, RANGO_POR_FUENTE[entry.source], entry.marca, now);
     }
   }
 

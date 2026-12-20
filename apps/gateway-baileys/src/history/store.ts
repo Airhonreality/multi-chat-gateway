@@ -56,6 +56,10 @@ export interface ChatRow {
   oldestTs: number | null;
   /** Timestamp del mensaje más reciente conocido, en segundos. Null en chats anteriores a la columna. */
   newestTs: number | null;
+  /** Clave JSON del ancla superior del apagón: mensaje recibido más antiguo tras reconectar (recuperacion.ts). */
+  anclaSuperiorKey: string | null;
+  /** Marca en segundos de la ancla superior del apagón. */
+  anclaSuperiorTs: number | null;
   state: ChatState;
   /** Motivo de un estado que no es pending ni importing (§2.1), y de complete (completo_segun_whatsapp). Null si no hay. */
   motivo: string | null;
@@ -109,6 +113,8 @@ function definicionChats(nombre: string): string {
   state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'importing', 'complete', 'partial', 'pendiente_de_red')),
   messages_imported INTEGER NOT NULL DEFAULT 0,
   motivo TEXT,
+  ancla_superior_key TEXT,
+  ancla_superior_ts INTEGER,
   CHECK (state IN ('pending', 'importing', 'complete') OR motivo IS NOT NULL)
 );`;
 }
@@ -189,6 +195,8 @@ function toChat(row: Row): ChatRow {
     state: row.state as ChatState,
     motivo: row.motivo === null || row.motivo === undefined ? null : String(row.motivo),
     messagesImported: Number(row.messages_imported),
+    anclaSuperiorKey: row.ancla_superior_key === null || row.ancla_superior_key === undefined ? null : String(row.ancla_superior_key),
+    anclaSuperiorTs: row.ancla_superior_ts === null || row.ancla_superior_ts === undefined ? null : Number(row.ancla_superior_ts),
   };
 }
 
@@ -284,6 +292,8 @@ interface FilaChatAntigua extends Row {
   state: SQLOutputValue;
   messages_imported: SQLOutputValue;
   motivo: SQLOutputValue;
+  ancla_superior_key: SQLOutputValue;
+  ancla_superior_ts: SQLOutputValue;
 }
 
 /** Trozos de como mucho `tamano` elementos: SQLite limita los parámetros de una sentencia. */
@@ -375,6 +385,9 @@ export class HistoryStore {
   private anadirColumnas(): void {
     const columnas = (tabla: string): string[] => (this.db.prepare(`PRAGMA table_info(${tabla})`).all() as Row[]).map((c) => String(c.name));
     if (!columnas("history_chats").includes("newest_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN newest_ts INTEGER");
+    // Ancla superior de la recuperación tras un apagón (recuperacion.ts). Aditivo: las filas anteriores quedan a NULL.
+    if (!columnas("history_chats").includes("ancla_superior_key")) this.db.exec("ALTER TABLE history_chats ADD COLUMN ancla_superior_key TEXT");
+    if (!columnas("history_chats").includes("ancla_superior_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN ancla_superior_ts INTEGER");
     // La fase de los medios (diseño §2.3). Las bases anteriores no la tienen.
     if (!columnas("history_queue").includes("fase")) this.db.exec("ALTER TABLE history_queue ADD COLUMN fase TEXT");
     // Unidad 2b (DP2): rango y marca por nombre. Las filas anteriores quedan sin rango ni marca (cuentan 0).
@@ -393,14 +406,15 @@ export class HistoryStore {
     const motivo = columnas.includes("motivo") ? "motivo" : "NULL";
     const antiguas = this.db
       .prepare(
-        `SELECT jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported, ${motivo} AS motivo
+        `SELECT jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported, ${motivo} AS motivo,
+                ancla_superior_key, ancla_superior_ts
          FROM history_chats`,
       )
       .all() as FilaChatAntigua[];
     this.db.exec(definicionChats("history_chats_nueva"));
     const insertar = this.db.prepare(
-      `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, motivo, messages_imported)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, motivo, messages_imported, ancla_superior_key, ancla_superior_ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const fila of antiguas) {
       const jid = String(fila.jid);
@@ -424,6 +438,8 @@ export class HistoryStore {
         decision.state,
         decision.motivo,
         fila.messages_imported,
+        fila.ancla_superior_key,
+        fila.ancla_superior_ts,
       );
     }
     this.db.exec("DROP TABLE history_chats");
@@ -971,6 +987,30 @@ export class HistoryStore {
   getChat(jid: string): ChatRow | null {
     const row = this.db.prepare("SELECT * FROM history_chats WHERE jid = ?").get(jid) as Row | undefined;
     return row ? toChat(row) : null;
+  }
+
+  /** Todos los chats (recuperación tras apagón: cruza las anclas del gateway con las de la base). */
+  allChats(): ChatRow[] {
+    return (this.db.prepare("SELECT * FROM history_chats ORDER BY jid").all() as Row[]).map(toChat);
+  }
+
+  /**
+   * Ancla superior del apagón: el mensaje recibido más antiguo del chat desde la última reconexión (recuperacion.ts). Solo
+   * baja: un mensaje más antiguo que la ancla actual la sustituye. Devuelve true si la ancla cambió.
+   */
+  observarAnclaSuperior(jid: string, keyJson: string, ts: number): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE history_chats SET ancla_superior_key = ?, ancla_superior_ts = ?
+         WHERE jid = ? AND (ancla_superior_ts IS NULL OR ? < ancla_superior_ts)`,
+      )
+      .run(keyJson, ts, jid, ts);
+    return Number(result.changes) > 0;
+  }
+
+  /** Borra las anclas superiores de todos los chats: al armar una recuperación, solo cuentan los mensajes desde ese momento. */
+  limpiarAnclasSuperiores(): void {
+    this.db.prepare("UPDATE history_chats SET ancla_superior_key = NULL, ancla_superior_ts = NULL").run();
   }
 
   chatsInState(state: ChatState): ChatRow[] {

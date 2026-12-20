@@ -57,7 +57,10 @@ describe("HistoryStore: ancla superior del apagón (U4)", () => {
 
     // Base que dispara la reconstrucción: su definición de history_chats no tiene el CHECK de motivo.
     const raw = new DatabaseSync(file);
-    const filas = raw.prepare("SELECT * FROM history_chats").all() as Array<Record<string, unknown>>;
+    const filas = raw.prepare("SELECT ancla_superior_key, ancla_superior_ts FROM history_chats").all() as Array<{
+      ancla_superior_key: string | null;
+      ancla_superior_ts: number | null;
+    }>;
     raw.exec("DROP TABLE history_chats");
     raw.exec(`CREATE TABLE history_chats (
       jid TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT, display_name_marca INTEGER, oldest_key TEXT,

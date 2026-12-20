@@ -437,5 +437,76 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
         await env.dispose();
       }
     });
+    it("ancla inferior por chat (D115): último mensaje con id de WhatsApp, desempate por id, solo lectura", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        const chatA = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "ancla-a@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "A",
+        });
+        const chatB = await repo.ensureConversation({
+          organizationId: f.orgId,
+          channelId: f.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "ancla-b@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "B",
+        });
+        // La conversación de createConversation no tiene chat_jid: sus mensajes no forman un ancla de chat del gateway.
+        await repo.upsertHistoryMessage({ ...historyInput(f, "SIN-JID", T3), conversationId: f.conversationId });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "A-1", T1), conversationId: chatA.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "A-2", T2), conversationId: chatA.id });
+        // Mensaje más reciente sin id de WhatsApp: no puede ser ancla.
+        await db.insert(schema.messages).values({
+          organizationId: f.orgId,
+          conversationId: chatA.id,
+          channelId: f.channelId,
+          seq: 99,
+          direction: "inbound",
+          authorType: "contact",
+          contentType: "text",
+          content: {},
+          status: "received",
+          clientRef: "sin-id-wa",
+          occurredAt: T3,
+        });
+        // Mismo occurred_at: gana el providerMessageId mayor (B-2 > B-1).
+        await repo.upsertHistoryMessage({ ...historyInput(f, "B-1", T2), conversationId: chatB.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "B-2", T2), conversationId: chatB.id });
+        // Otra organización: su chat no entra en el resultado del canal.
+        const ajena = await createConversation(env.client);
+        const chatAjeno = await repo.ensureConversation({
+          organizationId: ajena.orgId,
+          channelId: ajena.channelId,
+          identityId: randomUUID(),
+          contactId: null,
+          chatJid: "ajeno@s.whatsapp.net",
+          chatKind: "individual",
+          chatDisplayName: "Ajeno",
+        });
+        await repo.upsertHistoryMessage({ ...historyInput(ajena, "O-1", T3), conversationId: chatAjeno.id });
+
+        const contar = async () => ({
+          mensajes: (await db.select().from(schema.messages)).length,
+          conversaciones: (await db.select().from(schema.conversations)).length,
+        });
+        const antes = await contar();
+        const anclas = await repo.listLastAnchorsForGateway(f.orgId, f.channelId);
+        expect(await contar()).toEqual(antes);
+
+        expect(anclas.sort((x, y) => x.chatKey.localeCompare(y.chatKey))).toEqual([
+          { chatKey: "ancla-a@s.whatsapp.net", providerMessageId: "A-2", occurredAt: T2 },
+          { chatKey: "ancla-b@s.whatsapp.net", providerMessageId: "B-2", occurredAt: T2 },
+        ]);
+      } finally {
+        await env.dispose();
+      }
+    });
   });
 }

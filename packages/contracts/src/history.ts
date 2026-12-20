@@ -199,3 +199,20 @@ export const HistoryVerifyResponse = z.object({
   results: z.array(HistoryVerifyResult),
 });
 export type HistoryVerifyResponse = z.infer<typeof HistoryVerifyResponse>;
+
+/**
+ * Ancla inferior de un chat (resincronización tras un apagón, D115): el último mensaje de la conversación del
+ * chat con `providerMessageId` no nulo. `chatKey` es el JID del chat (conversations.chat_jid). Solo lectura.
+ */
+export const HistoryAnchor = z.object({
+  chatKey: z.string().min(1),
+  providerMessageId: z.string().min(1),
+  occurredAt: z.string().datetime(),
+});
+export type HistoryAnchor = z.infer<typeof HistoryAnchor>;
+
+/** Respuesta de `GET /api/gateway/history/anclas`: una ancla por conversación del canal que tenga mensajes con id de WhatsApp. */
+export const HistoryAnchorsResponse = z.object({
+  anclas: z.array(HistoryAnchor),
+});
+export type HistoryAnchorsResponse = z.infer<typeof HistoryAnchorsResponse>;

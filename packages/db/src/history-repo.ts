@@ -125,6 +125,13 @@ export interface HistoryVerifyOutput {
   newestFound: boolean;
 }
 
+/** Ancla inferior de un chat (D115): último mensaje con id de WhatsApp. `occurredAt` sin serializar (Date). */
+export interface HistoryAnchorRow {
+  chatKey: string;
+  providerMessageId: string;
+  occurredAt: Date;
+}
+
 /** Conversión segura de bigint (mode number) a número para seq y contadores. */
 function num(value: unknown): number {
   return Number(value ?? 0);
@@ -474,6 +481,41 @@ export class DrizzleHistoryRepository {
           oldestFound: chat.oldestProviderId !== null && found.has(chat.oldestProviderId),
           newestFound: chat.newestProviderId !== null && found.has(chat.newestProviderId),
         });
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Ancla inferior por chat para la resincronización del gateway tras un apagón (D115). Por cada conversación del canal
+   * con chat_jid, devuelve el último mensaje con providerMessageId no nulo: orden (occurred_at DESC, providerMessageId DESC).
+   * Un mensaje sin occurred_at no puede ser ancla (el contrato exige la fecha): se excluye en SQL. Solo SELECT: no escribe nada.
+   */
+  async listLastAnchorsForGateway(organizationId: string, channelId: string): Promise<HistoryAnchorRow[]> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const filas = await tx
+        .selectDistinctOn([schema.messages.conversationId], {
+          chatKey: schema.conversations.chatJid,
+          providerMessageId: schema.messages.providerMessageId,
+          occurredAt: schema.messages.occurredAt,
+        })
+        .from(schema.messages)
+        .innerJoin(schema.conversations, eq(schema.messages.conversationId, schema.conversations.id))
+        .where(
+          and(
+            eq(schema.conversations.organizationId, organizationId),
+            eq(schema.conversations.channelId, channelId),
+            isNotNull(schema.conversations.chatJid),
+            isNotNull(schema.messages.providerMessageId),
+            isNotNull(schema.messages.occurredAt),
+          ),
+        )
+        .orderBy(schema.messages.conversationId, desc(schema.messages.occurredAt), desc(schema.messages.providerMessageId));
+      const out: HistoryAnchorRow[] = [];
+      for (const fila of filas) {
+        // Los filtros de la consulta garantizan los tres valores; el control solo estrecha los tipos.
+        if (fila.chatKey === null || fila.providerMessageId === null || fila.occurredAt === null) continue;
+        out.push({ chatKey: fila.chatKey, providerMessageId: fila.providerMessageId, occurredAt: fila.occurredAt });
       }
       return out;
     });

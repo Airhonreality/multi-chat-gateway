@@ -22,6 +22,8 @@ export interface ContadoresBase {
   lidSinNumero: number;
   /** Contactos sin nombre real y sin número: se muestran como "(sin nombre)" (I-N2). */
   sinNombreSinNumero: number;
+  /** Estados (chat_jid status@broadcast) guardados como conversación: conversaciones y sus mensajes (C7). Esperado: 0. */
+  statusBroadcast: { conversaciones: number; mensajes: number };
 }
 
 /** Contadores de la cola del gateway (COUNT al leer). Los calcula apps/gateway-baileys. */
@@ -79,8 +81,15 @@ export interface Informe {
   };
   /** Fallos por origen (D59 b): la infraestructura no se mezcla con los fallos del teléfono. */
   fallos: { telefono: number; infraestructura: number };
-  /** C7 con D83: pares de contacto y conversación del mismo número. Esperado: 0. */
-  c7: { pares_duplicados: number; lid_sin_numero: number };
+  /**
+   * C7 con D83. Esperado: 0 en pares_duplicados y en status_broadcast. lid_sin_numero es el límite de la medida de
+   * pares y se cuenta aparte.
+   */
+  c7: {
+    pares_duplicados: number;
+    lid_sin_numero: number;
+    status_broadcast: { conversaciones: number; mensajes: number };
+  };
   /** I-N2: contactos sin nombre real y sin número, mostrados como "(sin nombre)". */
   nombres: { sin_nombre_sin_numero: number };
 }
@@ -113,7 +122,14 @@ export function construirInforme(input: ConstruirInformeInput): Informe {
       cola_dead: { total: input.cola.colaDead, por_tipo: { ...input.cola.colaDeadPorTipo } },
     },
     fallos: { telefono: input.cola.fallosTelefono, infraestructura: input.cola.fallosInfraestructura },
-    c7: { pares_duplicados: input.base.paresDuplicados, lid_sin_numero: input.base.lidSinNumero },
+    c7: {
+      pares_duplicados: input.base.paresDuplicados,
+      lid_sin_numero: input.base.lidSinNumero,
+      status_broadcast: {
+        conversaciones: input.base.statusBroadcast.conversaciones,
+        mensajes: input.base.statusBroadcast.mensajes,
+      },
+    },
     nombres: { sin_nombre_sin_numero: input.base.sinNombreSinNumero },
   };
 }

@@ -16,7 +16,12 @@ import {
 
 const VENTANA: VentanaPasada = { inicio: "2026-12-20T10:00:00.000Z", fin: "2026-12-20T12:00:00.000Z" };
 const GENERADO = new Date("2026-12-20T12:05:00.000Z");
-const BASE_LIMPIA: ContadoresBase = { paresDuplicados: 0, lidSinNumero: 0, sinNombreSinNumero: 0 };
+const BASE_LIMPIA: ContadoresBase = {
+  paresDuplicados: 0,
+  lidSinNumero: 0,
+  sinNombreSinNumero: 0,
+  statusBroadcast: { conversaciones: 0, mensajes: 0 },
+};
 const COLA_LIMPIA: ContadoresCola = {
   colaDead: 0,
   colaDeadPorTipo: { message: 0, media: 0, backfill_chat: 0 },
@@ -144,6 +149,15 @@ describe("C7 (pares) e I-N2 (sin nombre) en el informe", () => {
     expect(informeCon({ base: { paresDuplicados: 1, lidSinNumero: 2 } }).c7).toEqual({
       pares_duplicados: 1,
       lid_sin_numero: 2,
+      status_broadcast: { conversaciones: 0, mensajes: 0 },
+    });
+  });
+
+  it("(C7) los estados status@broadcast guardados como chat se cuentan en c7.status_broadcast (esperado 0)", () => {
+    expect(informeCon({ base: { statusBroadcast: { conversaciones: 1, mensajes: 3 } } }).c7).toEqual({
+      pares_duplicados: 0,
+      lid_sin_numero: 0,
+      status_broadcast: { conversaciones: 1, mensajes: 3 },
     });
   });
 

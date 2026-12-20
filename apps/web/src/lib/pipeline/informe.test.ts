@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from "vitest";
 import { channelIdentityId, type ContadoresCola, type VentanaPasada } from "@agency/core";
-import { type DbClient, channels, contacts, conversations, migrateDatabase, openDatabase, organizations } from "@agency/db";
+import { type DbClient, channels, contacts, conversations, messages, migrateDatabase, openDatabase, organizations } from "@agency/db";
 import { anadirIntervencion } from "./diario";
 import { escribirInformePasada, producirInformePasada } from "./informe";
 
@@ -149,10 +149,49 @@ describe("producirInformePasada: informe de pasada con base, diario y cola (C7, 
     expect(JSON.parse(fs.readFileSync(archivo, "utf8"))).toEqual(informe);
   });
 
+  it("(C7) un estado guardado como conversación se cuenta en c7.status_broadcast, con sus mensajes", async () => {
+    const [estado] = await client.db
+      .insert(conversations)
+      .values({
+        organizationId: orgId,
+        channelId,
+        contactId: null,
+        identityId: channelIdentityId(orgId, "status@broadcast"),
+        chatJid: "status@broadcast",
+      })
+      .returning({ id: conversations.id });
+    for (const seq of [1, 2]) {
+      await client.db.insert(messages).values({
+        organizationId: orgId,
+        conversationId: estado!.id,
+        channelId,
+        seq,
+        direction: "inbound",
+        authorType: "contact",
+        contentType: "text",
+        body: `estado ${seq}`,
+        content: { type: "text", text: `estado ${seq}` },
+        status: "received",
+        origin: "realtime",
+        clientRef: `${estado!.id}-${seq}`,
+        occurredAt: null,
+        createdAt: AHORA,
+      });
+    }
+
+    const informe = await producir(carpeta());
+
+    expect(informe.c7.status_broadcast).toEqual({ conversaciones: 1, mensajes: 2 });
+  });
+
   it("un informe sin contactos ni conversaciones da cero en todos los contadores de base", async () => {
     const informe = await producir(carpeta());
 
-    expect(informe.c7).toEqual({ pares_duplicados: 0, lid_sin_numero: 0 });
+    expect(informe.c7).toEqual({
+      pares_duplicados: 0,
+      lid_sin_numero: 0,
+      status_broadcast: { conversaciones: 0, mensajes: 0 },
+    });
     expect(informe.nombres.sin_nombre_sin_numero).toBe(0);
     expect(informe.version).toBe(1);
     expect(informe.generado).toBe(AHORA.toISOString());

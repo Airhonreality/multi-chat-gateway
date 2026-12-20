@@ -11,6 +11,7 @@ import type {
   HistoryMessageRepository,
   TxRepos,
   UowPorts,
+  UseCaseErrorCode,
   UseCaseResult,
 } from "../application";
 import type { Clock, HistoryImportPort } from "../ports";
@@ -574,19 +575,30 @@ export interface CerrarLoteHistorialInput {
   conversationIds: readonly string[];
 }
 
+/** Código de un chat fallido: el de negocio (UseCaseError.code), o UNEXPECTED si el cierre lanzó una excepción técnica. */
+export type CodigoCierreChat = UseCaseErrorCode | "UNEXPECTED";
+
+export interface FalloCierreChat {
+  conversationId: string;
+  code: CodigoCierreChat;
+}
+
 export interface CerrarLoteHistorialOutput {
   /** Chats distintos del lote. */
   chats: number;
   /** Mensajes reasignados en total. Cero si el lote ya estaba cerrado. */
   reassigned: number;
-  /** Chats cuyo cierre falló. El siguiente cierre de ese chat lo reintenta (reorderConversationHistory es idempotente). */
+  /** Chats cuyo cierre falló. Es la longitud de `fallos`. El siguiente cierre de ese chat lo reintenta (reorderConversationHistory es idempotente). */
   fallidos: number;
+  /** Detalle de cada chat fallido: chat y código, nunca el texto de la excepción. */
+  fallos: FalloCierreChat[];
 }
 
 /**
  * Cierre de un lote de historial (etapa g, D97). Llama a reorderConversationHistory una vez por cada chat distinto
- * del lote. Un chat que falla no corta el cierre del resto: se cuenta en `fallidos`. Repetir el cierre del mismo
- * lote no cambia nada. Lo llama la ruta de lotes de historial (apps/web/src/app/api/gateway/events) tras ingerir.
+ * del lote. Un chat que falla (de negocio o por excepción) no corta el cierre del resto: se cuenta en `fallidos` y
+ * se detalla en `fallos`. El resultado es siempre ok. Repetir el cierre del mismo lote no cambia nada. Lo llama la
+ * ruta de lotes de historial (apps/web/src/app/api/gateway/events) tras ingerir.
  */
 export async function cerrarLoteHistorial(
   input: CerrarLoteHistorialInput,
@@ -595,13 +607,18 @@ export async function cerrarLoteHistorial(
 ): Promise<UseCaseResult<CerrarLoteHistorialOutput>> {
   const chats = [...new Set(input.conversationIds)];
   let reassigned = 0;
-  let fallidos = 0;
+  const fallos: FalloCierreChat[] = [];
   for (const conversationId of chats) {
-    const resultado = await reordenar({ organizationId: input.organizationId, conversationId }, deps);
-    if (resultado.ok) reassigned += resultado.value.reassigned;
-    else fallidos += 1;
+    try {
+      const resultado = await reordenar({ organizationId: input.organizationId, conversationId }, deps);
+      if (resultado.ok) reassigned += resultado.value.reassigned;
+      else fallos.push({ conversationId, code: resultado.error.code });
+    } catch {
+      // Un fallo técnico de un chat (base, red) no corta el cierre del resto: ese chat se reintenta en su próximo cierre.
+      fallos.push({ conversationId, code: "UNEXPECTED" });
+    }
   }
-  return { ok: true, value: { chats: chats.length, reassigned, fallidos } };
+  return { ok: true, value: { chats: chats.length, reassigned, fallidos: fallos.length, fallos } };
 }
 
 /* ------------------------------------------------------------------ */

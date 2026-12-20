@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HistoryEventV2 } from "@agency/contracts";
 import { historyError } from "@/lib/history/responses";
 import { parseBody, withGatewayHistory } from "@/lib/history/gateway-route";
+import { logger } from "@/lib/log/logger";
 
 /** Lote máximo de eventos por petición. El gateway trocea por encima de este tamaño. */
 export const HISTORY_EVENTS_MAX_BATCH = 100;
@@ -37,8 +38,13 @@ export async function POST(request: Request): Promise<Response> {
           : { providerMessageId: event.providerMessageId, ok: false, code: result.code },
       );
     }
-    // Cierre del lote: el orden cronológico (seq y última hora) se fija aquí, no en cada evento.
-    await ports.cerrarLoteHistorial({ organizationId, conversationIds: [...conversaciones] });
+    // Cierre del lote: el orden cronológico (seq y última hora) se fija aquí, no en cada evento. Un fallo del cierre
+    // no cambia la respuesta: los mensajes ya están guardados y cada chat se reintenta en el siguiente lote que lo toque.
+    try {
+      await ports.cerrarLoteHistorial({ organizationId, conversationIds: [...conversaciones] });
+    } catch (error) {
+      logger.error("history.batch.close_failed", { organizationId, error: error instanceof Error ? error.name : "unknown" });
+    }
     return Response.json({ results }, { headers: { "Cache-Control": "no-store" } });
   });
 }

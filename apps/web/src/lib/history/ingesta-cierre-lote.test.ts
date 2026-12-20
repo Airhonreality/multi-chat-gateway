@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryEventV2 } from "@agency/contracts";
 import { channels, createLiveContainer, messages, openDatabase, organizations, parseMasterKey, conversations, type LiveContainer } from "@agency/db";
 import type { MediaStorageAdapter } from "@agency/media-storage";
+import { setLogSink } from "@/lib/log/logger";
 import { createHistoryPorts } from "./wiring";
 import type { HistoryPorts } from "./ports";
 import type { GatewayHistoryContext } from "./gateway-route";
@@ -75,6 +76,7 @@ describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D
   });
 
   afterEach(async () => {
+    setLogSink();
     await container.close();
   }, 60_000);
 
@@ -136,4 +138,63 @@ describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D
     expect(res.status).toBe(200);
     expect(await ordenDelChat(CHAT_A)).toEqual([]);
   });
+
+  it("si el cierre del lote lanza, la respuesta sigue en 200 con results y los mensajes quedan guardados", async () => {
+    enRuta.ports = {
+      ...enRuta.ports!,
+      cerrarLoteHistorial: async () => {
+        throw new Error("cierre roto");
+      },
+    };
+
+    const res = await postLote([evento(orgId, channelId, { providerMessageId: "F-10", occurredAt: "2026-12-18T10:00:00.000Z" })]);
+
+    expect(res.status).toBe(200);
+    const cuerpo = (await res.json()) as { results: Array<{ providerMessageId: string; ok: boolean }> };
+    expect(cuerpo.results).toEqual([expect.objectContaining({ providerMessageId: "F-10", ok: true })]);
+    expect(await ordenDelChat(CHAT_A)).toEqual(["F-10"]);
+  });
+
+  it("un chat que no existe se registra con su id y su código, y el cierre no lanza", async () => {
+    const lineas = capturarLog();
+    const chat = randomUUID();
+    const ports = createHistoryPorts({ container, storage: SIN_MEDIOS });
+
+    await expect(ports.cerrarLoteHistorial({ organizationId: orgId, conversationIds: [chat] })).resolves.toBeUndefined();
+
+    expect(lineas.find((l) => l.msg === "history.batch.close_chat_failed")).toMatchObject({
+      conversationId: chat,
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("si la escritura de un chat lanza, el cierre no lanza y el chat se registra con código UNEXPECTED", async () => {
+    const lineas = capturarLog();
+    const chat = randomUUID();
+    const contenedorRoto = {
+      ...container,
+      uow: {
+        run: async () => {
+          throw new Error("base caída");
+        },
+      },
+    } as unknown as LiveContainer;
+    const ports = createHistoryPorts({ container: contenedorRoto, storage: SIN_MEDIOS });
+
+    await expect(ports.cerrarLoteHistorial({ organizationId: orgId, conversationIds: [chat] })).resolves.toBeUndefined();
+
+    expect(lineas.find((l) => l.msg === "history.batch.close_chat_failed")).toMatchObject({
+      conversationId: chat,
+      code: "UNEXPECTED",
+    });
+  });
+
+  /** Captura las líneas del logger de la prueba (ya redactadas, con `msg` y los campos). */
+  function capturarLog(): Array<Record<string, unknown>> {
+    const lineas: Array<Record<string, unknown>> = [];
+    setLogSink((_nivel, linea) => {
+      lineas.push(JSON.parse(linea) as Record<string, unknown>);
+    });
+    return lineas;
+  }
 });

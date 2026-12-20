@@ -6,7 +6,12 @@ import { leerContadoresBase } from "../src/pipeline-informe";
 import * as schema from "../src/schema";
 import { type ConversationFixture, createConversation, openMigrated } from "./helpers";
 
-const SIN_CONTADORES = { paresDuplicados: 0, lidSinNumero: 0, sinNombreSinNumero: 0 };
+const SIN_CONTADORES = {
+  paresDuplicados: 0,
+  lidSinNumero: 0,
+  sinNombreSinNumero: 0,
+  statusBroadcast: { conversaciones: 0, mensajes: 0 },
+};
 
 /* Contadores del informe calculados con COUNT al leer (D60) sobre la base (C7 con D83, I-N2). */
 describe("leerContadoresBase: pares de contacto y conversación del mismo número (C7, D83)", () => {
@@ -38,15 +43,46 @@ describe("leerContadoresBase: pares de contacto y conversación del mismo númer
       .values({ organizationId: f.orgId, contactId, channelId: f.channelId, externalId });
   }
 
-  /** Conversación de un JID de WhatsApp (teléfono, @lid o grupo) de un contacto. */
-  async function conversacion(contactId: string | null, chatJid: string): Promise<void> {
-    await client.db.insert(schema.conversations).values({
-      organizationId: f.orgId,
-      channelId: f.channelId,
-      contactId,
-      identityId: channelIdentityId(f.orgId, chatJid),
-      chatJid,
-    });
+  /** Conversación de un JID de WhatsApp (teléfono, @lid, grupo o estado) de un contacto. Devuelve su id. */
+  async function conversacion(contactId: string | null, chatJid: string): Promise<string> {
+    const [fila] = await client.db
+      .insert(schema.conversations)
+      .values({
+        organizationId: f.orgId,
+        channelId: f.channelId,
+        contactId,
+        identityId: channelIdentityId(f.orgId, chatJid),
+        chatJid,
+      })
+      .returning({ id: schema.conversations.id });
+    return fila!.id;
+  }
+
+  /** Mensajes entrantes 1..n de una conversación (seq contiguos). */
+  async function mensajesDe(
+    conversationId: string,
+    cuantos: number,
+    orgId: string = f.orgId,
+    channelId: string = f.channelId,
+  ): Promise<void> {
+    for (let seq = 1; seq <= cuantos; seq += 1) {
+      await client.db.insert(schema.messages).values({
+        organizationId: orgId,
+        conversationId,
+        channelId,
+        seq,
+        direction: "inbound",
+        authorType: "contact",
+        contentType: "text",
+        body: `m${seq}`,
+        content: { type: "text", text: `m${seq}` },
+        status: "received",
+        origin: "realtime",
+        clientRef: `${conversationId}-${seq}`,
+        occurredAt: null,
+        createdAt: new Date("2026-12-20T10:00:00.000Z"),
+      });
+    }
   }
 
   const leer = () => leerContadoresBase(client.db, f.orgId);
@@ -83,7 +119,7 @@ describe("leerContadoresBase: pares de contacto y conversación del mismo númer
     const sinNumero = await contacto("Cliente sin número");
     await conversacion(sinNumero, "999999999999999@lid");
 
-    expect(await leer()).toEqual({ paresDuplicados: 0, lidSinNumero: 1, sinNombreSinNumero: 0 });
+    expect(await leer()).toEqual({ ...SIN_CONTADORES, lidSinNumero: 1 });
   });
 
   it("un grupo no cuenta como número, aunque su contacto tenga teléfono", async () => {
@@ -126,6 +162,39 @@ describe("leerContadoresBase: pares de contacto y conversación del mismo númer
       identityId: channelIdentityId(otro.orgId, "123456789012345@lid"),
       chatJid: "123456789012345@lid",
     });
+
+    expect(await leer()).toEqual(SIN_CONTADORES);
+  });
+
+  it("(C7) los estados status@broadcast cuentan: conversaciones y sus mensajes, nada más (esperado 0)", async () => {
+    const estados = await conversacion(null, "status@broadcast");
+    await mensajesDe(estados, 3);
+    const ana = await contacto("Ana", "+573126314409");
+    const chat = await conversacion(ana, "573126314409@s.whatsapp.net");
+    await mensajesDe(chat, 2);
+
+    expect((await leer()).statusBroadcast).toEqual({ conversaciones: 1, mensajes: 3 });
+  });
+
+  it("(C7) un estado sin mensajes cuenta como conversación y no como par ni como @lid sin número", async () => {
+    await conversacion(null, "status@broadcast");
+
+    expect(await leer()).toEqual({ ...SIN_CONTADORES, statusBroadcast: { conversaciones: 1, mensajes: 0 } });
+  });
+
+  it("(C7) los estados de otra organización no cuentan", async () => {
+    const otro = await createConversation(client);
+    const [estados] = await client.db
+      .insert(schema.conversations)
+      .values({
+        organizationId: otro.orgId,
+        channelId: otro.channelId,
+        contactId: null,
+        identityId: channelIdentityId(otro.orgId, "status@broadcast"),
+        chatJid: "status@broadcast",
+      })
+      .returning({ id: schema.conversations.id });
+    await mensajesDe(estados!.id, 2, otro.orgId, otro.channelId);
 
     expect(await leer()).toEqual(SIN_CONTADORES);
   });

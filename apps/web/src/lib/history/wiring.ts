@@ -118,12 +118,28 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
 
     async cerrarLoteHistorial({ organizationId, conversationIds }) {
       if (conversationIds.length === 0) return;
-      // El contenedor es el UowPorts que usa reorderConversationHistory (etapa g, D97).
-      const result = await cerrarLoteHistorial({ organizationId, conversationIds: [...conversationIds] }, container);
-      if (!result.ok) throw new Error(`cerrarLoteHistorial: ${result.error.code}`);
-      // Un chat que no se cerró se reintenta en el siguiente lote que lo toque; aquí queda constancia.
-      if (result.value.fallidos > 0) {
-        logger.warn("history.batch.close_partial", { chats: result.value.chats, fallidos: result.value.fallidos });
+      // Nunca lanza: el lote ya está ingerido y un chat que no se cierra se reintenta en el siguiente lote que lo toque.
+      try {
+        // El contenedor es el UowPorts que usa reorderConversationHistory (etapa g, D97).
+        const result = await cerrarLoteHistorial({ organizationId, conversationIds: [...conversationIds] }, container);
+        if (!result.ok) {
+          logger.error("history.batch.close_failed", { organizationId, chats: conversationIds.length, code: result.error.code });
+          return;
+        }
+        // Constancia por chat, con su id y su código (solo cuando algo falló).
+        for (const fallo of result.value.fallos) {
+          logger.error("history.batch.close_chat_failed", {
+            organizationId,
+            conversationId: fallo.conversationId,
+            code: fallo.code,
+          });
+        }
+      } catch (error) {
+        logger.error("history.batch.close_failed", {
+          organizationId,
+          chats: conversationIds.length,
+          error: error instanceof Error ? error.name : "unknown",
+        });
       }
     },
 

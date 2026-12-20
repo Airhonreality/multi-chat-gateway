@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseProbeRequest, probeCursorKey, takeProbeCommand, type ProbeRequest } from "../src/history/probe";
-import { CONTACT, makeHarness, silentLogger, syncBatch, waMessage } from "./helpers";
+import { CONTACT, makeHarness, silentLogger, syncBatch, waMessage, BASE_SEGUNDOS_PRUEBA } from "./helpers";
 
 const LID = "280293961420929@lid";
 
@@ -67,12 +67,12 @@ describe("sonda de historial: emparejamiento y cursor real", () => {
 
   it("el cursor real del chat y su estado no cambian; los mensajes de la sonda no se importan", async () => {
     const h = makeHarness();
-    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "REAL", seconds: 1_000, message: { conversation: "hola" } })] }));
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "REAL", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })] }));
     const before = h.store.getChat(CONTACT);
-    expect(before?.oldestTs).toBe(1_000);
+    expect(before?.oldestTs).toBe(BASE_SEGUNDOS_PRUEBA + 1000);
 
-    answerWith(h, "sess-9", [waMessage({ id: "OLD", seconds: 500, message: { conversation: "antiguo" } })]);
-    h.service.requestProbe(probeOf({ id: "p-cursor", jid: CONTACT, cursorKey: "REAL", cursorTs: 1_000 }));
+    answerWith(h, "sess-9", [waMessage({ id: "OLD", seconds: BASE_SEGUNDOS_PRUEBA + 500, message: { conversation: "antiguo" } })]);
+    h.service.requestProbe(probeOf({ id: "p-cursor", jid: CONTACT, cursorKey: "REAL", cursorTs: BASE_SEGUNDOS_PRUEBA + 1000 }));
     await h.service.drain();
 
     expect(h.store.getChat(CONTACT)).toEqual(before);

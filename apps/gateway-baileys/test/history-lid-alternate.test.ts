@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeHarness, syncBatch, waMessage } from "./helpers";
+import { makeHarness, syncBatch, waMessage, BASE_SEGUNDOS_PRUEBA } from "./helpers";
 
 /**
  * El historial debe llevar el número (alternateContactId en el núcleo: chatAlternateJid) de un chat @lid
@@ -13,7 +13,7 @@ describe("historial: chat @lid con número conocido", () => {
     const h = makeHarness();
     h.net.resolvePn.mockResolvedValue(PN);
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "H1", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }] }),
+      syncBatch({ messages: [waMessage({ id: "H1", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }] }),
     );
     await h.service.drain();
 
@@ -26,7 +26,7 @@ describe("historial: chat @lid con número conocido", () => {
     const h = makeHarness();
     h.net.resolvePn.mockResolvedValue(null);
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "H2", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }] }),
+      syncBatch({ messages: [waMessage({ id: "H2", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }] }),
     );
     await h.service.drain();
 
@@ -38,7 +38,7 @@ describe("historial: chat @lid con número conocido", () => {
     const h = makeHarness();
     h.net.resolvePn.mockResolvedValue("otro@s.whatsapp.net");
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "H3", jid: LID, remoteJidAlt: PN, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }] }),
+      syncBatch({ messages: [waMessage({ id: "H3", jid: LID, remoteJidAlt: PN, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }] }),
     );
     await h.service.drain();
 
@@ -48,7 +48,7 @@ describe("historial: chat @lid con número conocido", () => {
   it("un chat de número normal no consulta resolvePn", async () => {
     const h = makeHarness();
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "H4", jid: PN, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: PN, name: "Ana" }] }),
+      syncBatch({ messages: [waMessage({ id: "H4", jid: PN, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: PN, name: "Ana" }] }),
     );
     await h.service.drain();
 
@@ -63,7 +63,7 @@ describe("historial: nombre de un chat @lid con número conocido", () => {
     h.net.resolvePn.mockResolvedValue(PN);
     h.service.captureContacts([{ jid: PN, name: "Ana agenda", source: "address_book", marca: 1_750_000_000_000 }]);
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "H5", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: null }] }),
+      syncBatch({ messages: [waMessage({ id: "H5", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: null }] }),
     );
     await h.service.drain();
 
@@ -75,7 +75,7 @@ describe("historial: nombre de un chat @lid con número conocido", () => {
     h.net.resolvePn.mockResolvedValue(PN);
     h.service.captureContacts([{ jid: PN, name: "Ana agenda", source: "address_book", marca: 1_750_000_000_000 }]);
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "H6", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana chat" }] }),
+      syncBatch({ messages: [waMessage({ id: "H6", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana chat" }] }),
     );
     await h.service.drain();
 

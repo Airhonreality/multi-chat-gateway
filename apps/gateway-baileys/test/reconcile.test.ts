@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluateChat } from "../src/history/reconcile";
-import { CONTACT, makeHarness, syncBatch, waMessage } from "./helpers";
+import { CONTACT, makeHarness, syncBatch, waMessage, BASE_SEGUNDOS_PRUEBA } from "./helpers";
 
 /** Deja un chat con dos mensajes hechos (A antiguo, B reciente) y el chat marcado como completo. */
 async function completeChatHarness() {
@@ -8,8 +8,8 @@ async function completeChatHarness() {
   h.service.captureSync(
     syncBatch({
       messages: [
-        waMessage({ id: "A", seconds: 1000, message: { conversation: "uno" } }),
-        waMessage({ id: "B", seconds: 1001, message: { conversation: "dos" } }),
+        waMessage({ id: "A", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "uno" } }),
+        waMessage({ id: "B", seconds: BASE_SEGUNDOS_PRUEBA + 1001, message: { conversation: "dos" } }),
       ],
       chats: [{ id: CONTACT, name: "Ana" }],
     }),
@@ -125,8 +125,8 @@ describe("HistoryService.reconcile: chats @lid enrutados a su número", () => {
     h.service.captureSync(
       syncBatch({
         messages: [
-          waMessage({ id: "A", jid: LID, seconds: 1000, message: { conversation: "uno" } }),
-          waMessage({ id: "B", jid: LID, seconds: 1001, message: { conversation: "dos" } }),
+          waMessage({ id: "A", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "uno" } }),
+          waMessage({ id: "B", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1001, message: { conversation: "dos" } }),
         ],
         chats: [{ id: LID, name: "Ana" }],
       }),

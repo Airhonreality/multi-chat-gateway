@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CoreHttpError } from "../src/protocol";
-import { CONTACT, GROUP, makeHarness, ORG, syncBatch, waMessage } from "./helpers";
+import { CONTACT, GROUP, makeHarness, ORG, syncBatch, waMessage, BASE_SEGUNDOS_PRUEBA } from "./helpers";
 
 /** Error con la forma que Baileys (Boom) da a las respuestas HTTP de WhatsApp. */
 function httpError(statusCode: number): Error {
@@ -15,12 +15,12 @@ describe("HistoryService: captura y cola", () => {
   it("encola texto, saliente, grupo y medio; un mensaje no se encola dos veces aunque llegue dos veces (el medio se publica pendiente y luego resuelto)", async () => {
     const h = makeHarness();
     const batch = [
-      waMessage({ id: "A", seconds: 1000, message: { conversation: "hola" } }),
-      waMessage({ id: "B", seconds: 1001, fromMe: true, message: { conversation: "desde el teléfono" } }),
+      waMessage({ id: "A", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } }),
+      waMessage({ id: "B", seconds: BASE_SEGUNDOS_PRUEBA + 1001, fromMe: true, message: { conversation: "desde el teléfono" } }),
       waMessage({
         id: "C",
         jid: GROUP,
-        seconds: 1002,
+        seconds: BASE_SEGUNDOS_PRUEBA + 1002,
         participant: "5215599999999@s.whatsapp.net",
         pushName: "Pedro",
         message: { imageMessage: { mimetype: "image/jpeg", fileLength: 10 } },
@@ -85,7 +85,7 @@ describe("HistoryService: backfill por chat", () => {
         return "sid-lid";
       });
       h.service.captureSync(
-        syncBatch({ messages: [waMessage({ id: "L1000", jid: LID, seconds: 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }], isLatest: true }),
+        syncBatch({ messages: [waMessage({ id: "L1000", jid: LID, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })], chats: [{ id: LID, name: "Ana" }], isLatest: true }),
       );
       await h.service.drain();
 
@@ -96,16 +96,17 @@ describe("HistoryService: backfill por chat", () => {
   });
 
   it("encadena bloques con el cursor hasta una respuesta vacía, y completa el chat", async () => {
-    const h = makeHarness();
+    // blockSize 2: una página llena sigue el recorrido y solo la vacía lo cierra (D3).
+    const h = makeHarness({ config: { blockSize: 2 } });
     const pages = [
-      [waMessage({ id: "M900", seconds: 900, message: { conversation: "n900" } }), waMessage({ id: "M800", seconds: 800, message: { conversation: "n800" } })],
-      [waMessage({ id: "M700", seconds: 700, message: { conversation: "n700" } })],
+      [waMessage({ id: "M900", seconds: BASE_SEGUNDOS_PRUEBA + 900, message: { conversation: "n900" } }), waMessage({ id: "M800", seconds: BASE_SEGUNDOS_PRUEBA + 800, message: { conversation: "n800" } })],
+      [waMessage({ id: "M700", seconds: BASE_SEGUNDOS_PRUEBA + 700, message: { conversation: "n700" } }), waMessage({ id: "M600", seconds: BASE_SEGUNDOS_PRUEBA + 600, message: { conversation: "n600" } })],
       [],
     ];
-    const requests: Array<{ id: string | undefined; tsMs: number }> = [];
+    const requests: Array<{ id: string | undefined; ts: number }> = [];
     let page = 0;
-    h.net.fetchOlder.mockImplementation(async (key: { id?: string }, tsMs: number) => {
-      requests.push({ id: key.id, tsMs });
+    h.net.fetchOlder.mockImplementation(async (key: { id?: string }, ts: number) => {
+      requests.push({ id: key.id, ts });
       const sid = `sid-${page + 1}`;
       const messages = pages[page] ?? [];
       page += 1;
@@ -115,18 +116,19 @@ describe("HistoryService: backfill por chat", () => {
     });
 
     h.service.captureSync(
-      syncBatch({ messages: [waMessage({ id: "M1000", seconds: 1000, message: { conversation: "n1000" } })], chats: [{ id: CONTACT, name: "Ana" }], isLatest: true }),
+      syncBatch({ messages: [waMessage({ id: "M1000", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "n1000" } })], chats: [{ id: CONTACT, name: "Ana" }], isLatest: true }),
     );
     await h.service.drain();
 
     expect(requests).toEqual([
       // El cursor se pide en segundos (unidad que espera WhatsApp), no en milisegundos.
-      { id: "M1000", tsMs: 1_000 },
-      { id: "M800", tsMs: 800 },
-      { id: "M700", tsMs: 700 },
+      { id: "M1000", ts: BASE_SEGUNDOS_PRUEBA + 1000 },
+      { id: "M800", ts: BASE_SEGUNDOS_PRUEBA + 800 },
+      { id: "M600", ts: BASE_SEGUNDOS_PRUEBA + 600 },
     ]);
-    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", messagesImported: 4 });
-    expect(h.core.posted.map((e) => e.providerMessageId).sort()).toEqual(["M1000", "M700", "M800", "M900"]);
+    // Ancla recibida (M1000) y respuesta vacía: complete con motivo completo_segun_whatsapp (D3).
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", motivo: "completo_segun_whatsapp", messagesImported: 5 });
+    expect(h.core.posted.map((e) => e.providerMessageId).sort()).toEqual(["M1000", "M600", "M700", "M800", "M900"]);
     expect(h.service.progress()).toMatchObject({ state: "complete", chatsTotal: 1, chatsComplete: 1, queueDead: 0 });
   });
 
@@ -134,11 +136,11 @@ describe("HistoryService: backfill por chat", () => {
     const h = makeHarness();
     h.net.fetchOlder.mockImplementation(async () => {
       h.service.captureSync(
-        syncBatch({ messages: [waMessage({ id: "EARLY", seconds: 500, message: { conversation: "antes" } })], onDemandSessionId: "early-1" }),
+        syncBatch({ messages: [waMessage({ id: "EARLY", seconds: BASE_SEGUNDOS_PRUEBA + 500, message: { conversation: "antes" } })], onDemandSessionId: "early-1" }),
       );
       return "early-1";
     });
-    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "M1000", seconds: 1000, message: { conversation: "x" } })], isLatest: true }));
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "M1000", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "x" } })], isLatest: true }));
     await h.service.drain();
     expect(h.core.posted.map((e) => e.providerMessageId)).toContain("EARLY");
     expect(h.store.getChat(CONTACT)?.state).toBe("complete");
@@ -149,8 +151,8 @@ describe("HistoryService: backfill por chat", () => {
     h.service.captureSync(
       syncBatch({
         messages: [
-          waMessage({ id: "P1", seconds: 1000, message: { conversation: "a" } }),
-          waMessage({ id: "P2", seconds: 999, message: { conversation: "b" } }),
+          waMessage({ id: "P1", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "a" } }),
+          waMessage({ id: "P2", seconds: BASE_SEGUNDOS_PRUEBA + 999, message: { conversation: "b" } }),
         ],
         isLatest: true,
       }),
@@ -161,20 +163,20 @@ describe("HistoryService: backfill por chat", () => {
     expect(h.service.progress().state).toBe("partial");
   });
 
-  it("un chat sin mensajes conocidos no tiene cursor: se completa sin pedir nada", async () => {
+  it("un chat sin mensajes conocidos no tiene cursor: queda partial por falta de ancla válida, sin pedir nada (DP6, D50)", async () => {
     const h = makeHarness();
     h.service.captureSync(syncBatch({ messages: [], chats: [{ id: CONTACT, name: "Vacío" }], isLatest: true }));
     await h.service.drain();
     expect(h.net.fetchOlder).not.toHaveBeenCalled();
-    expect(h.store.getChat(CONTACT)?.state).toBe("complete");
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "sin_ancla_valida" });
   });
 
   it("sin sincronización de historial (store vacío): un mensaje realtime recibido ancla el chat y encola su backfill", async () => {
     const h = makeHarness();
-    h.service.captureRealtime(waMessage({ id: "R1", seconds: 1000, message: { conversation: "hola en vivo" } }));
+    h.service.captureRealtime(waMessage({ id: "R1", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola en vivo" } }));
 
     const chat = h.store.getChat(CONTACT);
-    expect(chat?.oldestTs).toBe(1000);
+    expect(chat?.oldestTs).toBe(BASE_SEGUNDOS_PRUEBA + 1000);
     expect(chat?.oldestKey).not.toBeNull();
     expect(JSON.parse(chat?.oldestKey ?? "{}")).toMatchObject({ id: "R1", fromMe: false });
     expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).not.toBeNull();
@@ -182,10 +184,10 @@ describe("HistoryService: backfill por chat", () => {
 
   it("texto entrante en tiempo real ancla el chat y encola su backfill, sin publicar evento (el núcleo ya lo recibe)", async () => {
     const h = makeHarness();
-    h.service.anchorRealtime(waMessage({ id: "T1", seconds: 1000, message: { conversation: "hola" } }));
+    h.service.anchorRealtime(waMessage({ id: "T1", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } }));
     await h.service.drain();
 
-    expect(h.store.getChat(CONTACT)).toMatchObject({ oldestTs: 1000, newestTs: 1000 });
+    expect(h.store.getChat(CONTACT)).toMatchObject({ oldestTs: BASE_SEGUNDOS_PRUEBA + 1000, newestTs: BASE_SEGUNDOS_PRUEBA + 1000 });
     expect(JSON.parse(h.store.getChat(CONTACT)?.oldestKey ?? "{}")).toMatchObject({ id: "T1", fromMe: false });
     expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).not.toBeNull();
     expect(h.core.posted).toHaveLength(0);
@@ -193,7 +195,7 @@ describe("HistoryService: backfill por chat", () => {
 
   it("anchorRealtime ignora mensajes propios: un ancla fromMe da respuestas vacías", () => {
     const h = makeHarness();
-    h.service.anchorRealtime(waMessage({ id: "S1", seconds: 1000, fromMe: true, message: { conversation: "yo" } }));
+    h.service.anchorRealtime(waMessage({ id: "S1", seconds: BASE_SEGUNDOS_PRUEBA + 1000, fromMe: true, message: { conversation: "yo" } }));
     expect(h.store.getChat(CONTACT)?.oldestKey ?? null).toBeNull();
     expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).toBeNull();
   });
@@ -206,7 +208,7 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
   function seedChats(h: ReturnType<typeof makeHarness>, jids: string[]): void {
     h.service.captureSync(
       syncBatch({
-        messages: jids.map((jid, i) => waMessage({ id: `T${i}`, jid, seconds: 1000, message: { conversation: "hola" } })),
+        messages: jids.map((jid, i) => waMessage({ id: `T${i}`, jid, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "hola" } })),
         chats: jids.map((id) => ({ id, name: null })),
         isLatest: true,
       }),
@@ -217,12 +219,13 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
     const h = makeHarness({ config: { pauseMinMs: 1000, pauseMaxMs: 3000 } });
     seedChats(h, JIDS);
     const asked: string[] = [];
-    h.net.fetchOlder.mockImplementation(async (key: { remoteJid?: string }, tsMs: number) => {
+    h.net.fetchOlder.mockImplementation(async (key: { remoteJid?: string }, ts: number) => {
       const jid = key.remoteJid!;
       asked.push(jid);
       const sid = `sid-${asked.length}`;
+      // El cursor llega en segundos (D27): la respuesta trae un mensaje 10 s anterior a él.
       h.service.captureSync(
-        syncBatch({ messages: [waMessage({ id: `O${asked.length}`, jid, seconds: tsMs / 1000 - 10, message: { conversation: "antes" } })], onDemandSessionId: sid }),
+        syncBatch({ messages: [waMessage({ id: `O${asked.length}`, jid, seconds: ts - 10, message: { conversation: "antes" } })], onDemandSessionId: sid }),
       );
       return sid;
     });
@@ -271,9 +274,9 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
     h.service.captureSync(
       syncBatch({
         messages: [
-          waMessage({ id: "X1", jid: X, seconds: 5000, message: { conversation: "x" } }),
-          waMessage({ id: "Y1", jid: Y, seconds: 1000, message: { conversation: "y1" } }),
-          waMessage({ id: "Y2", jid: Y, seconds: 9000, message: { conversation: "y2" } }),
+          waMessage({ id: "X1", jid: X, seconds: BASE_SEGUNDOS_PRUEBA + 5000, message: { conversation: "x" } }),
+          waMessage({ id: "Y1", jid: Y, seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "y1" } }),
+          waMessage({ id: "Y2", jid: Y, seconds: BASE_SEGUNDOS_PRUEBA + 9000, message: { conversation: "y2" } }),
         ],
         chats: [
           { id: X, name: null },
@@ -286,12 +289,15 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
     expect(JSON.parse(first!.payload)).toEqual({ chatJid: Y });
   });
 
-  it("chats pendientes sin mensajes conocidos fuera del límite también se completan (no quedan pendientes para siempre)", () => {
+  it("chats pendientes sin mensajes conocidos fuera del límite quedan partial por falta de ancla válida (no quedan pendientes para siempre)", () => {
     const h = makeHarness();
     const jids = Array.from({ length: 40 }, (_, i) => `5215500030${String(i).padStart(3, "0")}@s.whatsapp.net`);
     h.service.captureSync(syncBatch({ messages: [], chats: jids.map((id) => ({ id, name: null })), isLatest: true }));
     expect(h.store.chatsInState("pending")).toHaveLength(0);
-    expect(h.store.chatsInState("complete")).toHaveLength(40);
+    // Sin mensaje recibido con hora válida no hay ancla: partial con su motivo, nunca complete (DP6, D50).
+    expect(h.store.chatsInState("complete")).toHaveLength(0);
+    expect(h.store.chatsInState("partial")).toHaveLength(40);
+    expect(h.store.chatsInState("partial").every((chat) => chat.motivo === "sin_ancla_valida")).toBe(true);
     expect(h.store.claim(["backfill_chat"], Number.MAX_SAFE_INTEGER)).toBeNull();
   });
 
@@ -302,7 +308,9 @@ describe("HistoryService: cola de backfill y lotes (atasco T0.7)", () => {
     }
     await h.service.processBatch(["message"], 5);
     expect(h.core.posted).toHaveLength(5);
-    expect(h.store.queueCounts()).toMatchObject({ pending: 0, running: 0, done: 5 });
+    // El chat es nuevo y solo tiene mensajes propios: su cursor es el propio (D3) y encola su backfill, que no es un
+    // mensaje y no se procesa aquí. Los cinco mensajes quedan hechos.
+    expect(h.store.queueCounts()).toMatchObject({ pending: 1, running: 0, done: 5 });
   });
 });
 
@@ -493,7 +501,8 @@ describe("HistoryService: errores, reintentos y límites", () => {
     h.core.postHistory.mockRejectedValueOnce(new CoreHttpError(503, "POST", "/api/webhooks/baileys-gateway"));
     h.service.captureRealtime(waMessage({ id: "R", fromMe: true, message: { conversation: "x" } }));
     await h.service.drain();
-    expect(h.store.queueCounts().pending).toBe(1);
+    // Pendientes: el mensaje (503 del núcleo) y el backfill de su chat nuevo, que tiene cursor propio (D3).
+    expect(h.store.queueCounts().pending).toBe(2);
     h.advance(60_000);
     await h.service.drain();
     expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["R"]);
@@ -508,8 +517,9 @@ describe("HistoryService: errores, reintentos y límites", () => {
       h.advance(10_000_000);
       await h.service.processOne(["message"]);
     }
+    // El mensaje queda dead; el backfill de su chat nuevo (cursor propio, D3) sigue pendiente y no es un mensaje.
     expect(h.store.queueCounts().dead).toBe(1);
-    expect(h.store.queueCounts().pending).toBe(0);
+    expect(h.store.queueCounts().pending).toBe(1);
     expect(h.service.progress().queueDead).toBe(1);
 
     h.core.postHistory.mockImplementation(async (event) => {
@@ -538,7 +548,7 @@ describe("HistoryService: errores, reintentos y límites", () => {
     h.net.fetchOlder.mockImplementation(async () => {
       throw httpError(429);
     });
-    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "M1", seconds: 1000, message: { conversation: "x" } })], isLatest: true }));
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "M1", seconds: BASE_SEGUNDOS_PRUEBA + 1000, message: { conversation: "x" } })], isLatest: true }));
     await h.service.drain();
 
     const status = h.service.status();

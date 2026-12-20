@@ -39,8 +39,11 @@ describe("segundosDeMensaje: único conversor de messageTimestamp (D69)", () => 
     expect(segundosDeMensaje(String(SEG_REAL))).toBe(SEG_REAL);
   });
 
-  it("combina la parte alta del Long (2^32)", () => {
-    expect(segundosDeMensaje({ low: 1, high: 1, unsigned: true })).toBe(4_294_967_297);
+  it("la parte baja del Long se lee sin signo; una parte alta distinta de cero da 2106 o después, fuera de rango: null", () => {
+    // Parte baja con el bit de signo activo (3.000.000.000 en int32): se lee sin signo, año 2065, dentro del rango.
+    expect(segundosDeMensaje({ low: 3_000_000_000 | 0, high: 0, unsigned: true })).toBe(3_000_000_000);
+    // Parte alta 1: 2^32 + 1 = 4.294.967.297 s (año 2106). Fuera del rango fijo de marcas válidas (message-time.ts): null.
+    expect(segundosDeMensaje({ low: 1, high: 1, unsigned: true })).toBeNull();
   });
 
   it("falta, no es finito, es negativo, es cero o no es numérico: null", () => {

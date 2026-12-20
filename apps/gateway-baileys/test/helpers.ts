@@ -23,7 +23,6 @@ export const TEST_CONFIG: HistoryConfig = {
   chatConcurrency: 1,
   mediaConcurrency: 3,
   blockSize: 50,
-  cursorUnit: "ms",
   pauseMinMs: 0,
   pauseMaxMs: 0,
   maxMessagesPerChat: 0,
@@ -177,6 +176,13 @@ export function makeHarness(options: { config?: Partial<HistoryConfig>; file?: s
     },
   };
 }
+
+/**
+ * Base de los segundos de prueba. Un `seconds` pequeño (p. ej. 1000) no es una hora válida (rango fijo de
+ * src/message-time.ts), así que los tests escriben `BASE_SEGUNDOS_PRUEBA + n`: conserva el orden entre fixtures y queda
+ * por debajo de la hora por defecto de waMessage (1.749.996.400).
+ */
+export const BASE_SEGUNDOS_PRUEBA = 1_700_000_000;
 
 /** Construye un WAMessage mínimo. `seconds` es el timestamp de WhatsApp (segundos). */
 export function waMessage(params: {

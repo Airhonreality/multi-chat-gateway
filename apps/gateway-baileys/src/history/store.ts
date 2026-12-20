@@ -26,7 +26,7 @@ const RANGO_POR_FUENTE: Readonly<Record<ContactNameSource, number>> = {
 export type QueueKind = "message" | "media" | "backfill_chat";
 export type QueueStatus = "pending" | "running" | "done" | "dead";
 export type ChatKind = "individual" | "group";
-export type ChatState = "pending" | "importing" | "complete" | "partial";
+export type ChatState = "pending" | "importing" | "complete" | "partial" | "pendiente_de_red";
 
 export interface QueueItem {
   id: number;
@@ -55,6 +55,8 @@ export interface ChatRow {
   /** Timestamp del mensaje más reciente conocido, en segundos. Null en chats anteriores a la columna. */
   newestTs: number | null;
   state: ChatState;
+  /** Motivo de un estado que no es pending ni importing (§2.1), y de complete (completo_segun_whatsapp). Null si no hay. */
+  motivo: string | null;
   messagesImported: number;
 }
 
@@ -83,6 +85,26 @@ export interface ChatCounts {
   importing: number;
   pending: number;
   partial: number;
+  pendienteDeRed: number;
+}
+
+/**
+ * Definición de la tabla de chats. Se usa al crear la base y al reconstruirla al migrar: SQLite no cambia un CHECK, así
+ * que una base anterior a pendiente_de_red se copia a una tabla nueva con esta definición (ver reconstruirChats).
+ */
+function definicionChats(nombre: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${nombre} (
+  jid TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('individual', 'group')),
+  display_name TEXT,
+  display_name_marca INTEGER,
+  oldest_key TEXT,
+  oldest_ts INTEGER,
+  newest_ts INTEGER,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'importing', 'complete', 'partial', 'pendiente_de_red')),
+  messages_imported INTEGER NOT NULL DEFAULT 0,
+  motivo TEXT
+);`;
 }
 
 const SCHEMA = `
@@ -100,17 +122,7 @@ CREATE TABLE IF NOT EXISTS history_queue (
 );
 CREATE INDEX IF NOT EXISTS history_queue_due ON history_queue (status, next_attempt_at);
 
-CREATE TABLE IF NOT EXISTS history_chats (
-  jid TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('individual', 'group')),
-  display_name TEXT,
-  display_name_marca INTEGER,
-  oldest_key TEXT,
-  oldest_ts INTEGER,
-  newest_ts INTEGER,
-  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'importing', 'complete', 'partial')),
-  messages_imported INTEGER NOT NULL DEFAULT 0
-);
+${definicionChats("history_chats")}
 
 CREATE TABLE IF NOT EXISTS history_meta (
   key TEXT PRIMARY KEY,
@@ -155,8 +167,19 @@ function toChat(row: Row): ChatRow {
     oldestTs: row.oldest_ts === null ? null : Number(row.oldest_ts),
     newestTs: row.newest_ts === null ? null : Number(row.newest_ts),
     state: row.state as ChatState,
+    motivo: row.motivo === null || row.motivo === undefined ? null : String(row.motivo),
     messagesImported: Number(row.messages_imported),
   };
+}
+
+/** Clave JSON de un mensaje propio (fromMe verdadero). Una clave sin fromMe cuenta como recibida, igual que en el servicio. */
+export function esClavePropia(keyJson: string): boolean {
+  return (JSON.parse(keyJson) as { fromMe?: unknown }).fromMe === true;
+}
+
+/** Ancla válida (DP6, D50): el cursor es un mensaje recibido con marca válida. El mensaje propio no cuenta como ancla. */
+export function tieneAnclaValida(chat: ChatRow): boolean {
+  return chat.oldestKey !== null && chat.oldestTs !== null && !esClavePropia(chat.oldestKey);
 }
 
 /** Trozos de como mucho `tamano` elementos: SQLite limita los parámetros de una sentencia. */
@@ -195,6 +218,31 @@ export class HistoryStore {
     const nameColumns = this.db.prepare("PRAGMA table_info(history_names)").all() as Row[];
     if (!nameColumns.some((c) => c.name === "rango")) this.db.exec("ALTER TABLE history_names ADD COLUMN rango INTEGER");
     if (!nameColumns.some((c) => c.name === "marca")) this.db.exec("ALTER TABLE history_names ADD COLUMN marca INTEGER");
+    // Migración del estado pendiente_de_red y del motivo (D38, §2.1): si la definición de history_chats no admite el
+    // estado (bases anteriores a esta unidad), la tabla se reconstruye con las mismas filas.
+    const definicion = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'history_chats'").get() as Row | undefined;
+    if (definicion && !String(definicion.sql).includes("pendiente_de_red")) this.reconstruirChats();
+  }
+
+  /**
+   * Reconstruye history_chats con la definición actual y copia todas sus filas, en una transacción. El motivo de las filas
+   * copiadas queda vacío: una base anterior no lo guardaba.
+   */
+  private reconstruirChats(): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec(definicionChats("history_chats_nueva"));
+      this.db.exec(
+        `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported)
+         SELECT jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, messages_imported FROM history_chats`,
+      );
+      this.db.exec("DROP TABLE history_chats");
+      this.db.exec("ALTER TABLE history_chats_nueva RENAME TO history_chats");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close(): void {
@@ -464,6 +512,45 @@ export class HistoryStore {
   }
 
   /**
+   * Un chat partial por falta de ancla válida (DP6, D50) vuelve a pendiente cuando llega una ancla válida: su elemento de
+   * backfill se reencola y el chat pasa a pendiente. Devuelve true si lo reabrió.
+   */
+  reabrirSinAncla(jid: string, now: number): boolean {
+    const chat = this.getChat(jid);
+    if (!chat || chat.state !== "partial" || chat.motivo !== "sin_ancla_valida" || !tieneAnclaValida(chat)) return false;
+    this.reencolarBackfill(jid, now);
+    this.setChatState(jid, "pending");
+    return true;
+  }
+
+  /**
+   * Un chat pendiente_de_red (D38) vuelve a pendiente al reconectar, y su recorrido se reanuda con la red viva. Un chat sin
+   * cursor no tiene recorrido que reanudar: pasa a partial por falta de ancla. Devuelve cuántos reabrió.
+   */
+  reabrirPendientesDeRed(now: number): number {
+    let reabiertos = 0;
+    for (const chat of this.chatsInState("pendiente_de_red")) {
+      if (chat.oldestKey === null) {
+        this.setChatState(chat.jid, "partial", "sin_ancla_valida");
+        continue;
+      }
+      this.reencolarBackfill(chat.jid, now);
+      this.setChatState(chat.jid, "pending");
+      reabiertos += 1;
+    }
+    return reabiertos;
+  }
+
+  /** Vuelve a pendiente el elemento de backfill del chat, o lo crea si no existe. Un elemento en curso no se toca. */
+  private reencolarBackfill(jid: string, now: number): void {
+    const clave = `backfill|${jid}`;
+    const reencolado = this.db
+      .prepare("UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE natural_key = ? AND status <> 'running'")
+      .run(now, clave);
+    if (Number(reencolado.changes) === 0) this.enqueue("backfill_chat", clave, { chatJid: jid } satisfies BackfillPayloadShape, now);
+  }
+
+  /**
    * Chats cerrados sin cursor cuyo historial local es solo de mensajes propios (salientes), con su ancla propia: el
    * elemento propio más antiguo (id y segundos). Son el grupo B: nunca tuvieron ancla entrante, así que no se
    * recorrieron. Solo lectura.
@@ -543,7 +630,7 @@ export class HistoryStore {
           "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE natural_key = ? AND status <> 'running'",
         )
         .run(now, backfillKey);
-      this.db.prepare("UPDATE history_chats SET state = 'pending' WHERE jid = ?").run(jid);
+      this.db.prepare("UPDATE history_chats SET state = 'pending', motivo = NULL WHERE jid = ?").run(jid);
       this.db.exec("COMMIT");
       return Number(requeued.changes);
     } catch (error) {
@@ -639,20 +726,26 @@ export class HistoryStore {
       .run(ts, ts, jid);
   }
 
-  /** Mueve el cursor solo si el mensaje es más antiguo que el cursor actual (o no hay cursor). */
+  /**
+   * Mueve el cursor de recorrido (D3): la ancla recibida (entrante) sustituye a la propia, y la propia nunca sustituye a una
+   * recibida. Entre dos del mismo tipo, gana la más antigua (I-C2). Sin cursor, lo fija.
+   */
   advanceCursor(jid: string, keyJson: string, ts: number): void {
-    this.db
-      .prepare(
-        `UPDATE history_chats
-         SET oldest_key = CASE WHEN oldest_ts IS NULL OR ? < oldest_ts THEN ? ELSE oldest_key END,
-             oldest_ts = CASE WHEN oldest_ts IS NULL OR ? < oldest_ts THEN ? ELSE oldest_ts END
-         WHERE jid = ?`,
-      )
-      .run(ts, keyJson, ts, ts, jid);
+    const actual = this.getChat(jid);
+    if (actual === null) return;
+    let mueve = true;
+    if (actual.oldestKey !== null && actual.oldestTs !== null) {
+      const propia = esClavePropia(keyJson);
+      const actualPropia = esClavePropia(actual.oldestKey);
+      mueve = propia === actualPropia ? ts < actual.oldestTs : !propia;
+    }
+    if (!mueve) return;
+    this.db.prepare("UPDATE history_chats SET oldest_key = ?, oldest_ts = ? WHERE jid = ?").run(keyJson, ts, jid);
   }
 
-  setChatState(jid: string, state: ChatState): void {
-    this.db.prepare("UPDATE history_chats SET state = ? WHERE jid = ?").run(state, jid);
+  /** Cambia el estado del chat con su motivo (§2.1). Sin motivo, el anterior se borra: un estado no arrastra el de antes. */
+  setChatState(jid: string, state: ChatState, motivo: string | null = null): void {
+    this.db.prepare("UPDATE history_chats SET state = ?, motivo = ? WHERE jid = ?").run(state, motivo, jid);
   }
 
   addChatImported(jid: string, count: number): void {
@@ -666,7 +759,7 @@ export class HistoryStore {
   reopenPartialChats(): number {
     const result = this.db
       .prepare(
-        `UPDATE history_chats SET state = 'pending'
+        `UPDATE history_chats SET state = 'pending', motivo = NULL
          WHERE state = 'partial' AND jid IN (
            SELECT json_extract(payload, '$.chatJid') FROM history_queue
            WHERE kind = 'backfill_chat' AND status = 'pending'
@@ -685,7 +778,7 @@ export class HistoryStore {
 
   chatCounts(): ChatCounts {
     const rows = this.db.prepare("SELECT state, COUNT(*) AS n FROM history_chats GROUP BY state").all() as Row[];
-    const counts: ChatCounts = { total: 0, complete: 0, importing: 0, pending: 0, partial: 0 };
+    const counts: ChatCounts = { total: 0, complete: 0, importing: 0, pending: 0, partial: 0, pendienteDeRed: 0 };
     for (const row of rows) {
       const n = Number(row.n);
       counts.total += n;
@@ -693,6 +786,7 @@ export class HistoryStore {
       else if (row.state === "importing") counts.importing = n;
       else if (row.state === "pending") counts.pending = n;
       else if (row.state === "partial") counts.partial = n;
+      else if (row.state === "pendiente_de_red") counts.pendienteDeRed = n;
     }
     return counts;
   }

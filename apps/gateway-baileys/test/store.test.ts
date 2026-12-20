@@ -192,7 +192,8 @@ describe("HistoryStore (cola persistente)", () => {
     store.ensureChat("a", "individual", null);
     store.ensureChat("b", "group", null);
     store.setChatState("b", "complete");
-    expect(store.chatCounts()).toEqual({ total: 2, complete: 1, importing: 0, pending: 1, partial: 0 });
+    // pendienteDeRed se añade en la unidad 3a (estado pendiente_de_red, D38): sin chats en ese estado, vale 0.
+    expect(store.chatCounts()).toEqual({ total: 2, complete: 1, importing: 0, pending: 1, partial: 0, pendienteDeRed: 0 });
   });
 
   it("isEmpty es true sin filas en history_chats ni history_queue y false en cuanto hay una", () => {

@@ -5,8 +5,16 @@
  * ninguno vuelve a convertir a mano ni a fechar un mensaje sin hora en 1970.
  */
 
-/** Mayor número de segundos que cabe en una fecha de JavaScript (8,64e15 ms). Más allá, toISOString lanzaría. */
-const MAX_SEGUNDOS = 8_640_000_000_000;
+/*
+ * Rango fijo de una marca válida, en segundos (no depende del reloj del proceso):
+ * - Cota inferior 1.000.000.000 (2001-09-09T01:46:40Z). WhatsApp existe desde 2009, así que ninguna hora real queda por
+ *   debajo; excluye 0, los valores pequeños y los de 1970 (errores de unidad o de cero).
+ * - Cota superior 4.102.444.800 (2100-01-01T00:00:00Z, exclusiva). Ningún mensaje ya enviado tiene una hora posterior a
+ *   2100. Además, una marca en milisegundos de cualquier fecha posterior al 19-02-1970 (4,1e9 ms) ya supera esta cota,
+ *   así que una marca en ms nunca entra por error: queda fuera y el mensaje sigue el camino de hora inválida.
+ */
+const MARCA_MIN_S = 1_000_000_000;
+const MARCA_MAX_S = 4_102_444_800;
 const SOLO_DIGITOS = /^\d+$/;
 const DOS_A_32 = 4_294_967_296;
 
@@ -30,12 +38,14 @@ function numeroDeWhatsApp(valor: unknown): number | null {
 }
 
 /**
- * Hora de un mensaje en segundos, o null si no hay una hora válida. Falta, no finito, negativo, cero (WhatsApp no envía
- * mensajes de 1970) o fuera del rango de una fecha: null. Quien recibe null decide la política: en vivo, la hora de
- * recepción con aviso; en historial, el mensaje no se importa (ver src/gateway.ts y src/history/mapper.ts).
+ * Hora de un mensaje en segundos, o null si no hay una hora válida: falta, no es un entero o cae fuera del rango fijo
+ * de marcas válidas (ver arriba). Es la única regla para el cursor del historial y para la hora de los mensajes. Quien
+ * recibe null decide la política: en vivo, la hora de recepción con aviso; en historial, el mensaje no se importa (ver
+ * src/history/mapper.ts).
  */
 export function segundosDeMensaje(valor: unknown): number | null {
   const segundos = numeroDeWhatsApp(valor);
-  if (segundos === null || segundos <= 0 || segundos > MAX_SEGUNDOS) return null;
+  if (segundos === null || !Number.isInteger(segundos)) return null;
+  if (segundos < MARCA_MIN_S || segundos >= MARCA_MAX_S) return null;
   return segundos;
 }

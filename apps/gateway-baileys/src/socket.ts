@@ -375,11 +375,12 @@ export class BaileysClient {
   /**
    * Pide un bloque de mensajes anteriores a `oldestKey`. Devuelve el id de la petición: la respuesta
    * llega después como `messaging-history.set` con ese `peerDataRequestSessionId`.
-   * `oldestTsMs` va en milisegundos (el campo de Baileys es oldestMsgTimestampMs).
+   * `oldestTs` va en SEGUNDOS, la misma unidad que la marca del ancla (D27). Baileys lo llama
+   * oldestMsgTimestampMs, pero el valor que WhatsApp espera es en segundos: se pasa tal cual.
    */
-  async fetchOlder(oldestKey: WAMessageKey, oldestTsMs: number, count: number): Promise<string> {
+  async fetchOlder(oldestKey: WAMessageKey, oldestTs: number, count: number): Promise<string> {
     const sock = this.openSockOrThrow();
-    return sock.fetchMessageHistory(count, oldestKey, oldestTsMs);
+    return sock.fetchMessageHistory(count, oldestKey, oldestTs);
   }
 
   /**

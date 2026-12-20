@@ -19,7 +19,8 @@ import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
-import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
+import { HistoryStore, tieneAnclaValida, type ChatKind, type ChatRow, type QueueItem, type QueueKind } from "./store";
+import { emparejarPeticiones, type BloqueOnDemand } from "./emparejamiento";
 import { nombresDeMensajes, observacionDeMensaje, type ContactName } from "./contact-names";
 import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
@@ -43,7 +44,8 @@ import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNomb
 /** Dependencia de red del servicio. Lo implementa BaileysClient; en tests, un mock. */
 export interface HistoryNetwork {
   readonly isConnected: boolean;
-  fetchOlder(key: WAMessageKey, oldestTsMs: number, count: number): Promise<string>;
+  /** `oldestTs` es la marca del cursor en segundos (D27), la misma unidad que la del ancla. */
+  fetchOlder(key: WAMessageKey, oldestTs: number, count: number): Promise<string>;
   /** Número (@s.whatsapp.net) de un @lid según el almacén de mapeos de Baileys; null si no se conoce. */
   resolvePn(lid: string): Promise<string | null>;
   /** `signal` cancela la descarga HTTP. El servicio aplica además su propio límite (ver conLimite). */
@@ -115,6 +117,17 @@ function esInfra(error: unknown): boolean {
   return error instanceof InfraError || (error instanceof CoreHttpError && isInfraStatus(error.status));
 }
 
+/** Estado que el núcleo conoce para un estado del gateway (DP13): pendiente_de_red se comunica como partial. */
+function estadoDelNucleo(state: "complete" | "partial" | "pendiente_de_red"): "complete" | "partial" {
+  return state === "complete" ? "complete" : "partial";
+}
+
+/** Identificadores de chat de un mensaje de historial: su JID y su alias (remoteJidAlt), los que existan. */
+function identificadoresDeMensaje(message: WAMessage): string[] {
+  const clave = message.key as { remoteJid?: string | null; remoteJidAlt?: string | null };
+  return [clave.remoteJid, clave.remoteJidAlt].filter((jid): jid is string => typeof jid === "string" && jid.length > 0);
+}
+
 /** Códigos HTTP de WhatsApp que indican que el medio ya no está disponible (no es un fallo de red). */
 const MEDIA_EXPIRED_STATUSES = new Set([403, 404, 410]);
 
@@ -178,8 +191,8 @@ export class HistoryService {
   private readonly probeSessions = new Set<string>();
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
-  /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. */
-  private readonly chatStateOutbox = new Map<string, ChatState>();
+  /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. Solo los que el núcleo conoce (DP13). */
+  private readonly chatStateOutbox = new Map<string, "complete" | "partial">();
   /** Publicación de progreso en curso (una como máximo) y si hay cambios pendientes de publicar (ver pushProgress). */
   private pushInFlight: Promise<void> | null = null;
   private pushPending = false;
@@ -449,6 +462,9 @@ export class HistoryService {
     // Los chats que se quedaron parciales por fallos (no por límite) vuelven a intentarse al reconectar.
     const revived = this.store.reviveFailedBackfill(this.now());
     if (revived > 0) this.deps.logger.info({ revived }, "history.partial_reopened");
+    // Un chat pendiente_de_red (D38) reanuda su recorrido con la red viva.
+    const reabiertos = this.store.reabrirPendientesDeRed(this.now());
+    if (reabiertos > 0) this.deps.logger.info({ reabiertos }, "history.pendiente_de_red_reopened");
     this.schedulePush();
   }
 
@@ -465,6 +481,8 @@ export class HistoryService {
    */
   anchorRealtime(message: WAMessage): void {
     if (!this.deps.config.enabled) return;
+    // Solo un mensaje recibido ancla por esta vía: el propio no es ancla válida (D50) y no mueve el cursor aquí.
+    if (message.key.fromMe) return;
     const result = mapWAMessage(message, this.mapContext("realtime"));
     if (result.status === "skipped") return;
     const { event, variant } = result;
@@ -511,7 +529,7 @@ export class HistoryService {
     const seconds = messageSeconds(message);
     // Sin hora válida el mensaje no ancla el cursor ni marca el más reciente (D69).
     if (seconds === null) return;
-    if (variant === "msg" && !message.key.fromMe) {
+    if (variant === "msg") {
       const key = message.key;
       const keyJson = JSON.stringify({
         remoteJid: key.remoteJid,
@@ -519,10 +537,12 @@ export class HistoryService {
         id: key.id,
         participant: key.participant ?? undefined,
       });
+      // El cursor de recorrido (D3) es la ancla recibida si existe; sin ella, el mensaje propio más antiguo. Solo una ancla
+      // recibida reabre un chat cerrado o parcial: el mensaje propio no es ancla válida (D50).
       this.store.advanceCursor(jid, keyJson, seconds);
-      this.enqueueBackfillIfPending(jid);
+      this.enqueueBackfillIfPending(jid, !key.fromMe);
+      this.store.advanceNewest(jid, seconds);
     }
-    if (variant === "msg") this.store.advanceNewest(jid, seconds);
   }
 
   /**
@@ -585,7 +605,8 @@ export class HistoryService {
     const pending = [...this.store.chatsInState("pending")].sort((x, y) => (y.newestTs ?? y.oldestTs ?? 0) - (x.newestTs ?? x.oldestTs ?? 0));
     for (const chat of pending) {
       if (chat.oldestKey === null) {
-        this.markChatState(chat.jid, "complete");
+        // Sin mensaje recibido con marca válida no hay ancla: no se da por completo (DP6, D50).
+        this.markChatState(chat.jid, "partial", "sin_ancla_valida");
         continue;
       }
       this.store.enqueue("backfill_chat", `backfill|${chat.jid}`, { chatJid: chat.jid } satisfies BackfillPayload, this.now());
@@ -598,7 +619,7 @@ export class HistoryService {
    * (accountSyncCounter > 0 al reconectar, sin sync_started), el primer mensaje realtime con clave ancla el chat y su
    * backfill arranca aquí; así el historial se recupera sin QR.
    */
-  private enqueueBackfillIfPending(jid: string): void {
+  private enqueueBackfillIfPending(jid: string, porAncla: boolean): void {
     const syncInProgress = this.store.getMeta("sync_started") !== null && this.store.getMeta("sync_complete") !== "1";
     if (syncInProgress) return;
     const chat = this.store.getChat(jid);
@@ -606,8 +627,9 @@ export class HistoryService {
       this.store.enqueue("backfill_chat", `backfill|${jid}`, { chatJid: jid } satisfies BackfillPayload, this.now());
       return;
     }
-    // Un chat cerrado sin cursor (regla A) que recibe su primer ancla nunca se recorrió: se reabre para hacerlo.
-    if (this.store.reopenUnwalkedChat(jid, this.now())) {
+    // Solo una ancla recibida reabre un chat cerrado sin recorrido (regla A) o parcial por falta de ancla válida (D50).
+    if (!porAncla) return;
+    if (this.store.reopenUnwalkedChat(jid, this.now()) || this.store.reabrirSinAncla(jid, this.now())) {
       this.deps.logger.info({ jid: maskJid(jid) }, "history.backfill_reopened_with_anchor");
     }
   }
@@ -631,14 +653,16 @@ export class HistoryService {
     }
     const limit = this.deps.config.maxMessagesPerChat;
     if (limit > 0 && chat.messagesImported >= limit) {
-      this.markChatState(chatJid, "partial");
+      this.markChatState(chatJid, "partial", "limite_mensajes");
       store.complete(item.id);
       this.schedulePush();
       return;
     }
+    // Sin cursor no hay de dónde recorrer: no es fin de historial (DP6, D50).
     if (chat.oldestKey === null || chat.oldestTs === null) {
-      this.markChatState(chatJid, "complete");
+      this.markChatState(chatJid, "partial", "sin_ancla_valida");
       store.complete(item.id);
+      this.schedulePush();
       return;
     }
 
@@ -652,13 +676,10 @@ export class HistoryService {
     const key = { ...(JSON.parse(chat.oldestKey) as WAMessageKey), remoteJid: requestJid };
     let sessionId: string;
     try {
-      // WhatsApp espera el cursor en SEGUNDOS: con milisegundos devuelve la ventana reciente (ya guardada) y
-      // el chat se marca completo sin historial. Medido: 1–2 mensajes en ms frente a 47–50 en segundos.
-      const unit = "s";
-      const cursorTs = unit === "s" ? chat.oldestTs : chat.oldestTs * 1000;
-      sessionId = await this.deps.net.fetchOlder(key, cursorTs, this.deps.config.blockSize);
+      // El cursor va en SEGUNDOS (D27), la misma unidad que la marca del ancla: no hay conversión ni opción de unidad.
+      sessionId = await this.deps.net.fetchOlder(key, chat.oldestTs, this.deps.config.blockSize);
       this.deps.logger.info(
-        { chatJid, requestJid: maskJid(requestJid), cursorUnit: unit, cursorTs, blockSize: this.deps.config.blockSize, peerDataRequestSessionId: sessionId },
+        { chatJid, requestJid: maskJid(requestJid), cursorTs: chat.oldestTs, blockSize: this.deps.config.blockSize, peerDataRequestSessionId: sessionId },
         "history.on_demand_request",
       );
     } catch (error) {
@@ -671,12 +692,26 @@ export class HistoryService {
     }
 
     const messages = await this.awaitOnDemand(sessionId);
+    // Emparejamiento (D38): una respuesta con mensajes solo vale si es un bloque de este chat con mensajes anteriores al
+    // ancla. Si no, el chat queda pendiente_de_red y no se da por completo. Una respuesta vacía la decide el fin (abajo).
+    if (messages.length > 0) {
+      const bloque: BloqueOnDemand = { id: sessionId, mensajes: messages.map((m) => ({ jids: identificadoresDeMensaje(m), segundos: messageSeconds(m) })) };
+      const chats = [chatJid, requestJid, pnJid].filter((jid): jid is string => jid !== null);
+      const resultado = emparejarPeticiones([{ chats, tAncla: chat.oldestTs }], [bloque])[0];
+      if (resultado?.tipo === "sin_bloque_on_demand") {
+        this.markChatState(chatJid, "pendiente_de_red", "sin_bloque_on_demand");
+        store.complete(item.id);
+        this.deps.logger.warn({ chatJid: maskJid(chatJid), mensajes: messages.length }, "history.sin_bloque_on_demand");
+        this.schedulePush();
+        return;
+      }
+    }
     // La respuesta ya está correlacionada con nuestra petición por sessionId. WhatsApp puede devolver los
     // mensajes con el número de teléfono aunque pidamos el @lid: no se filtra por identificador. El cursor del
     // chat pedido avanza con el mensaje más antiguo de la respuesta; si no, el chat parecería estancado.
     // Con cursor entrante, el avance usa solo mensajes entrantes (regla de siempre). Con cursor propio (chat sin
     // ancla entrante, grupo B), la respuesta puede traer solo mensajes propios: el avance usa el más antiguo de
-    // cualquier dirección. Si no avanza, el chat se cierra igual (sin bucles).
+    // cualquier dirección. Si no avanza, el chat queda parcial por cursor_no_avanza (DP6), sin bucles.
     const cursorPropio = (JSON.parse(chat.oldestKey) as WAMessageKey).fromMe === true;
     // Solo mueven el cursor los mensajes con hora válida (D69): sin hora no tienen posición en el historial.
     const avanzables = messages.flatMap((m) => {
@@ -692,11 +727,19 @@ export class HistoryService {
         segundos,
       );
     }
-    const after = store.getChat(chatJid);
-    if (avanzables.length === 0 || after === null || after.oldestKey === before) {
-      this.markChatState(chatJid, "complete");
+    const after = store.getChat(chatJid) ?? chat;
+    const avanzo = after.oldestKey !== before;
+    // Fin de historial (D3): una respuesta vacía, o menor que el límite, cierra el recorrido. Solo con ancla válida.
+    if (messages.length === 0 || (avanzo && messages.length < this.deps.config.blockSize)) {
+      this.cerrarRecorrido(chatJid, after);
       store.complete(item.id);
-      this.deps.logger.info({ chatJid }, "history.chat_complete");
+      this.schedulePush();
+      return;
+    }
+    // Respuesta no vacía que no avanza el cursor: parcial, nunca completo (DP6).
+    if (!avanzo) {
+      this.markChatState(chatJid, "partial", "cursor_no_avanza");
+      store.complete(item.id);
       this.schedulePush();
       return;
     }
@@ -765,10 +808,27 @@ export class HistoryService {
     this.store.ensureChat(jid, kind, esNombreDeChat ? (event.chatDisplayName ?? null) : null, event.chatDisplayNameMarca ?? this.now());
   }
 
-  /** Cambia el estado de un chat y lo deja pendiente de comunicar al núcleo (ver flushChatStates). */
-  private markChatState(jid: string, state: "complete" | "partial"): void {
-    this.store.setChatState(jid, state);
-    this.chatStateOutbox.set(jid, state);
+  /**
+   * Cambia el estado de un chat con su motivo y lo deja pendiente de comunicar al núcleo (ver flushChatStates). El núcleo
+   * solo admite pending, importing, complete y partial: pendiente_de_red se le comunica como partial (DP13).
+   */
+  private markChatState(jid: string, state: "complete" | "partial" | "pendiente_de_red", motivo: string | null = null): void {
+    this.store.setChatState(jid, state, motivo);
+    this.chatStateOutbox.set(jid, estadoDelNucleo(state));
+  }
+
+  /**
+   * Fin de un recorrido (D3): completo_segun_whatsapp solo con ancla válida (mensaje recibido con marca válida). Sin ella,
+   * partial por falta de ancla: un chat sin ancla no se da por completo (DP6, D50).
+   */
+  private cerrarRecorrido(jid: string, chat: ChatRow): void {
+    if (tieneAnclaValida(chat)) {
+      this.markChatState(jid, "complete", "completo_segun_whatsapp");
+      this.deps.logger.info({ chatJid: jid }, "history.chat_complete");
+      return;
+    }
+    this.markChatState(jid, "partial", "sin_ancla_valida");
+    this.deps.logger.info({ chatJid: jid }, "history.chat_partial_sin_ancla");
   }
 
   /**
@@ -808,7 +868,7 @@ export class HistoryService {
     const store = this.store;
     const started = this.now();
     this.deps.logger.info(
-      { probeId: probe.id, requestJid: maskJid(probe.jid), cursorUnit: "s", cursorTs: probe.cursorTs, cursorFromMe: probe.cursorFromMe, limit: probe.limit },
+      { probeId: probe.id, requestJid: maskJid(probe.jid), cursorTs: probe.cursorTs, cursorFromMe: probe.cursorFromMe, limit: probe.limit },
       "history.probe_request",
     );
     let sessionId: string;
@@ -1272,7 +1332,7 @@ export class HistoryService {
       this.store.dead(item.id, message);
       if (item.kind === "backfill_chat") {
         const { chatJid } = JSON.parse(item.payload) as BackfillPayload;
-        this.markChatState(chatJid, "partial");
+        this.markChatState(chatJid, "partial", "error_persistente");
       }
       this.deps.logger.error({ kind: item.kind, id: item.id, attempts: item.attempts, error: message }, "history.dead");
     } else {
@@ -1398,7 +1458,7 @@ export class HistoryService {
     if (this.pause.paused) state = "paused";
     else if (!started || !this.deps.config.enabled) state = "pending";
     else if (!syncComplete || queueActive > 0 || chats.importing > 0) state = "importing";
-    else if (chats.partial > 0) state = "partial";
+    else if (chats.partial > 0 || chats.pendienteDeRed > 0) state = "partial";
     else if (queue.dead > 0) state = "failed";
     else state = "complete";
 
@@ -1464,8 +1524,8 @@ export class HistoryService {
    * idempotencia, así que reenviarlo en cada pasada aplicada corrige el estado sin efectos colaterales.
    */
   private reenviarEstadosDeChats(): void {
-    for (const estado of ["complete", "partial"] as const) {
-      for (const chat of this.store.chatsInState(estado)) this.chatStateOutbox.set(chat.jid, estado);
+    for (const estado of ["complete", "partial", "pendiente_de_red"] as const) {
+      for (const chat of this.store.chatsInState(estado)) this.chatStateOutbox.set(chat.jid, estadoDelNucleo(estado));
     }
     if (this.chatStateOutbox.size > 0) this.schedulePush();
   }

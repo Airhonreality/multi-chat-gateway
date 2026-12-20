@@ -57,8 +57,6 @@ export interface HistoryConfig {
   backoffBaseMs: number;
   backoffMaxMs: number;
   responseTimeoutMs: number;
-  /** Experimento H1: unidad del cursor de ON_DEMAND. "ms" (actual) o "s". */
-  cursorUnit: "ms" | "s";
   maxMediaBytes: number;
   /** Ventana de retención de medios en WhatsApp, en ms. 0 = regla desactivada. */
   mediaRetentionMs: number;
@@ -148,7 +146,6 @@ export function loadHistoryConfig(): HistoryConfig {
     backoffBaseMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_BASE_MS", 2_000, 1),
     backoffMaxMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_MAX_MS", 900_000, 1),
     responseTimeoutMs: parseIntEnv("GATEWAY_HISTORY_RESPONSE_TIMEOUT_MS", 120_000, 1_000),
-    cursorUnit: process.env.GATEWAY_HISTORY_CURSOR_UNIT === "s" ? "s" : "ms",
     maxMediaBytes: parseIntEnv("GATEWAY_HISTORY_MAX_MEDIA_MB", 100, 1) * 1024 * 1024,
     mediaRetentionMs: parseIntEnv("GATEWAY_HISTORY_MEDIA_RETENTION_DAYS", 30, 0) * 86_400_000,
     uploadTimeoutMs: parseIntEnv("GATEWAY_HISTORY_UPLOAD_TIMEOUT_MS", 60_000, 1_000),

@@ -269,3 +269,14 @@ Causa del desfase de (d) y (e): el proceso web arrancó a las 09:43:59 y ejecuta
 
 - Fase 1 antes del escaneo: el usuario escanea el QR solo cuando la captura está verificada.
 - Lo que WhatsApp envía en la primera conexión es la única fuente de historial. Una sesión vinculada no lo reenvía.
+
+## Estado de corte (2026-12-20, 10:00 hora de Bogotá, límite de uso alcanzado)
+
+- Repositorio: HEAD `755f819`, árbol limpio. Los dos agentes de F4 que se cortaron (plan de la réplica y `pipeline base-nueva`) no dejaron cambios en disco.
+- Cerrado: F1, F2 y F3 como verificación de código (D104). Suites integradas en `754f9cf`: core 778; db 369 pasan y 124 saltadas (sin servidor PostgreSQL); contracts 39; mock 225; gateway 515; web 491. tsc sin errores y ESLint del gateway sin errores.
+- Vivo: el gateway (8080) responde 200, pero con el código anterior; la web también es la antigua. No se han reiniciado. La base viva no tiene ficheros modificados desde el 20 de diciembre.
+- F4 pendiente, de construcción: base vacía (`pipeline base-nueva`, §7.2); driver de la réplica A/B con la captura, en el gateway (`replay`, §7.4); comparador C1 (§7.5); cierre final de todos los chats antes de medir C8 (D99); pasada R con red viva (§7.3, necesita el token de D98); comparación de solo lectura con WhatsApp Web (§7.6).
+- F4 pendiente, en vivo y con decisión del usuario: copia en frío de la base viva y de `history.sqlite`; reinicio del gateway y la web (aplica las migraciones 3a, 3a2, 3b y 0013); comprobar el mensaje seq 3153 (fecha de 1970) y el primer arranque del token (D100); recuento de chats a partial (173 en la copia de prueba).
+- F5 (E2E: 2 mensajes a la cuenta propia y 2 al número de pruebas, con respuesta humana en el teléfono) y F6 (informe final y limpieza de `~/.cache/mcg-work/`): sin empezar.
+- Preferencia del usuario: no enviar mensajes de WhatsApp salvo petición explícita, y revisar antes de continuar.
+- Memoria para una sesión nueva: este documento, `docs/decisiones-director.md` (D1 a D104), `docs/pendientes-humanos.md` y `docs/diseno-pipeline.md` (§7 y §8).

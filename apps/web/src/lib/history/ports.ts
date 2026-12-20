@@ -63,6 +63,12 @@ export interface HistoryPorts {
   cerrarLoteHistorial(input: { organizationId: string; conversationIds: readonly string[] }): Promise<void>;
 
   /**
+   * Comprobación de que la base está abierta (una consulta trivial). Falso si está cerrada (apagado) o caída: la ruta de
+   * lotes responde 503 antes de ingerir (D102). No se clasifica el error por su texto.
+   */
+  baseDisponible(): Promise<boolean>;
+
+  /**
    * Registra el progreso que envía el gateway. Devuelve la orden de control pendiente (pausa,
    * reanudación o reintento) para que el gateway la aplique; `null` si no hay ninguna.
    */

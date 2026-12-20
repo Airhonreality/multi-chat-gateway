@@ -143,6 +143,16 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       }
     },
 
+    async baseDisponible() {
+      // Una consulta trivial: si la base está cerrada (apagado) o caída, la ruta responde 503 antes de ingerir (D102).
+      try {
+        await container.client.db.execute("select 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
     async verifyChats({ organizationId, channelId, chats }) {
       const results = await container.historyRepo.verifyChatsForGateway(
         organizationId,

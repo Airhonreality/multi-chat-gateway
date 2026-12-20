@@ -18,9 +18,10 @@ const HistoryEventBatch = z.object({
  * Autenticación HMAC del gateway. Cada evento debe ser de la organización y canal del gateway; si
  * alguno no lo es, se rechaza el lote entero (403). Respuesta por evento: `ok`, `duplicate`, `skipped` (estado
  * de WhatsApp aceptado sin crear nada) o `code`. Tras ingerir, cierra el lote: reordena cada chat que tocó (D97).
- * Fallos (D102): un evento con fallo no transitorio queda `ok: false` con `code: "INTERNAL"` y no afecta al resto; un
- * fallo transitorio de base o red responde 503 para el lote (ver errores-transitorios.ts). Límite conocido: un evento
- * que no cumple el esquema rechaza el lote entero (400); se mide en F4.
+ * Fallos (D102): antes de ingerir se comprueba que la base está abierta; si no lo está, el lote responde 503. Un evento
+ * con fallo no transitorio queda `ok: false` con `code: "INTERNAL"` y no afecta al resto; un fallo transitorio de base
+ * o red responde 503 para el lote (ver errores-transitorios.ts). Límite conocido: un evento que no cumple el esquema
+ * rechaza el lote entero (400); se mide en F4.
  * El tiempo real sigue usando `/api/webhooks/baileys-gateway` (InboundEventV1).
  */
 export async function POST(request: Request): Promise<Response> {
@@ -31,6 +32,13 @@ export async function POST(request: Request): Promise<Response> {
     const outOfScope = parsed.events.some((e) => e.organizationId !== organizationId || e.channelId !== channelId);
     if (outOfScope) return historyError(403, "SCOPE_MISMATCH", "Eventos fuera del alcance del gateway.");
 
+    // Antes de ingerir: si la base está cerrada (apagado) o caída, el lote entero espera con 503 (D102). Sin esta
+    // comprobación, cada evento fallaría con un error sin código y quedaría como INTERNAL, que el gateway cuenta como
+    // fallo del mensaje.
+    if (!(await ports.baseDisponible())) {
+      return historyError(503, "HISTORY_UNAVAILABLE", "El historial no está disponible temporalmente.");
+    }
+
     const results: Array<{ providerMessageId: string; ok: boolean; duplicate?: boolean; skipped?: "estado"; code?: string }> = [];
     // Conversaciones que toca el lote: al cierre se reordenan una vez por chat (etapa g, D97).
     const conversaciones = new Set<string>();
@@ -39,8 +47,9 @@ export async function POST(request: Request): Promise<Response> {
       try {
         result = await ports.ingestHistoryEvent({ organizationId, channelId, event });
       } catch (error) {
-        // Fallo transitorio (base o red caídas): el lote entero responde 503 y el gateway lo reintenta sin gastar intento.
-        if (esErrorTransitorio(error)) throw error;
+        // Fallo transitorio, o base que ya no está abierta (apagado a mitad de lote): el lote entero responde 503 y el
+        // gateway lo reintenta sin gastar intento. Un error sin código no se reconoce por su texto: se comprueba la base.
+        if (esErrorTransitorio(error) || !(await ports.baseDisponible())) throw error;
         // Fallo determinista de este evento (D102): solo él queda rechazado. El resto del lote se ingiere y se cierra.
         logger.error("history.event.failed", {
           providerMessageId: event.providerMessageId,

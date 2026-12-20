@@ -46,6 +46,11 @@ function evento(orgId: string, channelId: string, overrides: Partial<HistoryEven
   };
 }
 
+async function postLote(eventos: HistoryEventV2[]): Promise<Response> {
+  const { POST } = await import("@/app/api/gateway/events/route");
+  return POST(new Request("http://localhost/api/gateway/events", { method: "POST", body: JSON.stringify({ events: eventos }) }));
+}
+
 describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D97)", () => {
   let container: LiveContainer;
   let orgId: string;
@@ -79,11 +84,6 @@ describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D
     setLogSink();
     await container.close();
   }, 60_000);
-
-  async function postLote(eventos: HistoryEventV2[]): Promise<Response> {
-    const { POST } = await import("@/app/api/gateway/events/route");
-    return POST(new Request("http://localhost/api/gateway/events", { method: "POST", body: JSON.stringify({ events: eventos }) }));
-  }
 
   /** IDs de mensaje de un chat ordenados por seq (orden de la base). */
   async function ordenDelChat(chatJid: string): Promise<string[]> {
@@ -244,4 +244,39 @@ describe("cierre de lote de historial en la ruta /api/gateway/events (etapa g, D
     });
     return lineas;
   }
+});
+
+describe("base cerrada durante un apagado: la ruta sondea la base antes de ingerir (D102)", () => {
+  async function contenedorNuevo(): Promise<LiveContainer> {
+    return createLiveContainer({
+      pglite: await openDatabase(),
+      masterKey: parseMasterKey(randomBytes(32).toString("base64")),
+      realMode: true,
+    });
+  }
+
+  it("el cableado da la base por abierta y, tras cerrarla, por no disponible", async () => {
+    const container = await contenedorNuevo();
+    const ports = createHistoryPorts({ container, storage: SIN_MEDIOS });
+
+    expect(await ports.baseDisponible()).toBe(true);
+    // Se cierra el cliente y no el contenedor: así no hay un segundo cierre al terminar la prueba.
+    await container.client.close();
+    expect(await ports.baseDisponible()).toBe(false);
+  });
+
+  it("con la base cerrada, el lote responde 503 y no llega a ingerir ningún evento", async () => {
+    const container = await contenedorNuevo();
+    const ports = createHistoryPorts({ container, storage: SIN_MEDIOS });
+    const ingesta = vi.fn(ports.ingestHistoryEvent);
+    enRuta.ports = { ...ports, ingestHistoryEvent: ingesta };
+    enRuta.organizationId = randomUUID();
+    enRuta.channelId = randomUUID();
+    await container.client.close();
+
+    const res = await postLote([evento(enRuta.organizationId, enRuta.channelId, { providerMessageId: "C-1" })]);
+
+    expect(res.status).toBe(503);
+    expect(ingesta).not.toHaveBeenCalled();
+  });
 });

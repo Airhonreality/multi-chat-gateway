@@ -20,7 +20,7 @@ import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
 import { HistoryStore, type ChatKind, type ChatState, type QueueItem, type QueueKind } from "./store";
-import { type ContactName } from "./contact-names";
+import { nombresDeMensajes, type ContactName } from "./contact-names";
 import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
@@ -346,10 +346,14 @@ export class HistoryService {
     }
   }
 
-  /** Lote de `messaging-history.set`. */
+  /**
+   * Lote de `messaging-history.set`. Los nombres del lote son los de sus contactos y los pushName de sus mensajes (unidad 2e,
+   * D72): cada pushName es una observación de rango 1 con la hora de su mensaje (ver observacionDeMensaje). Se captura antes
+   * de cualquier otra decisión, como los contactos: también en una respuesta de sonda.
+   */
   captureSync(batch: HistoryBatch): void {
     const isOnDemand = batch.syncType === SYNC_TYPE_ON_DEMAND;
-    this.capturarNombresDelLote(batch.contacts ?? []);
+    this.capturarNombresDelLote([...(batch.contacts ?? []), ...nombresDeMensajes(batch.messages)]);
     // Diagnóstico: qué trae cada lote (tipo, cobertura de chats, mensajes y si es el último).
     this.deps.logger.info(
       {

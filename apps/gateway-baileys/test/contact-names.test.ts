@@ -162,8 +162,17 @@ describe("HistoryService: handles y JID nunca son nombre en los eventos", () => 
     h.service.captureSync(syncBatch({ messages: [waMessage({ id: "H2", jid: "999@lid", message: { conversation: "x" } })] }));
     await h.service.drain();
 
+    // Unidad 2e (D72): el pushName del mensaje es una observación de rango 1 de su contacto, con la hora del mensaje. Sin
+    // agenda ni nombre de chat válido, ese pushName nombra el chat. El handle "@ana" (nombre de chat, rango 2) no llega.
+    const HORA_DEL_MENSAJE_MS = (1_750_000_000 - 3_600) * 1000; // hora por defecto de waMessage (helpers.ts)
     const h1 = h.core.posted.find((e) => e.providerMessageId === "H1");
-    expect(h1).toMatchObject({ chatDisplayName: null, senderDisplayName: "Ana wa" });
+    expect(h1).toMatchObject({
+      chatDisplayName: "Ana wa",
+      chatDisplayNameRango: 1,
+      chatDisplayNameMarca: HORA_DEL_MENSAJE_MS,
+      senderDisplayName: "Ana wa",
+    });
+    expect(h1?.chatDisplayNameRango).not.toBe(2);
     expect(h.core.posted.find((e) => e.providerMessageId === "H3")?.senderDisplayName).toBeNull();
     const h2 = h.core.posted.find((e) => e.providerMessageId === "H2");
     expect(h2).toMatchObject({ chatDisplayName: null, senderDisplayName: null });

@@ -7,6 +7,7 @@ import { BaileysClient, esEstado, type HistoryBatch, type IncomingMessage } from
 import { CoreClient } from "./protocol";
 import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
+import { observacionDeMensaje } from "./history/contact-names";
 import { cuentaComoDesconexion } from "./history/rate-guard";
 import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
@@ -110,6 +111,7 @@ export class Gateway {
   private async toEvent(message: IncomingMessage): Promise<InboundEventV1> {
     const alternateContactId = await this.phoneJidOfLid(message.jid);
     const marca = this.marcaDelEntrante(message);
+    this.observarParticipante(message, marca);
     const nombre = this.nombreDelEntrante(message, alternateContactId, marca);
     return {
       schemaVersion: 1,
@@ -139,14 +141,37 @@ export class Gateway {
   }
 
   /**
+   * Unidad 2e (DP2, regla 3): en un grupo el pushName es del participante, no del grupo. Su observación (rango 1, con la
+   * marca del mensaje) se guarda en la tienda para el participante. Solo los grupos: en un chat individual el pushName ya
+   * viaja en el evento y el núcleo lo guarda. Sin participante, ninguna observación. Un fallo de la tienda no pierde el
+   * mensaje.
+   */
+  private observarParticipante(message: IncomingMessage, marca: number): void {
+    if (!message.jid.endsWith("@g.us")) return;
+    const observacion = observacionDeMensaje({
+      jid: message.jid,
+      participant: message.participant,
+      fromMe: false,
+      pushName: message.pushName,
+      marcaMs: marca,
+    });
+    if (!observacion) return;
+    try {
+      this.history.captureContacts([observacion]);
+    } catch (error) {
+      this.logger.warn({ error: String(error) }, "gateway.participant_name_failed");
+    }
+  }
+
+  /**
    * Nombre que el evento lleva al núcleo (DP2, unidad 2c): el que gana entre el pushName del mensaje (rango 1, con la marca
    * del propio mensaje, `marca`) y lo que la tienda del gateway guarda del contacto (agenda o pushName del historial), con su
    * rango y su marca. Es la misma regla que el núcleo: gana el rango mayor y, con el mismo rango, la marca más reciente. Sin
-   * nombre real, null.
+   * nombre real, null. En un grupo el evento describe al grupo: su pushName (del participante) no entra aquí (unidad 2e).
    */
   private nombreDelEntrante(message: IncomingMessage, alternateContactId: string | null, marca: number): NombreResuelto | null {
     const observaciones: ObservacionNombre[] = [];
-    if (esNombreReal(message.pushName)) {
+    if (!message.jid.endsWith("@g.us") && esNombreReal(message.pushName)) {
       observaciones.push({ id: message.jid, texto: message.pushName ?? "", fuente: "pushName", marca });
     }
     const jids = new Set([message.jid, ...(alternateContactId ? [alternateContactId] : [])]);

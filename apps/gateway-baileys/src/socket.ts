@@ -29,6 +29,8 @@ export interface IncomingMessage {
   timestamp: number | null;
   pushName: string | null;
   fromMe: boolean;
+  /** Participante que escribe en un grupo (key.participant); null en un chat individual (unidad 2e, DP2 regla 3). */
+  participant?: string | null;
 }
 
 /** Lote de `messaging-history.set` (sincronización inicial, reciente o bajo demanda). */
@@ -97,6 +99,7 @@ export function toIncomingText(message: WAMessage): IncomingMessage | null {
     timestamp: segundosDeMensaje(message.messageTimestamp),
     pushName: message.pushName ?? null,
     fromMe: false,
+    participant: message.key.participant ?? null,
   };
 }
 

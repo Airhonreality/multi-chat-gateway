@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { Gateway } from "../src/gateway";
 import type { HistoryService } from "../src/history/service";
-import type { BaileysClient, IncomingMessage } from "../src/socket";
-import { CHANNEL, CONTACT, ORG, makeHarness } from "./helpers";
+import { toIncomingText, type BaileysClient, type IncomingMessage } from "../src/socket";
+import { CHANNEL, CONTACT, GROUP, ORG, makeHarness, waMessage } from "./helpers";
 
 /**
  * Unidad 2c (DP2, camino en vivo): el evento de un mensaje entrante lleva el nombre que gana entre su pushName (rango 1,
@@ -158,5 +158,62 @@ describe("camino en vivo: el nombre del evento lleva su rango y su marca (DP2, u
     expect(evento.contactDisplayName).toBeNull();
     expect(evento).not.toHaveProperty("contactDisplayNameRango");
     expect(evento).not.toHaveProperty("contactDisplayNameMarca");
+  });
+});
+
+/** Participante sintético de un grupo (nunca un número real). */
+const PARTICIPANTE = "5215500000002@s.whatsapp.net";
+
+describe("camino en vivo: en un grupo el pushName es del participante, no del grupo (unidad 2e, DP2 regla 3)", () => {
+  it("(g0) el puente desde Baileys conserva el participante del grupo (key.participant)", () => {
+    const m = toIncomingText(
+      waMessage({
+        id: "GW0",
+        jid: GROUP,
+        participant: PARTICIPANTE,
+        seconds: SEG_MENSAJE,
+        pushName: "Carla Prueba",
+        message: { conversation: "hola" },
+      }),
+    );
+
+    expect(m).toMatchObject({ jid: GROUP, participant: PARTICIPANTE, pushName: "Carla Prueba" });
+  });
+
+  it("(g) un mensaje de grupo con participant y pushName: el evento no lleva ese nombre y la observación es para el participante", async () => {
+    const h = makeHarness();
+    const { core, onMessage } = setup(h.service);
+
+    onMessage(mensaje({ jid: GROUP, participant: PARTICIPANTE, pushName: "Carla Prueba", id: "GW1" }));
+    await flush();
+
+    expect(primerEvento(core)).toMatchObject({ externalContactId: GROUP });
+    expect(primerEvento(core).contactDisplayName).toBeNull();
+    expect(primerEvento(core)).not.toHaveProperty("contactDisplayNameRango");
+    expect(h.store.getName(PARTICIPANTE)).toEqual({ name: "Carla Prueba", source: "push_name", rango: 1, marca: MARCA_MENSAJE });
+    expect(h.store.getName(GROUP)).toBeNull();
+  });
+
+  it("(g2) un mensaje de grupo sin participant no genera observación y el evento no lleva el pushName", async () => {
+    const h = makeHarness();
+    const { core, onMessage } = setup(h.service);
+
+    onMessage(mensaje({ jid: GROUP, pushName: "Sin participante", id: "GW2" }));
+    await flush();
+
+    expect(primerEvento(core).contactDisplayName).toBeNull();
+    expect(h.store.getName(GROUP)).toBeNull();
+  });
+
+  it("(g3) el nombre guardado del grupo (agenda) gana a cualquier pushName, y el participante recibe su observación", async () => {
+    const h = makeHarness();
+    h.service.captureContacts([{ jid: GROUP, name: "Grupo agenda", source: "address_book", marca: RELOJ }]);
+    const { core, onMessage } = setup(h.service);
+
+    onMessage(mensaje({ jid: GROUP, participant: PARTICIPANTE, pushName: "Carla Prueba", id: "GW3" }));
+    await flush();
+
+    expect(h.store.getName(PARTICIPANTE)).toMatchObject({ name: "Carla Prueba", rango: 1 });
+    expect(primerEvento(core)).toMatchObject({ contactDisplayName: "Grupo agenda", contactDisplayNameRango: 3 });
   });
 });

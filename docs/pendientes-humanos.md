@@ -10,6 +10,7 @@ Formato:
 
 ## Abiertos
 
+- 2026-12-19 14:25 · Revisar el límite de uso de la cuenta: un sub-agente se detuvo dos veces por el límite de cinco horas (el aviso dice que se restablece a las 19:00, hora de Bogotá; el último añade "out of usage credits") · El trabajo con sub-agentes depende de ese límite · Si quieres que no espere hasta las 19:00, ampliar el plan o los créditos de uso · Terminar el diseño de la fase 2 y empezar la fase 3 sin esperar · Abierto, no bloqueante
 - 2026-12-19 · Decidir si se cierran las capturas de primera conexión (2026-12-18-primera-conexion y 2026-12-19-primera-conexion, ambas in_progress) · Es decisión del usuario (misión, pendientes no bloqueantes) · Cuando el usuario quiera · Ninguno: la captura sigue creciendo · Abierto, no bloqueante
 - 2026-12-19 · Revisar los commits locales de hoy (sin push y sin reescritura de historia) · Revisión del usuario al volver · Cuando vuelva · Ninguno · Abierto, no bloqueante
 - 2026-12-19 · Responder desde el teléfono a los mensajes de prueba · Solo el teléfono del usuario puede responder · Cuando el usuario pueda · Medición de latencia E2E (F5) · Abierto, no bloqueante

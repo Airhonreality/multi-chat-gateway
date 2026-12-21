@@ -340,3 +340,11 @@ Todo lo demás lo decide el director. La captura de primera conexión se mantien
 - Validación A con la captura real: no disponible (sin ventana de 50 o más mensajes en vivo con cobertura completa; D116). No está aprobada.
 - Suites completas: gateway 539 de 539, web 515 de 515, db 373 pasadas y 125 saltadas (sin DATABASE_URL_TEST).
 - Pendiente: reinicio de la gateway para que U4 entre en vigor (D117); R4 con teléfono (A3) y latencia real; R3 frente a WhatsApp Web; R7 48 horas.
+
+### Estado 2026-12-21 03:25
+
+- Procesos reiniciados con HEAD `6641a7e` (D119): web y gateway, con copias en frío previas.
+- Cola en draining: 51 a las 03:22.
+- Anclas firmadas: pendientes de comprobar (la firma HMAC no tiene aún un 200 verificado).
+- Reloj de R7 (48 h sin reinicios no planeados): EMPIEZA a las 03:22 del 21-12, tras la última parada planeada. Ese reloj se reinicia con cualquier reinicio no planeado.
+- Pendiente: R4 con teléfono (A3) y latencia real; R3 frente a WhatsApp Web; R7 48 horas (en curso desde 03:22 del 21-12).

@@ -326,3 +326,9 @@ Todo lo demás lo decide el director. La captura de primera conexión se mantien
 ### Estado 2026-12-20 13:22
 
 - Base viva reparada y web con HEAD (D114); cola del gateway a cero desde 13:18.
+
+### Estado 2026-12-20 22:17 (U4b, cierre de D115)
+
+- U4 en HEAD: recuperación tras apagón con armado en cada reconexión tras más de 60 s, y completitud acotada al tramo reciente (D116). Pruebas dirigidas de la recuperación: 16 en gateway-baileys, más 6 del almacén.
+- Replay de validación de U4: no cerrado (D116). La captura no tiene ventana con 50 o más mensajes ingeribles y cobertura del 100 %. Ventana de diagnóstico 16:14:00–16:16:00 UTC, con causa de la diferencia documentada.
+- Pendiente: reinicio de la gateway para que U4 entre en vigor (D117); R4 con teléfono (A3); latencia real; R3 frente a WhatsApp Web; R7 48 horas.

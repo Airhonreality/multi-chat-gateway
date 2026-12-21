@@ -42,7 +42,9 @@ function reconectarConMensaje(h: ReturnType<typeof makeHarness>, id: string, seg
 }
 
 describe("recuperación tras un apagón (U4)", () => {
-  it("(a) un chat sin tráfico tras reconectar queda partial con sin_ancla_superior y nunca complete", async () => {
+  // Corregido en D120: un chat sin tráfico tras reconectar no es un hueco. La prueba anterior codificaba la regresión
+  // (sin_ancla_superior para cualquier chat sin tráfico, que dejó 0 chats complete tras el reinicio de D119).
+  it("(a) un chat sin tráfico tras reconectar conserva su estado y no se marca partial", async () => {
     const h = makeHarness();
     h.store.ensureChat(CONTACT, "individual", null);
     h.core.anclas.push(anclaBase(M600, 600));
@@ -51,7 +53,7 @@ describe("recuperación tras un apagón (U4)", () => {
     await h.service.recuperar();
 
     expect(h.net.fetchOlder).not.toHaveBeenCalled();
-    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "sin_ancla_superior" });
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "pending", motivo: null });
   });
 
   it("(b) un recorrido de 2 páginas hasta la ancla inferior cierra con complete y entrega el hueco", async () => {
@@ -316,10 +318,11 @@ describe("la recuperación no sobrevalora la completitud (U4, D116)", () => {
     h.store.ensureChat(CONTACT, "individual", null);
     h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
     h.core.anclas.push(anclaBase(M600, 600));
-    // Primera conexión del proceso sin tráfico del chat: la recuperación lo deja partial (sin_ancla_superior).
+    // Primera conexión del proceso sin tráfico del chat: su backfill antiguo está completo y no hay huecos, así que sigue
+    // complete (D120). Antes, la regresión lo dejaba partial con sin_ancla_superior.
     h.service.noteConnected();
     await h.service.recuperar();
-    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "sin_ancla_superior", completoBackfill: true });
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", motivo: "completo_segun_whatsapp", completoBackfill: true });
 
     // Desconexión larga y reconexión con tráfico: se arma, se recorre el hueco y el chat vuelve a complete.
     h.service.noteConnectionClosed();
@@ -329,6 +332,69 @@ describe("la recuperación no sobrevalora la completitud (U4, D116)", () => {
       [mensaje(M900, 900), mensaje(M800, 800)],
       [mensaje(M700, 700), mensaje(M600, 600)],
     ]);
+    await h.service.recuperar();
+    await h.service.drain();
+
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", motivo: "completo_segun_whatsapp", completoBackfill: true });
+    h.service.stop();
+  });
+});
+
+describe("completitud tras un apagón (D120)", () => {
+  it("(a) un chat silencioso con backfill completo queda complete (no hay hueco que recuperar)", async () => {
+    const h = makeHarness();
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
+    h.store.setEstadoRecuperacion(CONTACT, "partial", "sin_ancla_superior");
+    h.core.anclas.push(anclaBase(M600, 600));
+
+    h.service.noteConnected();
+    await h.service.recuperar();
+
+    expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", motivo: "completo_segun_whatsapp", completoBackfill: true });
+    h.service.stop();
+  });
+
+  it("(b) un chat silencioso sin backfill completo conserva su estado, sin tocar su motivo", async () => {
+    const h = makeHarness();
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.store.setChatState(CONTACT, "partial", "limite_mensajes");
+    h.core.anclas.push(anclaBase(M600, 600));
+
+    h.service.noteConnected();
+    await h.service.recuperar();
+
+    expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "limite_mensajes", completoBackfill: false });
+    h.service.stop();
+  });
+
+  it("(c) un hueco detectado y no recuperado pasa de complete a partial con un motivo de la lista cerrada", async () => {
+    const h = makeHarness();
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
+    // Hubo tráfico tras reconectar, pero la base no tiene ancla inferior: el hueco no se puede cerrar.
+    reconectarConMensaje(h, M1000, 1000);
+
+    await h.service.recuperar();
+
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "ancla_inferior_no_encontrada", completoBackfill: true });
+    h.service.stop();
+  });
+
+  it("(d) un hueco recuperado no degrada: el chat con backfill completo vuelve a complete tras el recorrido", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
+    h.store.setEstadoRecuperacion(CONTACT, "partial", "ancla_inferior_no_encontrada");
+    h.core.anclas.push(anclaBase(M600, 600));
+    reconectarConMensaje(h, M1000, 1000);
+    responderPaginas(h, [
+      [mensaje(M900, 900), mensaje(M800, 800)],
+      [mensaje(M700, 700), mensaje(M600, 600)],
+    ]);
+
     await h.service.recuperar();
     await h.service.drain();
 

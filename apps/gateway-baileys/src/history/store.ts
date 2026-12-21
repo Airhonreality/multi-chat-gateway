@@ -5,6 +5,7 @@ import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE } from "@agency/core/src/pipeline/nombres";
 import type { ContadoresCola } from "@agency/core/src/pipeline/informe";
 import { type ContactName, type ContactNameSource } from "./contact-names";
+import { decidirRecalculoCompletitud, type DatosCompletitud } from "./completitud";
 import { parseFase, type FaseMedio } from "./medios";
 
 /**
@@ -276,7 +277,7 @@ export interface OpcionesHistorial {
    * Gancho de prueba: se llama antes de reconstruir la cola ("cola") y los chats ("chats"), dentro de la transacción de
    * migración. Si lanza, la migración se revierte entera.
    */
-  alPasoMigracion?: (paso: "cola" | "chats") => void;
+  alPasoMigracion?: (paso: "cola" | "chats" | "completitud") => void;
 }
 
 function textoONulo(valor: SQLOutputValue): string | null {
@@ -286,6 +287,9 @@ function textoONulo(valor: SQLOutputValue): string | null {
 function numeroONulo(valor: SQLOutputValue): number | null {
   return valor === null ? null : Number(valor);
 }
+
+/** Clave de history_meta que marca el recálculo único de la completitud (D120). */
+const CLAVE_RECALCULO_COMPLETITUD = "recalculo_completitud";
 
 /** Columnas de history_chats que lee la reconstrucción (motivo es NULL si la base no lo tenía). */
 interface FilaChatAntigua extends Row {
@@ -343,7 +347,7 @@ export class HistoryStore {
    *  - sin "motivo IS NOT NULL" en history_chats (anteriores a la unidad 3a2): se reconstruyen los chats y se reevalúan
    *    con decidirMigracionChat. Así también se corrigen los chats que la migración de 3a dejó sin motivo.
    */
-  private migrarEsquema(alPaso?: (paso: "cola" | "chats") => void): void {
+  private migrarEsquema(alPaso?: (paso: "cola" | "chats" | "completitud") => void): void {
     let paso = "esquema";
     let abierta = false;
     try {
@@ -360,6 +364,13 @@ export class HistoryStore {
         paso = "chats";
         alPaso?.("chats");
         this.reconstruirChats(Date.now());
+      }
+      // Recálculo único de la completitud (D120): corrige las marcas de armado sin tráfico que dejó U4 (D119).
+      if (this.getMeta(CLAVE_RECALCULO_COMPLETITUD) === null) {
+        paso = "completitud";
+        alPaso?.("completitud");
+        this.recalcularCompletitud();
+        this.setMeta(CLAVE_RECALCULO_COMPLETITUD, "d120");
       }
       this.db.exec("COMMIT");
       abierta = false;
@@ -458,6 +469,28 @@ export class HistoryStore {
     }
     this.db.exec("DROP TABLE history_chats");
     this.db.exec("ALTER TABLE history_chats_nueva RENAME TO history_chats");
+  }
+
+  /**
+   * Recalcula el estado de cada chat desde completo_backfill y los huecos registrados (D120, decidirRecalculoCompletitud).
+   * No toca mensajes ni la cola. Idempotente: una segunda pasada no cambia nada. Devuelve cuántos chats cambiaron.
+   */
+  recalcularCompletitud(): number {
+    let cambios = 0;
+    for (const chat of this.allChats()) {
+      const datos: DatosCompletitud = {
+        state: chat.state,
+        motivo: chat.motivo,
+        completoBackfill: chat.completoBackfill,
+        anclaSuperiorKey: chat.anclaSuperiorKey,
+        anclaSuperiorTs: chat.anclaSuperiorTs,
+      };
+      const nuevo = decidirRecalculoCompletitud(datos, this.tieneIncidenciaHora(chat.jid));
+      if (nuevo.state === chat.state && nuevo.motivo === chat.motivo) continue;
+      this.db.prepare("UPDATE history_chats SET state = ?, motivo = ? WHERE jid = ?").run(nuevo.state, nuevo.motivo, chat.jid);
+      cambios += 1;
+    }
+    return cambios;
   }
 
   /** Hay una respuesta de recorrido del chat: su fila backfill|jid está hecha. La usa la migración. */

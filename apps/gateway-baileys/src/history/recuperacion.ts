@@ -17,7 +17,8 @@
  * `presupuestoMs` por recuperación, `timeoutPaginaMs` por página y `concurrencia` chats a la vez.
  *
  * Motivos de un chat no recuperable (lista cerrada, MOTIVOS_RECUPERACION):
- *   sin_ancla_superior          el chat está en la base pero no tuvo tráfico tras reconectar. Nunca queda complete.
+ *   sin_ancla_superior          el chat tuvo tráfico tras reconectar, pero su ancla superior está incompleta (no se arma).
+ *                               Un chat sin tráfico no recibe este motivo: conserva su estado (D120).
  *   ancla_inferior_no_encontrada la respuesta vacía, sin la ancla inferior o más allá de su marca.
  *   tope_profundidad            se agotaron las páginas sin llegar a la ancla inferior.
  *   tope_tiempo                 se agotó el presupuesto global.
@@ -35,16 +36,9 @@ import { emparejarPeticiones, type BloqueOnDemand } from "./emparejamiento";
 import { messageSeconds } from "./mapper";
 import type { ChatRow } from "./store";
 import { maskJid } from "./identity";
+import { estadoPorCompletitud, tieneTrafico, type MotivoRecuperacion } from "./completitud";
 
-export const MOTIVOS_RECUPERACION = [
-  "sin_ancla_superior",
-  "ancla_inferior_no_encontrada",
-  "tope_profundidad",
-  "tope_tiempo",
-  "sin_bloque_on_demand",
-  "hora_invalida",
-] as const;
-export type MotivoRecuperacion = (typeof MOTIVOS_RECUPERACION)[number];
+export { MOTIVOS_RECUPERACION, type MotivoRecuperacion } from "./completitud";
 
 /** Clave de la meta donde vive el estado de la recuperación (persiste entre reinicios). */
 export const CLAVE_ESTADO_RECUPERACION = "recuperacion_apagon";
@@ -327,9 +321,15 @@ export class Recuperacion {
     if (chat === null) return "sin_cambios";
     const { requestJid, pnJid } = await this.puertos.resolverJid(jid).catch(() => ({ requestJid: jid, pnJid: null }));
     const ancla = anclas.get(jid) ?? (pnJid !== null ? anclas.get(pnJid) : undefined) ?? null;
-    const superior = this.anclaSuperiorDe(chat);
 
-    if (superior === null && ancla === null) return "sin_cambios";
+    // Chat sin tráfico tras reconectar: no hay hueco que recuperar. Conserva su estado; solo la completitud (D120) lo
+    // puede dar por completo si su backfill antiguo estaba completo.
+    if (!tieneTrafico(chat)) {
+      this.completar(jid, chat);
+      return "sin_cambios";
+    }
+    const superior = this.anclaSuperiorDe(chat);
+    // Hubo tráfico, pero la ancla superior está incompleta: no se puede armar la recuperación.
     if (superior === null) return this.marcarNoRecuperable(jid, "sin_ancla_superior");
     if (ancla === null) return this.marcarNoRecuperable(jid, "ancla_inferior_no_encontrada");
     // La captura ya trajo mensajes hasta la ancla inferior o más allá: no hay hueco que cerrar.
@@ -345,6 +345,16 @@ export class Recuperacion {
   private marcarNoRecuperable(jid: string, motivo: MotivoRecuperacion): ResultadoChat {
     this.puertos.marcar(jid, "partial", motivo);
     return motivo;
+  }
+
+  /**
+   * Completitud de un chat sin tráfico tras reconectar (D120): si su backfill antiguo está completo y no tiene huecos
+   * registrados, pasa a complete; si no, conserva su estado. Un chat sin tráfico no se marca partial.
+   */
+  private completar(jid: string, chat: ChatRow): void {
+    const decision = estadoPorCompletitud(chat, this.puertos.tieneIncidenciaHora(jid));
+    if (decision === null || (decision.state === chat.state && decision.motivo === chat.motivo)) return;
+    this.puertos.marcar(jid, decision.state, decision.motivo);
   }
 
   /**

@@ -348,3 +348,11 @@ Todo lo demás lo decide el director. La captura de primera conexión se mantien
 - Anclas firmadas: pendientes de comprobar (la firma HMAC no tiene aún un 200 verificado).
 - Reloj de R7 (48 h sin reinicios no planeados): EMPIEZA a las 03:22 del 21-12, tras la última parada planeada. Ese reloj se reinicia con cualquier reinicio no planeado.
 - Pendiente: R4 con teléfono (A3) y latencia real; R3 frente a WhatsApp Web; R7 48 horas (en curso desde 03:22 del 21-12).
+
+### Estado 2026-12-21 04:27 (D120, corrección de la completitud)
+
+- Commit c7e0e63 (gateway): un chat sin tráfico tras reconectar conserva su estado; la completitud sale de completo_backfill; recálculo único e idempotente en la migración del almacén (marca recalculo_completitud = d120).
+- Cifra de complete, partial y sin motivo (chats del historial del gateway): antes 0 / 516 / 0 (en la copia en frío de las 03:49, 220 con completo_backfill = 1); después 220 / 296 / 0 (validado en copia; en vivo, GET chatsComplete = 220 a las 04:26, partial 296 por inferencia de la copia).
+- Reinicio planeado del gateway: parado 03:49:41 con cola 0/0; copia en frío en ~/.cache/mcg-backups/2026-12-21-pre-d120/ (sha256 7fe43d6c…, quick_check ok); arrancado 03:50:29. WhatsApp conectado sin QR. TypeError 0 y history.dead 0 en el proceso nuevo. Cola 0/0 a las 04:26.
+- Pruebas: 18 nuevas y 2 corregidas. Suites: gateway 557 de 557, web 515 de 515.
+- Pendiente: R4 con teléfono (A3) y latencia real; R3 frente a WhatsApp Web; R7 48 horas (el reloj no se reinicia con este reinicio planeado); estado de la web por la reconciliación (no medido en su base).

@@ -1,6 +1,6 @@
 /**
  * Replay C1 del historial (D108): reproduce la ingesta de un prefijo de la captura cruda de la primera conexión sobre
- * una base PGlite nueva, con ids y reloj inyectados, y calcula un hash por tabla.
+ * una base PGlite nueva, con ids y reloj inyectados, y calcula un hash por tabla con clave natural (D118, clave-natural.ts).
  *
  * No reimplementa la ingesta: cada mensaje de `messages.upsert` y `messaging-history.set` pasa por el mapeo real del
  * gateway (`mapWAMessage`, origen "history") y por los puertos reales de historial (`createHistoryPorts`), que llaman a
@@ -14,12 +14,11 @@
  * siendo la misma: solo cambia la secuencia de registros.
  *
  * Uso (CLI): `tsx c1-replay.ts <prefijo.jsonl> <pasada-1> <pasada-2> [--apagon <T1> <T2>]`. Las carpetas de pasada deben
- * estar bajo ~/.cache/mcg-work/c1 o ~/.cache/mcg-work/u4 y se vacían antes de cada pasada. Sin `--apagon`, ambas pasadas
+ * estar bajo ~/.cache/mcg-work/c1, u4 o u4c y se vacían antes de cada pasada. Sin `--apagon`, ambas pasadas
  * son completas. Con `--apagon`, T1 y T2 son ISO 8601 (ventana [T1, T2)) y la pasada-2 simula el apagón; la pasada-1 sigue
  * completa. Imprime la cobertura y R1/R2 (medirInvariantesHistorial) de cada pasada. Código de salida 1 si los hashes
  * difieren.
  */
-import { createHash } from "node:crypto";
 import { readFile, rm, mkdir, stat } from "node:fs/promises";
 import { Buffer } from "node:buffer";
 import { homedir } from "node:os";
@@ -38,6 +37,7 @@ import type { MediaStorageAdapter } from "@agency/media-storage";
 import { mapWAMessage } from "../../../../../gateway-baileys/src/history/mapper";
 import { decodeRecordLine, type CaptureRecord } from "../../../../../gateway-baileys/src/raw-capture";
 import { setLogSink } from "../../log/logger";
+import { hashPorClaveNatural, hashTotal, tablasQueDifieren, type TablaHash } from "./clave-natural";
 import { createHistoryPorts } from "../wiring";
 import type { HistoryPorts } from "../ports";
 
@@ -51,15 +51,6 @@ export const RELOJ_REPLAY = new Date("2026-12-19T12:00:00.000Z");
 const ORGANIZACION_REPLAY = uuidDe(1);
 const CANAL_REPLAY = uuidDe(2);
 const PRIMER_ID_GENERADO = 100;
-
-/** Columnas de sistema con marca de tiempo que NO se comparan (escritas con el reloj del repositorio). */
-const CONTENIDO_AT = new Set(["occurred_at", "edited_at", "deleted_at", "sent_at", "last_message_at", "last_inbound_at"]);
-
-export interface TablaHash {
-  tabla: string;
-  filas: number;
-  sha256: string;
-}
 
 /** Ventana de apagón simulado: [desde, hasta) en ISO 8601, comparada con el `ts` de cada registro. */
 export interface VentanaApagon {
@@ -102,16 +93,13 @@ export interface OpcionesReplay {
   apagon?: VentanaApagon;
   /** Si es true, mide R1 y R2 sobre la base antes de cerrarla. */
   medirInvariantes?: boolean;
+  /** Primer número del contador de ids generados. Cambiarlo no debe cambiar el hash (D118). */
+  primerIdGenerado?: number;
 }
 
 /** UUID determinista de n (formato v4 válido, para columnas uuid). */
 export function uuidDe(n: number): string {
   return `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
-}
-
-/** Columna de sistema: marca de tiempo que escribe el reloj del repositorio, no el evento. */
-export function esColumnaDeSistema(nombre: string): boolean {
-  return nombre.endsWith("_at") && !CONTENIDO_AT.has(nombre);
 }
 
 /** Lee el prefijo de la captura y reproduce la ingesta. */
@@ -127,7 +115,7 @@ export async function replayLineas(lineas: readonly string[], opciones: Opciones
   const entrada = aplicado?.lineas ?? lineas;
   const client: DbClient = await openDatabase(opciones.dataDir);
   try {
-    const contador = contadorDeIds(PRIMER_ID_GENERADO);
+    const contador = contadorDeIds(opciones.primerIdGenerado ?? PRIMER_ID_GENERADO);
     const container = await createLiveContainer({
       pglite: client,
       masterKey: Buffer.alloc(32, 1),
@@ -149,7 +137,7 @@ export async function replayLineas(lineas: readonly string[], opciones: Opciones
     const resultado = await ingerir(entrada, ports);
     // Antes de cerrar: replayLineas cierra la base en finally, así que las invariantes se miden aquí dentro.
     const invariantes = opciones.medirInvariantes ? await medirInvariantesHistorial(container.client.db) : undefined;
-    const tablas = await hashPorTabla(container.client.db);
+    const tablas = await hashPorClaveNatural(container.client.db);
     return {
       ...resultado,
       ...(aplicado ? { apagon: aplicado.cobertura } : {}),
@@ -316,79 +304,14 @@ async function ingerir(lineas: readonly string[], ports: HistoryPorts): Promise<
   return resultado;
 }
 
-function filas(res: unknown): Array<Record<string, unknown>> {
-  return (Array.isArray(res) ? res : (res as { rows: Array<Record<string, unknown>> }).rows) as Array<Record<string, unknown>>;
-}
-
-function comillas(identificador: string): string {
-  return `"${identificador.replace(/"/g, '""')}"`;
-}
-
-/**
- * Hash por tabla: SELECT de las columnas no de sistema, ordenado por clave primaria (o por todas las columnas si no la
- * hay), con cada valor como texto. Una fila es una línea; la tabla, el sha256 de sus líneas.
- */
-export async function hashPorTabla(db: DbClient["db"]): Promise<TablaHash[]> {
-  const run = (sql: string) => db.execute(sql);
-  const tablas = filas(
-    await run(
-      "select table_name as nombre from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name",
-    ),
-  ).map((r) => String(r.nombre));
-  const salida: TablaHash[] = [];
-  for (const tabla of tablas) {
-    const columnas = filas(
-      await run(
-        `select column_name as nombre from information_schema.columns where table_schema = 'public' and table_name = '${tabla}' order by ordinal_position`,
-      ),
-    )
-      .map((r) => String(r.nombre))
-      .filter((c) => !esColumnaDeSistema(c));
-    const clave = filas(
-      await run(
-        `select kcu.column_name as nombre from information_schema.table_constraints tc join information_schema.key_column_usage kcu on kcu.constraint_name = tc.constraint_name and kcu.table_schema = tc.table_schema where tc.constraint_type = 'PRIMARY KEY' and tc.table_schema = 'public' and tc.table_name = '${tabla}' order by kcu.ordinal_position`,
-      ),
-    )
-      .map((r) => String(r.nombre))
-      .filter((c) => columnas.includes(c));
-    const hash = createHash("sha256");
-    if (columnas.length === 0) {
-      const [conteo] = filas(await run(`select count(*)::text as n from ${comillas(tabla)}`));
-      hash.update(`${String(conteo?.n ?? 0)}\n`);
-      salida.push({ tabla, filas: Number(conteo?.n ?? 0), sha256: hash.digest("hex") });
-      continue;
-    }
-    const seleccion = columnas.map((c) => `${comillas(c)}::text as ${comillas(c)}`).join(", ");
-    const orden = (clave.length > 0 ? clave : columnas).map((c) => `${comillas(c)}::text`).join(", ");
-    const filasTabla = filas(await run(`select ${seleccion} from ${comillas(tabla)} order by ${orden}`));
-    for (const fila of filasTabla) hash.update(`${JSON.stringify(columnas.map((c) => fila[c] ?? null))}\n`);
-    salida.push({ tabla, filas: filasTabla.length, sha256: hash.digest("hex") });
-  }
-  return salida;
-}
-
-function hashTotal(tablas: readonly TablaHash[]): string {
-  const hash = createHash("sha256");
-  for (const t of tablas) hash.update(`${t.tabla}:${t.filas}:${t.sha256}\n`);
-  return hash.digest("hex");
-}
-
-/** Compara dos pasadas tabla a tabla. Devuelve las tablas que difieren (vacío si son iguales). */
-export function tablasQueDifieren(a: readonly TablaHash[], b: readonly TablaHash[]): string[] {
-  const porNombre = new Map(b.map((t) => [t.tabla, t]));
-  const difieren: string[] = [];
-  for (const t of a) {
-    const otra = porNombre.get(t.tabla);
-    if (!otra || otra.sha256 !== t.sha256 || otra.filas !== t.filas) difieren.push(t.tabla);
-  }
-  for (const t of b) if (!a.some((x) => x.tabla === t.tabla)) difieren.push(t.tabla);
-  return difieren;
-}
-
 /* ------------------------------------------------------------------ CLI */
 
-/** Raíces permitidas para las carpetas de pasada: la del replay C1 y la de la unidad U4. Nada fuera de ellas. */
-const RAICES_PASADAS = [path.join(homedir(), ".cache", "mcg-work", "c1"), path.join(homedir(), ".cache", "mcg-work", "u4")];
+/** Raíces permitidas para las carpetas de pasada: replay C1, unidad U4 y U4c (D118). Nada fuera de ellas. */
+const RAICES_PASADAS = [
+  path.join(homedir(), ".cache", "mcg-work", "c1"),
+  path.join(homedir(), ".cache", "mcg-work", "u4"),
+  path.join(homedir(), ".cache", "mcg-work", "u4c"),
+];
 
 async function preparaPasada(dir: string): Promise<string> {
   const absoluta = path.resolve(dir);

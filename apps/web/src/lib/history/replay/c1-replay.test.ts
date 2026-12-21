@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createLiveContainer, openDatabase } from "@agency/db";
-import { aplicarApagon, esColumnaDeSistema, replayLineas, tablasQueDifieren } from "./c1-replay";
+import { aplicarApagon, replayLineas } from "./c1-replay";
+import { esColumnaDeSistema, tablasQueDifieren } from "./clave-natural";
 
 const CHAT_A = "573000000000@s.whatsapp.net";
 const CHAT_B = "573111111111@s.whatsapp.net";
@@ -129,6 +130,36 @@ describe("replay C1: determinismo con ids y reloj inyectados", () => {
     expect(modificada.sha256).not.toBe(original.sha256);
     expect(tablasQueDifieren(original.tablas, modificada.tablas)).toContain("messages");
   }, 120_000);
+
+  it("el hash por clave natural no cambia con el orden de generación de los ids (D118)", async () => {
+    const lineas = capturaSintetica();
+
+    // Con otro contador los uuid generados cambian (uuidDe(100) frente a uuidDe(5001)); el hash no debe cambiar.
+    const base = await replayLineas(lineas);
+    const otrosIds = await replayLineas(lineas, { primerIdGenerado: 5_000 });
+
+    expect(otrosIds.ingeridos).toBe(base.ingeridos);
+    expect(tablasQueDifieren(base.tablas, otrosIds.tablas)).toEqual([]);
+    expect(otrosIds.sha256).toBe(base.sha256);
+  }, 120_000);
+
+  it("el comparador por clave natural detecta un cambio en la clave de un mensaje y en el chat (D118)", async () => {
+    const base = capturaSintetica();
+    const otroId = base.map((linea) => linea.replace(/"B-1"/g, '"B-9"'));
+    const otroChat = base.map((linea) => linea.replace(/573111111111@s\.whatsapp\.net/g, "573222222222@s.whatsapp.net"));
+
+    const original = await replayLineas(base);
+    const conOtroId = await replayLineas(otroId);
+    const conOtroChat = await replayLineas(otroChat);
+
+    // La clave natural del mensaje es (canal, providerMessageId): cambiarla debe aparecer en messages.
+    expect(tablasQueDifieren(original.tablas, conOtroId.tablas)).toContain("messages");
+    // El chat es la clave de la conversación y del contacto: cambiarlo debe aparecer en conversations y contacts.
+    const difierenChat = tablasQueDifieren(original.tablas, conOtroChat.tablas);
+    expect(difierenChat).toContain("conversations");
+    expect(difierenChat).toContain("messages");
+    expect(conOtroChat.sha256).not.toBe(original.sha256);
+  }, 120_000);
 });
 
 describe("replay C1: apagón simulado con reinyección ON_DEMAND (U4, D115)", () => {
@@ -220,10 +251,12 @@ describe("comportamiento por defecto sin inyección", () => {
     }
   });
 
-  it("la regla de columnas de sistema excluye *_at de sistema y conserva las horas del mensaje", () => {
+  it("solo created_at y updated_at quedan fuera del hash: el resto de columnas de datos se comparan", () => {
     expect(esColumnaDeSistema("created_at")).toBe(true);
     expect(esColumnaDeSistema("updated_at")).toBe(true);
     expect(esColumnaDeSistema("occurred_at")).toBe(false);
+    expect(esColumnaDeSistema("last_message_at")).toBe(false);
+    expect(esColumnaDeSistema("first_seen_at")).toBe(false);
     expect(esColumnaDeSistema("body")).toBe(false);
   });
 });

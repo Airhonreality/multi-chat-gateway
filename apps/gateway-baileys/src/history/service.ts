@@ -260,7 +260,7 @@ export class HistoryService {
       },
       chats: () => this.store.allChats(),
       chat: (jid) => this.store.getChat(jid),
-      marcar: (jid, state, motivo) => this.markChatState(jid, state, motivo),
+      marcar: (jid, state, motivo) => this.marcarRecuperacion(jid, state, motivo),
       tieneIncidenciaHora: (jid) => this.store.tieneIncidenciaHora(jid),
       observarAnclaSuperior: (jid, keyJson, ts) => {
         this.store.observarAnclaSuperior(jid, keyJson, ts);
@@ -551,6 +551,11 @@ export class HistoryService {
     if (message.key.fromMe || !jid || !id || segundos === null) return;
     const keyJson = JSON.stringify({ remoteJid: jid, fromMe: false, id, participant: message.key.participant ?? undefined });
     this.recuperacion.observarRecibido(jid, keyJson, segundos);
+  }
+
+  /** Cualquier cierre de la conexión (también los que no cuentan para la pausa). Fija el inicio del hueco (U4, D116). */
+  noteConnectionClosed(): void {
+    this.recuperacion.alDesconectar();
   }
 
   noteDisconnect(): void {
@@ -911,6 +916,15 @@ export class HistoryService {
    */
   private markChatState(jid: string, state: "complete" | "partial" | "pendiente_de_red", motivo: string | null = null): void {
     this.store.setChatState(jid, state, motivo);
+    this.chatStateOutbox.set(jid, estadoDelNucleo(state));
+  }
+
+  /**
+   * Estado del tramo reciente, fijado por la recuperación tras un apagón (D116). No cambia si el backfill antiguo del chat
+   * estaba completo: solo el backfill escribe completo_backfill (store.setChatState).
+   */
+  private marcarRecuperacion(jid: string, state: "complete" | "partial", motivo: string): void {
+    this.store.setEstadoRecuperacion(jid, state, motivo);
     this.chatStateOutbox.set(jid, estadoDelNucleo(state));
   }
 

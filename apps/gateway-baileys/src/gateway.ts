@@ -60,6 +60,8 @@ export class Gateway {
         { whatsappStatus: statusCode, reason: error instanceof Error ? error.message : String(error), healthType },
         "gateway.whatsapp_disconnected",
       );
+      // Todo cierre cuenta para el inicio del hueco de la recuperación (U4, D116), no solo los de la pausa automática.
+      this.history.noteConnectionClosed();
       // Solo cuentan para la pausa automática los cierres que no son del propio parado, ni 408 (QR caducado) ni 515.
       if (healthType === "disconnected" && cuentaComoDesconexion({ statusCode, parando: this.client.isStopping })) {
         this.history.noteDisconnect();

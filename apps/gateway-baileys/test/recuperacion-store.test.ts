@@ -99,3 +99,50 @@ describe("HistoryStore: ancla superior del apagón (U4)", () => {
     store.close();
   });
 });
+
+describe("HistoryStore: backfill antiguo completo frente a la recuperación (U4, D116)", () => {
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    fs.mkdirSync(RAIZ_PRUEBAS, { recursive: true, mode: 0o700 });
+    dir = fs.mkdtempSync(path.join(RAIZ_PRUEBAS, "completitud-"));
+    file = path.join(dir, "history.sqlite");
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("setChatState fija completo_backfill según el estado; setEstadoRecuperacion no lo cambia", () => {
+    const store = new HistoryStore(file);
+    store.ensureChat("c", "individual", null);
+    store.setChatState("c", "complete", "completo_segun_whatsapp");
+    expect(store.getChat("c")).toMatchObject({ state: "complete", completoBackfill: true });
+
+    store.setEstadoRecuperacion("c", "partial", "sin_ancla_superior");
+    expect(store.getChat("c")).toMatchObject({ state: "partial", motivo: "sin_ancla_superior", completoBackfill: true });
+
+    store.setChatState("c", "partial", "limite_mensajes");
+    expect(store.getChat("c")).toMatchObject({ state: "partial", completoBackfill: false });
+    store.close();
+  });
+
+  it("una base anterior sin completo_backfill se migra: las filas complete lo marcan y las demás no", () => {
+    const first = new HistoryStore(file);
+    first.ensureChat("c-completo", "individual", null);
+    first.setChatState("c-completo", "complete", "completo_segun_whatsapp");
+    first.ensureChat("c-parcial", "individual", null);
+    first.setChatState("c-parcial", "partial", "limite_mensajes");
+    first.close();
+
+    const raw = new DatabaseSync(file);
+    raw.exec("ALTER TABLE history_chats DROP COLUMN completo_backfill");
+    raw.close();
+
+    const second = new HistoryStore(file);
+    expect(second.getChat("c-completo")).toMatchObject({ state: "complete", completoBackfill: true });
+    expect(second.getChat("c-parcial")).toMatchObject({ state: "partial", motivo: "limite_mensajes", completoBackfill: false });
+    second.close();
+  });
+});

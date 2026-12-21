@@ -60,6 +60,11 @@ export interface ChatRow {
   anclaSuperiorKey: string | null;
   /** Marca en segundos de la ancla superior del apagón. */
   anclaSuperiorTs: number | null;
+  /**
+   * El backfill antiguo del chat llegó a complete (D116). Solo lo escribe el backfill (setChatState): la recuperación tras un
+   * apagón no lo cambia, así que cerrar el tramo reciente no puede dar por completo un chat cuyo historial antiguo es parcial.
+   */
+  completoBackfill: boolean;
   state: ChatState;
   /** Motivo de un estado que no es pending ni importing (§2.1), y de complete (completo_segun_whatsapp). Null si no hay. */
   motivo: string | null;
@@ -115,6 +120,7 @@ function definicionChats(nombre: string): string {
   motivo TEXT,
   ancla_superior_key TEXT,
   ancla_superior_ts INTEGER,
+  completo_backfill INTEGER NOT NULL DEFAULT 0,
   CHECK (state IN ('pending', 'importing', 'complete') OR motivo IS NOT NULL)
 );`;
 }
@@ -197,6 +203,7 @@ function toChat(row: Row): ChatRow {
     messagesImported: Number(row.messages_imported),
     anclaSuperiorKey: row.ancla_superior_key === null || row.ancla_superior_key === undefined ? null : String(row.ancla_superior_key),
     anclaSuperiorTs: row.ancla_superior_ts === null || row.ancla_superior_ts === undefined ? null : Number(row.ancla_superior_ts),
+    completoBackfill: Number(row.completo_backfill ?? 0) === 1,
   };
 }
 
@@ -388,6 +395,11 @@ export class HistoryStore {
     // Ancla superior de la recuperación tras un apagón (recuperacion.ts). Aditivo: las filas anteriores quedan a NULL.
     if (!columnas("history_chats").includes("ancla_superior_key")) this.db.exec("ALTER TABLE history_chats ADD COLUMN ancla_superior_key TEXT");
     if (!columnas("history_chats").includes("ancla_superior_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN ancla_superior_ts INTEGER");
+    // Backfill antiguo completo (D116). Las filas complete anteriores lo estaban por el backfill: se marcan aquí.
+    if (!columnas("history_chats").includes("completo_backfill")) {
+      this.db.exec("ALTER TABLE history_chats ADD COLUMN completo_backfill INTEGER NOT NULL DEFAULT 0");
+      this.db.exec("UPDATE history_chats SET completo_backfill = 1 WHERE state = 'complete'");
+    }
     // La fase de los medios (diseño §2.3). Las bases anteriores no la tienen.
     if (!columnas("history_queue").includes("fase")) this.db.exec("ALTER TABLE history_queue ADD COLUMN fase TEXT");
     // Unidad 2b (DP2): rango y marca por nombre. Las filas anteriores quedan sin rango ni marca (cuentan 0).
@@ -413,8 +425,8 @@ export class HistoryStore {
       .all() as FilaChatAntigua[];
     this.db.exec(definicionChats("history_chats_nueva"));
     const insertar = this.db.prepare(
-      `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, motivo, messages_imported, ancla_superior_key, ancla_superior_ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO history_chats_nueva (jid, kind, display_name, display_name_marca, oldest_key, oldest_ts, newest_ts, state, motivo, messages_imported, ancla_superior_key, ancla_superior_ts, completo_backfill)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const fila of antiguas) {
       const jid = String(fila.jid);
@@ -427,6 +439,7 @@ export class HistoryStore {
         incidenciaHora: this.tieneIncidenciaHora(jid),
       });
       if (decision.recorrer) this.reencolarBackfill(jid, ahora);
+      // Las bases anteriores no tienen recuperación: su estado complete es el del backfill (D116).
       insertar.run(
         jid,
         fila.kind,
@@ -440,6 +453,7 @@ export class HistoryStore {
         fila.messages_imported,
         fila.ancla_superior_key,
         fila.ancla_superior_ts,
+        decision.state === "complete" ? 1 : 0,
       );
     }
     this.db.exec("DROP TABLE history_chats");
@@ -909,7 +923,7 @@ export class HistoryStore {
           "UPDATE history_queue SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE natural_key = ? AND status <> 'running'",
         )
         .run(now, backfillKey);
-      this.db.prepare("UPDATE history_chats SET state = 'pending', motivo = NULL WHERE jid = ?").run(jid);
+      this.db.prepare("UPDATE history_chats SET state = 'pending', motivo = NULL, completo_backfill = 0 WHERE jid = ?").run(jid);
       this.db.exec("COMMIT");
       return Number(requeued.changes);
     } catch (error) {
@@ -1046,8 +1060,21 @@ export class HistoryStore {
     this.db.prepare("UPDATE history_chats SET oldest_key = ?, oldest_ts = ? WHERE jid = ?").run(keyJson, ts, jid);
   }
 
-  /** Cambia el estado del chat con su motivo (§2.1). Sin motivo, el anterior se borra: un estado no arrastra el de antes. */
+  /**
+   * Cambia el estado del chat con su motivo (§2.1). Sin motivo, el anterior se borra: un estado no arrastra el de antes.
+   * Lo llama el backfill: fija también si su historial antiguo está completo (completo_backfill, D116).
+   */
   setChatState(jid: string, state: ChatState, motivo: string | null = null): void {
+    this.db
+      .prepare("UPDATE history_chats SET state = ?, motivo = ?, completo_backfill = ? WHERE jid = ?")
+      .run(state, motivo, state === "complete" ? 1 : 0, jid);
+  }
+
+  /**
+   * Cambia el estado del chat por la recuperación tras un apagón (D116): solo el estado del tramo reciente. No toca
+   * completo_backfill: un chat no pasa a complete por cerrar el tramo reciente si su backfill antiguo no lo estaba.
+   */
+  setEstadoRecuperacion(jid: string, state: ChatState, motivo: string | null): void {
     this.db.prepare("UPDATE history_chats SET state = ?, motivo = ? WHERE jid = ?").run(state, motivo, jid);
   }
 
@@ -1062,7 +1089,7 @@ export class HistoryStore {
   reopenPartialChats(): number {
     const result = this.db
       .prepare(
-        `UPDATE history_chats SET state = 'pending', motivo = NULL
+        `UPDATE history_chats SET state = 'pending', motivo = NULL, completo_backfill = 0
          WHERE state = 'partial' AND jid IN (
            SELECT json_extract(payload, '$.chatJid') FROM history_queue
            WHERE kind = 'backfill_chat' AND status = 'pending'

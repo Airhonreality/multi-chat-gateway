@@ -66,6 +66,12 @@ export interface OpcionesRecuperacion {
   retardoReanudarMs: number;
 }
 
+/**
+ * Desconexión mayor que esta ventana (ms) arma una recuperación nueva en la reconexión (D116). Una desconexión más corta no
+ * arma nada: el hueco es pequeño y la captura en vivo lo cubre. Es decisión del director; no es una opción de despliegue.
+ */
+export const VENTANA_RECONEXION_MS = 60_000;
+
 export const OPCIONES_RECUPERACION_POR_DEFECTO = {
   profundidadMaxima: 4,
   presupuestoMs: 240_000,
@@ -102,7 +108,10 @@ export interface PuertosRecuperacion {
   ingerir(message: WAMessage): void;
   chats(): ChatRow[];
   chat(jid: string): ChatRow | null;
-  /** Cambia el estado del chat. El servicio lo deja pendiente de comunicar al núcleo. */
+  /**
+   * Cambia el estado del tramo reciente. No toca si el backfill antiguo estaba completo (D116). El servicio lo deja
+   * pendiente de comunicar al núcleo.
+   */
   marcar(jid: string, state: "complete" | "partial", motivo: string): void;
   tieneIncidenciaHora(jid: string): boolean;
   observarAnclaSuperior(jid: string, keyJson: string, ts: number): void;
@@ -114,8 +123,11 @@ export interface PuertosRecuperacion {
   logger: Logger;
 }
 
-/** Resultado de recuperar un chat: "ok", un motivo, o "sin_cambios" si la base y el gateway no tienen nada del chat. */
-export type ResultadoChat = "ok" | MotivoRecuperacion | "sin_cambios";
+/**
+ * Resultado de recuperar un chat: "ok" (chat complete), "tramo_cerrado" (tramo reciente cerrado, pero el backfill antiguo no
+ * estaba completo: el chat no sube), un motivo, o "sin_cambios" si la base y el gateway no tienen nada del chat.
+ */
+export type ResultadoChat = "ok" | "tramo_cerrado" | MotivoRecuperacion | "sin_cambios";
 
 interface AnclaInferior {
   providerMessageId: string;
@@ -144,6 +156,8 @@ export class Recuperacion {
   private capturando = false;
   private corriendo = false;
   private primeraConexion = true;
+  /** Instante (ms) en que se cerró la última conexión, hasta la siguiente apertura. Null si la conexión está abierta. */
+  private desconectadaDesde: number | null = null;
 
   constructor(
     private readonly puertos: PuertosRecuperacion,
@@ -152,11 +166,20 @@ export class Recuperacion {
     this.opciones = { ...OPCIONES_RECUPERACION_POR_DEFECTO, ...opciones };
   }
 
+  /** Conexión cerrada (cualquier cierre). Solo fija el instante de la primera desconexión: un cierre repetido no lo mueve. */
+  alDesconectar(): void {
+    if (this.desconectadaDesde === null) this.desconectadaDesde = this.puertos.now();
+  }
+
   /**
    * Conexión abierta. La primera de cada proceso arma la recuperación: el proceso estuvo parado, así que hubo apagón. Una
-   * reconexión tras una interrupción de la recuperación la reanuda con los pendientes guardados.
+   * reconexión tras una interrupción de la recuperación la reanuda con los pendientes guardados. Cualquier otra reconexión
+   * arma una recuperación nueva si la desconexión duró más de VENTANA_RECONEXION_MS (D116). No arma si ya hay una captura
+   * pendiente o una recuperación corriendo: una desconexión no duplica la recuperación de otra.
    */
   alConectar(): void {
+    const desconectadaDesde = this.desconectadaDesde;
+    this.desconectadaDesde = null;
     if (this.primeraConexion) {
       this.primeraConexion = false;
       this.armar();
@@ -165,7 +188,10 @@ export class Recuperacion {
     const estado = this.puertos.leerEstado();
     if (estado?.estado === "interrumpida" && !this.corriendo) {
       this.programar(this.opciones.retardoReanudarMs);
+      return;
     }
+    if (desconectadaDesde === null || this.capturando || this.corriendo) return;
+    if (this.puertos.now() - desconectadaDesde > VENTANA_RECONEXION_MS) this.armar();
   }
 
   /**
@@ -307,8 +333,8 @@ export class Recuperacion {
     if (superior === null) return this.marcarNoRecuperable(jid, "sin_ancla_superior");
     if (ancla === null) return this.marcarNoRecuperable(jid, "ancla_inferior_no_encontrada");
     // La captura ya trajo mensajes hasta la ancla inferior o más allá: no hay hueco que cerrar.
-    if (superior.ts <= ancla.ts) return this.cerrar(jid);
-    return this.recorrer(jid, requestJid, pnJid, superior, ancla, inicio);
+    if (superior.ts <= ancla.ts) return this.cerrar(jid, chat);
+    return this.recorrer(jid, requestJid, pnJid, superior, ancla, inicio, chat);
   }
 
   private anclaSuperiorDe(chat: ChatRow): AnclaSuperior | null {
@@ -321,8 +347,14 @@ export class Recuperacion {
     return motivo;
   }
 
-  /** Cierre con ancla completa: complete, salvo que haya mensajes en cuarentena de hora (D71, P2). */
-  private cerrar(jid: string): ResultadoChat {
+  /**
+   * Cierre del tramo reciente (D116). La recuperación cambia solo el estado de ese tramo: el chat pasa a complete únicamente
+   * si su backfill antiguo ya estaba complete. Si no lo estaba, el estado queda como está (partial del backfill, o pending
+   * mientras el backfill corre) y el resultado es "tramo_cerrado". Con backfill completo, mensajes en cuarentena de hora
+   * (D71, P2) lo dejan partial con hora_invalida.
+   */
+  private cerrar(jid: string, chat: ChatRow): ResultadoChat {
+    if (!chat.completoBackfill) return "tramo_cerrado";
     if (this.puertos.tieneIncidenciaHora(jid)) {
       this.puertos.marcar(jid, "partial", "hora_invalida");
       return "hora_invalida";
@@ -339,6 +371,7 @@ export class Recuperacion {
     superior: AnclaSuperior,
     ancla: AnclaInferior,
     inicio: number,
+    chat: ChatRow,
   ): Promise<ResultadoChat> {
     const { tamanoPagina, profundidadMaxima, presupuestoMs, timeoutPaginaMs } = this.opciones;
     const chats = [jid, requestJid, pnJid].filter((id): id is string => id !== null);
@@ -406,7 +439,7 @@ export class Recuperacion {
       cursor = { keyJson: claveDeMensaje(masAntiguo.mensaje.key), ts: masAntiguo.segundos };
     }
 
-    if (motivo === null) return this.cerrar(jid);
+    if (motivo === null) return this.cerrar(jid, chat);
     return this.marcarNoRecuperable(jid, motivo);
   }
 

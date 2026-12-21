@@ -58,6 +58,8 @@ describe("recuperación tras un apagón (U4)", () => {
     const h = makeHarness({ config: { blockSize: 2 } });
     h.core.anclas.push(anclaBase(M600, 600));
     reconectarConMensaje(h, M1000, 1000);
+    // El backfill antiguo del chat ya estaba completo: solo entonces el tramo reciente cerrado da complete (D116).
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
     responderPaginas(h, [
       [mensaje(M900, 900), mensaje(M800, 800)],
       [mensaje(M700, 700), mensaje(M600, 600)],
@@ -128,6 +130,7 @@ describe("recuperación tras un apagón (U4)", () => {
     const h = makeHarness({ config: { blockSize: 2 } });
     h.core.anclas.push(anclaBase(M600, 600));
     reconectarConMensaje(h, M1000, 1000);
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
     let pagina = 0;
     const paginas = [[mensaje(M900, 900), mensaje(M800, 800)], [mensaje(M700, 700), mensaje(M600, 600)]];
     h.net.fetchOlder.mockImplementation(async () => {
@@ -142,9 +145,9 @@ describe("recuperación tras un apagón (U4)", () => {
 
     await h.service.recuperar();
 
-    // Interrumpida: el chat no recibe motivo ni estado de recuperación; la base no se marca como no recuperable.
+    // Interrumpida: el chat no recibe motivo de recuperación ni cambia de estado (sigue el del backfill, complete).
     expect(h.net.fetchOlder).toHaveBeenCalledTimes(1);
-    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "pending", motivo: null });
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", motivo: "completo_segun_whatsapp" });
     expect(h.store.getMeta("recuperacion_apagon")).toContain('"estado":"interrumpida"');
 
     // Reconectada la red, la recuperación continúa desde la ancla superior guardada.
@@ -193,5 +196,143 @@ describe("recuperación tras un apagón (U4)", () => {
 
     expect(h.store.getChat(CONTACT)).toMatchObject({ state: "pending", motivo: null });
     expect(h.store.getMeta("recuperacion_apagon")).toContain('"estado":"interrumpida"');
+  });
+});
+
+/** Estado persistido de la recuperación (JSON en la meta). `inicio` es el reloj de la última armada o ejecución. */
+function estadoRecuperacion(h: ReturnType<typeof makeHarness>): { estado: string; inicio: number } {
+  return JSON.parse(h.store.getMeta("recuperacion_apagon") ?? "{}") as { estado: string; inicio: number };
+}
+
+describe("armado en cada reconexión (U4, D116)", () => {
+  /** Primera conexión del proceso: la arma y la deja correr. Devuelve el inicio de esa recuperación. */
+  async function primeraConexion(h: ReturnType<typeof makeHarness>): Promise<number> {
+    h.service.noteConnected();
+    await h.service.recuperar();
+    return estadoRecuperacion(h).inicio;
+  }
+
+  it("(a) una desconexión de 5 minutos sin reiniciar el proceso arma una recuperación nueva", async () => {
+    const h = makeHarness();
+    const t0 = await primeraConexion(h);
+
+    h.service.noteConnectionClosed();
+    h.advance(5 * 60_000);
+    h.service.noteConnected();
+
+    expect(estadoRecuperacion(h)).toMatchObject({ estado: "capturando", inicio: t0 + 5 * 60_000 });
+    h.service.stop();
+  });
+
+  it("(b) una desconexión de 10 segundos no arma nada", async () => {
+    const h = makeHarness();
+    const t0 = await primeraConexion(h);
+
+    h.service.noteConnectionClosed();
+    h.advance(10_000);
+    h.service.noteConnected();
+
+    expect(estadoRecuperacion(h)).toMatchObject({ estado: "terminada", inicio: t0 });
+    h.service.stop();
+  });
+
+  it("(b') una desconexión de exactamente 60 segundos no arma: solo por encima de la ventana", async () => {
+    const h = makeHarness();
+    const t0 = await primeraConexion(h);
+
+    h.service.noteConnectionClosed();
+    h.advance(60_000);
+    h.service.noteConnected();
+
+    expect(estadoRecuperacion(h)).toMatchObject({ estado: "terminada", inicio: t0 });
+    h.service.stop();
+  });
+
+  it("(c) dos reconexiones seguidas, con la captura aún pendiente, no duplican la recuperación", async () => {
+    const h = makeHarness();
+    await primeraConexion(h);
+    const anclasAntes = h.core.listAnchors.mock.calls.length;
+
+    h.service.noteConnectionClosed();
+    h.advance(5 * 60_000);
+    h.service.noteConnected();
+    const armada = estadoRecuperacion(h);
+
+    // Segunda desconexión larga antes de que corra la captura: no se rearma (las anclas de la primera siguen).
+    h.service.noteConnectionClosed();
+    h.advance(5 * 60_000);
+    h.service.noteConnected();
+    expect(estadoRecuperacion(h)).toEqual(armada);
+
+    await h.service.recuperar();
+    expect(h.core.listAnchors.mock.calls.length - anclasAntes).toBe(1);
+    h.service.stop();
+  });
+
+  it("(c') cada desconexión larga, una vez terminada la anterior, arma su propia recuperación", async () => {
+    const h = makeHarness();
+    await primeraConexion(h);
+    const anclasAntes = h.core.listAnchors.mock.calls.length;
+
+    h.service.noteConnectionClosed();
+    h.advance(5 * 60_000);
+    h.service.noteConnected();
+    await h.service.recuperar();
+
+    h.service.noteConnectionClosed();
+    h.advance(5 * 60_000);
+    h.service.noteConnected();
+    expect(estadoRecuperacion(h)).toMatchObject({ estado: "capturando" });
+    await h.service.recuperar();
+
+    expect(h.core.listAnchors.mock.calls.length - anclasAntes).toBe(2);
+    h.service.stop();
+  });
+});
+
+describe("la recuperación no sobrevalora la completitud (U4, D116)", () => {
+  it("(h) un chat partial por backfill antiguo sigue partial aunque el tramo reciente quede cerrado", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.store.setChatState(CONTACT, "partial", "limite_mensajes");
+    h.core.anclas.push(anclaBase(M600, 600));
+    reconectarConMensaje(h, M1000, 1000);
+    responderPaginas(h, [
+      [mensaje(M900, 900), mensaje(M800, 800)],
+      [mensaje(M700, 700), mensaje(M600, 600)],
+    ]);
+
+    await h.service.recuperar();
+
+    // El tramo reciente se cerró (la ancla inferior está en la página), pero el backfill antiguo no estaba completo.
+    const meta = JSON.parse(h.store.getMeta("recuperacion_apagon") ?? "{}") as { resultados: Record<string, string> };
+    expect(meta.resultados[CONTACT]).toBe("tramo_cerrado");
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "limite_mensajes", completoBackfill: false });
+    h.service.stop();
+  });
+
+  it("(i) un chat completo por backfill que la recuperación dejó partial vuelve a complete al cerrar el tramo reciente", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
+    h.core.anclas.push(anclaBase(M600, 600));
+    // Primera conexión del proceso sin tráfico del chat: la recuperación lo deja partial (sin_ancla_superior).
+    h.service.noteConnected();
+    await h.service.recuperar();
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "partial", motivo: "sin_ancla_superior", completoBackfill: true });
+
+    // Desconexión larga y reconexión con tráfico: se arma, se recorre el hueco y el chat vuelve a complete.
+    h.service.noteConnectionClosed();
+    h.advance(5 * 60_000);
+    reconectarConMensaje(h, M1000, 1000);
+    responderPaginas(h, [
+      [mensaje(M900, 900), mensaje(M800, 800)],
+      [mensaje(M700, 700), mensaje(M600, 600)],
+    ]);
+    await h.service.recuperar();
+    await h.service.drain();
+
+    expect(h.store.getChat(CONTACT)).toMatchObject({ state: "complete", motivo: "completo_segun_whatsapp", completoBackfill: true });
+    h.service.stop();
   });
 });

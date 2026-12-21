@@ -332,3 +332,11 @@ Todo lo demás lo decide el director. La captura de primera conexión se mantien
 - U4 en HEAD: recuperación tras apagón con armado en cada reconexión tras más de 60 s, y completitud acotada al tramo reciente (D116). Pruebas dirigidas de la recuperación: 16 en gateway-baileys, más 6 del almacén.
 - Replay de validación de U4: no cerrado (D116). La captura no tiene ventana con 50 o más mensajes ingeribles y cobertura del 100 %. Ventana de diagnóstico 16:14:00–16:16:00 UTC, con causa de la diferencia documentada.
 - Pendiente: reinicio de la gateway para que U4 entre en vigor (D117); R4 con teléfono (A3); latencia real; R3 frente a WhatsApp Web; R7 48 horas.
+
+### Estado 2026-12-21 02:58 (U4c, D118)
+
+- Comparador del replay por clave natural (clave-natural.ts): el hash ya no depende de los uuid del contador. Replay C1 de la captura congelada (prefijo 2575): dos pasadas con sha256 130135d0… iguales; R1 y R2 en 0.
+- Arnés de apagón sintético (apagon-sintetico.ts, recuperación real del gateway con red simulada): 60 mensajes, ventana de 20; hash por clave natural igual, cobertura 20 de 20, R1, R2 y R5 en 0. Casos negativos: omisión silenciosa (hash distinto, hueco sin motivo) y timeout de página (hash distinto, motivo sin_bloque_on_demand).
+- Validación A con la captura real: no disponible (sin ventana de 50 o más mensajes en vivo con cobertura completa; D116). No está aprobada.
+- Suites completas: gateway 539 de 539, web 515 de 515, db 373 pasadas y 125 saltadas (sin DATABASE_URL_TEST).
+- Pendiente: reinicio de la gateway para que U4 entre en vigor (D117); R4 con teléfono (A3) y latencia real; R3 frente a WhatsApp Web; R7 48 horas.

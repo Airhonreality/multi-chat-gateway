@@ -221,3 +221,29 @@ describe("recuperación tras un apagón: la etapa del chat no se vuelca entre p�
   });
 });
 
+describe("contador de importados: un mensaje cuenta una vez aunque llegue por historial y por tiempo real (D142)", () => {
+  function propio(id: string, k: number) {
+    return waMessage({ id, fromMe: true, seconds: BASE_SEGUNDOS_PRUEBA + k, message: { conversation: "yo" } });
+  }
+
+  it("historial primero y tiempo real después: el mensaje suma una sola vez", () => {
+    const h = makeHarness();
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.service.captureSync(syncBatch({ messages: [propio("PROPIO-1", 1)], onDemandSessionId: "sid-x" }));
+
+    h.service.captureRealtime(propio("PROPIO-1", 1));
+
+    expect(h.store.getChat(CONTACT)?.messagesImported).toBe(1);
+  });
+
+  it("tiempo real primero y después la página de historial que lo trae: el mensaje suma una sola vez", () => {
+    const h = makeHarness();
+    h.store.ensureChat(CONTACT, "individual", null);
+    h.service.captureRealtime(propio("PROPIO-1", 1));
+
+    h.service.captureSync(syncBatch({ messages: [propio("PROPIO-1", 1)], onDemandSessionId: "sid-x" }));
+
+    expect(h.store.getChat(CONTACT)?.messagesImported).toBe(1);
+  });
+});
+

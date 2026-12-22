@@ -37,10 +37,13 @@ import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNomb
  *   - Backfill: por chat, encadena fetchMessageHistory con el cursor del mensaje más antiguo hasta
  *     agotar el historial, un límite configurado o un error definitivo.
  *   - Orden de entrega (D142): Baileys pagina hacia atrás, así que las páginas de un chat llegan de más reciente a más
- *     antiguo. Sus mensajes se guardan en la etapa del chat (history_stage) y se pasan a la cola al terminar el chat, en
- *     orden ascendente (instante, luego providerMessageId). Así el núcleo recibe cada mensaje al final y no renumera. Una
- *     etapa sin backfill activo se vuelca al terminar su backfill, al completarse la sincronización, al arrancar y en un
- *     barrido de un minuto. Un tope por chat (GATEWAY_HISTORY_STAGE_MAX_PER_CHAT) fuerza el volcado de un bloque.
+ *     antiguo. Sus mensajes se guardan en la etapa del chat (history_stage) y se pasan a la cola, en orden ascendente
+ *     (instante, luego providerMessageId) y en una sola transacción, al terminar el chat. En el caso normal cada mensaje
+ *     llega al final y el núcleo no renumera. No es absoluto: un mensaje en tiempo real que llega antes que el historial
+ *     de su chat, o un volcado por tope de chat (GATEWAY_HISTORY_STAGE_MAX_PER_CHAT), entrega fuera de orden. El núcleo
+ *     lo coloca en su posición (D112): el resultado es el mismo, pero hay renumeración. La etapa se retiene mientras el
+ *     chat tiene backfill activo o un tramo de recuperación en curso. Se vuelca al terminar, al completarse la
+ *     sincronización, al arrancar y en un barrido de un minuto.
  *   - Medios: descarga, reenvío de placeholder si expiró, sha256, subida al almacenamiento, evento.
  *   - Ritmo y pausa: pausa automática ante desconexiones repetidas o 429/403 de WhatsApp; pausa manual
  *     desde el control local. La pausa se persiste en la base y se reanuda solo con orden explícita.
@@ -757,12 +760,10 @@ export class HistoryService {
   }
 
   /**
-   * Mapea y encola un mensaje. La clave natural es (chat, id, variante): encolar dos veces lo mismo
-   * no crea otro elemento. Devuelve true si el elemento es nuevo.
-   */
-  /**
-   * Encola un mensaje. `etapa` = true para las páginas de historial que Baileys pide hacia atrás (bajo demanda y
-   * recuperación): se guardan en la etapa del chat hasta que el chat termina, para entregarlo ordenado (D142).
+   * Mapea y encola un mensaje. La clave natural es (chat, id, variante): encolar dos veces lo mismo no crea otro
+   * elemento. `etapa` = true para las páginas de historial que Baileys pide hacia atrás (bajo demanda y recuperación):
+   * se guardan en la etapa del chat hasta que el chat termina, para entregarlo ordenado (D142). Devuelve true si el
+   * elemento es nuevo. El contador de importados suma una vez por mensaje, aunque llegue por historial y por tiempo real.
    */
   private enqueueMessage(message: WAMessage, origin: "history" | "realtime", etapa = false): boolean {
     const result = mapWAMessage(message, this.mapContext(origin));
@@ -778,6 +779,8 @@ export class HistoryService {
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
     const now = this.now();
+    // Si el mismo mensaje ya está en la etapa (llegó antes por historial), el realtime no vuelve a contarlo (D142).
+    const yaEnEtapa = this.store.estaEnEtapa(naturalKey);
     let inserted: boolean;
     if (etapa) {
       // Página de historial hacia atrás (D142): va a la etapa del chat y no a la cola, para entregarlo ordenado al terminar.
@@ -792,7 +795,7 @@ export class HistoryService {
         ? this.store.enqueue("media", naturalKey, { event, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies MediaPayload, now)
         : this.store.enqueue("message", naturalKey, { event } satisfies MessagePayload, now);
     }
-    if (inserted && variant === "msg") this.store.addChatImported(jid, 1);
+    if (inserted && variant === "msg" && !yaEnEtapa) this.store.addChatImported(jid, 1);
     return inserted;
   }
 

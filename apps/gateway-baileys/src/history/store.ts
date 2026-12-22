@@ -173,7 +173,8 @@ CREATE TABLE IF NOT EXISTS history_names (
 );
 
 -- Etapa del historial por chat (D142). Los mensajes de historial esperan aquí hasta que el chat termina su recorrido
--- (ver flushStage): así pasan a la cola en orden ascendente y el núcleo nunca recibe un mensaje más antiguo que los suyos.
+-- (ver flushStage): así pasan a la cola en orden ascendente. Los casos fuera de orden (tiempo real anterior, tope por chat)
+-- los coloca el núcleo (D112): el resultado no cambia, solo el coste de renumerar.
 -- La clave natural es la de history_queue: una página repetida (reanudación) no se duplica.
 CREATE TABLE IF NOT EXISTS history_stage (
   chat_jid TEXT NOT NULL,

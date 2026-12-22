@@ -32,10 +32,20 @@ export interface ConversationRepository {
    */
   listByOrganization(organizationId: string, page?: PageRequest): Promise<Conversation[]>;
   /**
-   * Bandeja de la organización: las conversaciones que se muestran, en el orden de la bandeja. Oculta las que solo tienen
-   * avisos de sistema (H1); no borra nada. Un chat sin mensajes sigue visible. Mismo keyset que listByOrganization.
+   * Bandeja de la organización: las conversaciones que se muestran, en el orden de compararBandeja (fijados primero). Oculta
+   * las archivadas (H5) y las que solo tienen avisos de sistema (H1); no borra nada. Un chat sin mensajes sigue visible.
+   * Sin paginación: el cursor de un orden con fijados necesitaría la hora de fijado y aún no lo usa nadie.
    */
-  listBandeja(organizationId: string, page?: PageRequest): Promise<Conversation[]>;
+  listBandeja(organizationId: string): Promise<Conversation[]>;
+  /**
+   * Estado del chat en WhatsApp (H5): fijado, archivado y hora de su última actividad. Solo escribe los campos que llegan
+   * (los ausentes no cambian). No toca version, no leídas, automode ni la hora del último mensaje.
+   */
+  registrarEstadoChat(
+    id: string,
+    organizationId: string,
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+  ): Promise<void>;
   findByChannelIdentity(
     channelId: string,
     identityId: string,

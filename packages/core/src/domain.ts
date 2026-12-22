@@ -37,6 +37,12 @@ export interface Conversation {
   /** Rango (DP2) y marca del nombre de chat guardado. Opcionales: los nombres anteriores a la unidad 2b no los tienen (cuentan como 0). */
   chatDisplayNameRango?: number | null;
   chatDisplayNameMarca?: number | null;
+  /** Hora en que WhatsApp fijó el chat (H5). Null o ausente = no fijado (o no se conoce). Fijados, primero en la bandeja. */
+  pinnedAt?: Date | null;
+  /** Archivado en WhatsApp (H5). Ausente = no archivado. Un archivado no aparece en la bandeja principal. */
+  archived?: boolean;
+  /** Última actividad del chat según WhatsApp (H5). Solo informativa: no es la hora del último mensaje guardado. */
+  waConversationTimestamp?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -277,6 +283,26 @@ export function nextDeliveryStatus(current: MessageStatus, incoming: DeliveryRec
 /** Clave de orden de la bandeja: el último mensaje, o la creación si el hilo aún no tiene mensajes. */
 export function conversationSortAt(c: Pick<Conversation, "lastMessageAt" | "createdAt">): Date {
   return c.lastMessageAt ?? c.createdAt;
+}
+
+/**
+ * Orden de la bandeja (D111, H5): los chats fijados primero (hora de fijado desc), después la clave de actividad
+ * (conversationSortAt desc) y, a igualdad, id desc. La consulta de la base (listBandeja) cumple la misma regla.
+ */
+export function compararBandeja(
+  a: Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt">,
+  b: Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt">,
+): number {
+  const fijadoA = a.pinnedAt ? a.pinnedAt.getTime() : null;
+  const fijadoB = b.pinnedAt ? b.pinnedAt.getTime() : null;
+  if (fijadoA !== null || fijadoB !== null) {
+    if (fijadoA === null) return 1;
+    if (fijadoB === null) return -1;
+    if (fijadoA !== fijadoB) return fijadoB - fijadoA;
+  }
+  const porActividad = conversationSortAt(b).getTime() - conversationSortAt(a).getTime();
+  if (porActividad !== 0) return porActividad;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
 }
 
 export function outboxCanTransition(from: OutboxStatus, to: OutboxStatus): boolean {

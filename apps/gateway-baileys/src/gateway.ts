@@ -102,6 +102,13 @@ export class Gateway {
         this.logger.warn({ error: String(error) }, "gateway.contacts_capture_failed");
       }
     };
+    this.client.handlers.onChatState = (chats, completo) => {
+      try {
+        this.history.captureWaChatState(chats, completo);
+      } catch (error) {
+        this.logger.warn({ error: String(error) }, "gateway.chat_state_capture_failed");
+      }
+    };
     this.client.handlers.onHistorySync = (batch: HistoryBatch) => {
       try {
         this.history.captureSync(batch);

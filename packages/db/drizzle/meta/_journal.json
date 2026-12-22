@@ -99,6 +99,13 @@
       "when": 1797749702710,
       "tag": "0013_nombres_rango_marca",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797950796344,
+      "tag": "0014_chat_estado_whatsapp",
+      "breakpoints": true
     }
   ]
 }

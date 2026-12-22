@@ -16,6 +16,7 @@ import type { CaptureSource, CredsLike } from "./raw-capture";
 import { InfraError } from "./protocol";
 import { resolveSendJid } from "./history/identity";
 import { contactNamesOf, type ContactName } from "./history/contact-names";
+import type { ChatBaileys } from "./history/chat-estado";
 import { segundosDeMensaje } from "./message-time";
 import { SessionVault } from "./vault";
 import { resolveSyncMarker } from "./sync-marker";
@@ -38,7 +39,8 @@ export interface HistoryBatch {
   /** Valor de proto.HistorySync.HistorySyncType; 6 = ON_DEMAND. */
   syncType: number | null;
   isLatest: boolean;
-  chats: Array<{ id: string; name?: string | null }>;
+  /** Chats del lote. Además del nombre, el estado de WhatsApp de cada chat (H5): fijado, archivado y última actividad. */
+  chats: Array<ChatBaileys & { id: string; name?: string | null }>;
   /** Nombres de contacto del lote (PUSH_NAME y contactos de la sincronización). Solo nombres reales. */
   contacts?: ContactName[];
   messages: WAMessage[];
@@ -59,6 +61,11 @@ export interface BaileysHandlers {
   onHistorySync?: (batch: HistoryBatch) => void;
   /** Nombres de contacto en tiempo real (`contacts.upsert`). No crean chats. */
   onContacts?: (contacts: ContactName[]) => void;
+  /**
+   * Estado de chats (H5): `chats.upsert` y `chats.update`. `completo` es false: un campo ausente no cambia nada. Los
+   * lotes de historial llegan por `onHistorySync` con su propio estado.
+   */
+  onChatState?: (chats: ChatBaileys[], completo: boolean) => void;
   /**
    * Cada socket nuevo (también en las reconexiones), con sus credenciales de apertura. La captura cruda de la primera
    * conexión se engancha aquí (src/raw-capture-session.ts). Un fallo en este hook no impide abrir el socket.
@@ -280,11 +287,25 @@ export class BaileysClient {
       const names = contactNamesOf(contacts, this.ahora());
       if (names.length > 0) this.handlers.onContacts?.(names);
     });
+    sock.ev.on("chats.upsert", (chats) => this.handlers.onChatState?.(chats, false));
+    sock.ev.on("chats.update", (updates) => this.handlers.onChatState?.(updates, false));
     sock.ev.on("messaging-history.set", (set) => {
       this.handlers.onHistorySync?.({
         syncType: set.syncType ?? null,
         isLatest: set.isLatest ?? false,
-        chats: (set.chats ?? []).flatMap((chat) => (chat.id ? [{ id: chat.id, name: chat.name ?? null }] : [])),
+        chats: (set.chats ?? []).flatMap((chat) =>
+          chat.id
+            ? [
+                {
+                  id: chat.id,
+                  name: chat.name ?? null,
+                  pinned: chat.pinned,
+                  archived: chat.archived,
+                  conversationTimestamp: chat.conversationTimestamp,
+                },
+              ]
+            : [],
+        ),
         contacts: contactNamesOf(set.contacts ?? [], this.ahora()),
         messages: set.messages ?? [],
         peerDataRequestSessionId: set.peerDataRequestSessionId ?? null,

@@ -10,7 +10,7 @@ import type { HistoryNetwork } from "../src/history/service";
 import { HistoryService } from "../src/history/service";
 import type { ObjectUploader } from "../src/history/media";
 import { HistoryStore } from "../src/history/store";
-import type { HistoryAnchor, HistoryEventV2, HistoryProgress } from "@agency/contracts";
+import type { HistoryAnchor, HistoryChatState, HistoryEventV2, HistoryProgress } from "@agency/contracts";
 
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const CHANNEL = "22222222-2222-4222-8222-222222222222";
@@ -63,6 +63,9 @@ export function fakeLogger(): FakeLogger {
 export interface FakeCore extends HistoryCore {
   posted: HistoryEventV2[];
   progress: HistoryProgress[];
+  /** Lotes de estados de chat (H5) recibidos por postWaChatStates, en orden. */
+  waChatStates: HistoryChatState[][];
+  postWaChatStates: M;
   postHistory: M;
   planMedia: M;
   completeMedia: M;
@@ -77,6 +80,7 @@ export interface FakeCore extends HistoryCore {
 
 export function fakeCore(): FakeCore {
   const posted: HistoryEventV2[] = [];
+  const waChatStates: HistoryChatState[][] = [];
   const progress: HistoryProgress[] = [];
   const anclas: HistoryAnchor[] = [];
   const core = {
@@ -101,6 +105,10 @@ export function fakeCore(): FakeCore {
       progress.push(p);
     }),
     postChatState: vi.fn(async () => undefined),
+    waChatStates,
+    postWaChatStates: vi.fn(async (states: HistoryChatState[]) => {
+      waChatStates.push(states);
+    }),
     // Por defecto la base da por buenos todos los chats (anclas presentes y mensajes suficientes).
     verifyChats: vi.fn(async (chats: Array<{ chatJid: string; expectedMessages: number }>) =>
       chats.map((chat) => ({
@@ -259,7 +267,7 @@ function conDescarga(message: Record<string, unknown> | null | undefined, sinUrl
 /** Batch de historial (sincronización inicial o ON_DEMAND). */
 export function syncBatch(params: {
   messages: WAMessage[];
-  chats?: Array<{ id: string; name?: string | null }>;
+  chats?: Array<{ id: string; name?: string | null; pinned?: unknown; archived?: unknown; conversationTimestamp?: unknown }>;
   isLatest?: boolean;
   onDemandSessionId?: string;
 }) {

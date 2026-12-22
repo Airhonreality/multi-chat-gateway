@@ -36,6 +36,7 @@ import {
   cursorOf,
   keysetPage,
   matchesSegmentFilter,
+  compararBandeja,
   marcaDeEventoGuardado,
   scoreContactMatch,
   type PageRequest,
@@ -188,11 +189,22 @@ export class MemoryConversationRepository implements ConversationRepository {
   }
 
   /**
-   * Bandeja. Este adaptador no ve los mensajes, así que no puede ocultar los chats de solo avisos de sistema (sí lo hace
-   * la base real, ver DrizzleConversationRepository.listBandeja). Mismo orden que listByOrganization.
+   * Bandeja: sin archivadas, en el orden de compararBandeja (fijados primero). Este adaptador no ve los mensajes, así que no
+   * puede ocultar los chats de solo avisos de sistema (sí lo hace la base real, ver DrizzleConversationRepository.listBandeja).
    */
-  async listBandeja(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
-    return this.listByOrganization(organizationId, page);
+  async listBandeja(organizationId: string): Promise<Conversation[]> {
+    const rows = [...this.items.values()].filter((c) => c.organizationId === organizationId && c.archived !== true);
+    return rows.sort(compararBandeja).map((c) => ({ ...c }));
+  }
+
+  async registrarEstadoChat(
+    id: string,
+    organizationId: string,
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+  ): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    this.items.set(id, { ...c, ...estado });
   }
 
   async incrementSeqAndVersion(

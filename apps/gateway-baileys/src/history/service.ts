@@ -11,6 +11,7 @@ import type {
 import type { HistoryConfig } from "../config";
 import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
 import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
+import { comoContratoEstado, EstadosDeChatPendientes, estadoDeChat, type ChatBaileys } from "./chat-estado";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
@@ -183,6 +184,11 @@ function withMediaPatch(event: HistoryEventV2, patch: Partial<HistoryMedia>): Hi
 const LANE_INFRA_BACKOFF_MAX_MS = 30_000;
 
 const DEFAULT_PROGRESS_INTERVAL_MS = 15_000;
+/** Estados de chat (H5): espera antes de enviar un lote, y espera antes de reintentar tras un fallo de red o núcleo. */
+const CHAT_STATE_FLUSH_MS = 1_000;
+const CHAT_STATE_RETRY_MS = 30_000;
+/** Lote máximo de estados de chat por petición (contrato HISTORY_CHAT_STATES_MAX). */
+const CHAT_STATE_BATCH_MAX = 100;
 const DEFAULT_SYNC_IDLE_MS = 30_000;
 const EARLY_ON_DEMAND_TTL_MS = 10 * 60_000;
 
@@ -207,6 +213,10 @@ export class HistoryService {
   private readonly probeSessions = new Set<string>();
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
+  /** Estados de chat (H5) pendientes de enviar al núcleo. Independientes de los lotes de mensajes. */
+  private readonly waChatStates = new EstadosDeChatPendientes();
+  private waChatStateTimer: ReturnType<typeof setTimeout> | null = null;
+  private waChatStateSending = false;
   /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. Solo los que el núcleo conoce (DP13). */
   private readonly chatStateOutbox = new Map<string, "complete" | "partial">();
   /** Publicación de progreso en curso (una como máximo) y si hay cambios pendientes de publicar (ver pushProgress). */
@@ -436,6 +446,8 @@ export class HistoryService {
    */
   captureSync(batch: HistoryBatch): void {
     const isOnDemand = batch.syncType === SYNC_TYPE_ON_DEMAND;
+    // Estado de chats (H5): fijado, archivado y última actividad. Va antes de cualquier decisión, también con el historial apagado.
+    this.captureWaChatState(batch.chats, !isOnDemand);
     this.capturarNombresDelLote([...(batch.contacts ?? []), ...nombresDeMensajes(batch.messages)]);
     // Diagnóstico: qué trae cada lote (tipo, cobertura de chats, mensajes y si es el último).
     this.deps.logger.info(
@@ -491,6 +503,55 @@ export class HistoryService {
       this.scheduleSyncIdle();
     }
     this.schedulePush();
+  }
+
+  /**
+   * Estado de chats de WhatsApp (H5). `completo`: lista completa de un lote de historial (un fijado o archivado ausente
+   * significa "no"); false en chats.upsert/update (ausente = sin cambio). No crea chats ni toca la cola de mensajes.
+   */
+  captureWaChatState(chats: readonly ChatBaileys[], completo: boolean): void {
+    const estados = chats.flatMap((chat) => {
+      if (typeof chat.id !== "string" || esEstado(chat.id)) return [];
+      const estado = estadoDeChat(chat, completo);
+      return estado ? [estado] : [];
+    });
+    if (estados.length === 0) return;
+    this.waChatStates.add(estados);
+    this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
+  }
+
+  private scheduleWaChatState(ms: number): void {
+    if (this.waChatStateTimer) return;
+    this.waChatStateTimer = setTimeout(() => {
+      this.waChatStateTimer = null;
+      void this.flushWaChatState();
+    }, ms);
+    this.waChatStateTimer.unref?.();
+  }
+
+  /**
+   * Envía los estados pendientes en lotes. Un fallo los devuelve a la cola y reintenta más tarde; nunca detiene el
+   * historial ni la ingesta de mensajes.
+   */
+  private async flushWaChatState(): Promise<void> {
+    if (this.waChatStateSending) {
+      this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
+      return;
+    }
+    const lote = this.waChatStates.take(CHAT_STATE_BATCH_MAX);
+    if (lote.length === 0) return;
+    this.waChatStateSending = true;
+    try {
+      const contexto = { organizationId: this.deps.organizationId, channelId: this.deps.channelId };
+      await this.deps.core.postWaChatStates(lote.map((estado) => comoContratoEstado(estado, contexto)));
+      if (this.waChatStates.size > 0) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
+    } catch (error) {
+      this.waChatStates.restore(lote);
+      this.deps.logger.warn({ error: String(error), estados: lote.length }, "history.chat_state.push_failed");
+      this.scheduleWaChatState(CHAT_STATE_RETRY_MS);
+    } finally {
+      this.waChatStateSending = false;
+    }
   }
 
   /** Mensaje en tiempo real que no es texto entrante (salientes y medios). */

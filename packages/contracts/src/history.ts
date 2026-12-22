@@ -81,6 +81,47 @@ export const HistoryEventV2 = z.object({
 });
 export type HistoryEventV2 = z.infer<typeof HistoryEventV2>;
 
+/**
+ * Estado de un chat de WhatsApp (H5): fijado, archivado y hora de su última actividad según WhatsApp. Es un contrato
+ * aparte del historial de mensajes, que no cambia. Va por `POST /api/gateway/chat-states` en lotes de hasta
+ * HISTORY_CHAT_STATES_MAX, y es de actualización parcial: un campo ausente no cambia lo guardado.
+ *
+ *  - `pinnedAt`: hora en que se fijó el chat (ISO), o null si está desfijado. Ausente = sin cambio.
+ *  - `archived`: true si el chat está archivado (WhatsApp lo oculta de la lista principal). Ausente = sin cambio.
+ *  - `waConversationAt`: hora de la última actividad del chat según WhatsApp (ISO), o null. Ausente = sin cambio.
+ *
+ * Compatibilidad: un gateway anterior no envía esta ruta y un núcleo anterior la responde 404; los dos siguen
+ * funcionando con el historial de mensajes. El núcleo solo actualiza chats que ya tienen conversación (un chat sin
+ * mensajes no aparece en la bandeja).
+ *
+ * Pregunta abierta (sin verificar contra WhatsApp): no se sabe si `messaging-history.set` de una sesión ya vinculada trae
+ * `pinned` y `archived` de los chats existentes. Hasta comprobarlo, el estado de un chat antiguo llega en su primer
+ * `chats.update` o en la siguiente sincronización completa. El gateway vivo no se reinicia para comprobarlo.
+ */
+export const HISTORY_CHAT_STATES_MAX = 100;
+
+export const HistoryChatState = z.object({
+  schemaVersion: z.literal(1),
+  organizationId: UUID,
+  channelId: UUID,
+  provider: z.literal("baileys-gateway"),
+  chatJid: z.string().min(1),
+  pinnedAt: ISODateTime.nullable().optional(),
+  archived: z.boolean().optional(),
+  waConversationAt: ISODateTime.nullable().optional(),
+});
+export type HistoryChatState = z.infer<typeof HistoryChatState>;
+
+export const HistoryChatStateBatch = z.object({
+  states: z.array(HistoryChatState).min(1).max(HISTORY_CHAT_STATES_MAX),
+});
+export type HistoryChatStateBatch = z.infer<typeof HistoryChatStateBatch>;
+
+/** Respuesta por estado, en el mismo orden. `aplicado: false` = el chat no tiene conversación todavía (no es error). */
+export type HistoryChatStateResult =
+  | { chatJid: string; ok: true; aplicado: boolean }
+  | { chatJid: string; ok: false; code: string };
+
 /** Estados de la importación de historial, por chat y global. */
 export const HistoryImportState = z.enum(["pending", "importing", "complete", "partial", "paused", "failed"]);
 export type HistoryImportState = z.infer<typeof HistoryImportState>;

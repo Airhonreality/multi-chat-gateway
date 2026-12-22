@@ -1,0 +1,84 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HistoryChatState } from "@agency/contracts";
+import { BASE_SEGUNDOS_PRUEBA, CHANNEL, ORG, makeHarness, syncBatch } from "./helpers";
+
+/*
+ * H5 (gateway): el servicio de historial lleva el estado de los chats (fijado, archivado, última actividad) al núcleo,
+ * aparte de los mensajes, sin depender de que el historial esté encendido, y reintenta si el núcleo no responde.
+ */
+
+const A = "5215510000001@s.whatsapp.net";
+const B = "5215510000002@s.whatsapp.net";
+const PIN_MS = 1_750_000_000_000;
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("estado de chats de WhatsApp hacia el núcleo (H5)", () => {
+  it("un lote de historial con fijados y archivados llega al núcleo en el contrato, con las unidades correctas", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.service.captureSync(
+      syncBatch({
+        messages: [],
+        isLatest: true,
+        chats: [
+          { id: A, name: "A", pinned: PIN_MS, archived: false, conversationTimestamp: BASE_SEGUNDOS_PRUEBA + 10 },
+          { id: B, name: "B", archived: true },
+        ],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const enviados = h.core.waChatStates.flat();
+    const a = enviados.find((e) => e.chatJid === A)!;
+    const b = enviados.find((e) => e.chatJid === B)!;
+    expect(a).toMatchObject({
+      organizationId: ORG,
+      channelId: CHANNEL,
+      pinnedAt: new Date(PIN_MS).toISOString(),
+      archived: false,
+      waConversationAt: new Date((BASE_SEGUNDOS_PRUEBA + 10) * 1000).toISOString(),
+    });
+    expect(b).toMatchObject({ archived: true, pinnedAt: null });
+    for (const estado of enviados) expect(HistoryChatState.safeParse(estado).success).toBe(true);
+  });
+
+  it("con el historial apagado el estado de los chats se guarda igual", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ config: { enabled: false } });
+    h.service.captureSync(syncBatch({ messages: [], isLatest: true, chats: [{ id: A, name: "A", archived: true }] }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.core.waChatStates.flat().map((e) => [e.chatJid, e.archived])).toEqual([[A, true]]);
+  });
+
+  it("un chats.update con solo el fijado no envía el archivado (ausente = sin cambio)", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.service.captureWaChatState([{ id: A, pinned: null }], false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const [estado] = h.core.waChatStates.flat();
+    expect(estado).toMatchObject({ chatJid: A, pinnedAt: null });
+    expect("archived" in estado!).toBe(false);
+  });
+
+  it("los estados de historias (status@broadcast) no se envían", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.service.captureWaChatState([{ id: "status@broadcast", archived: true }], true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.core.postWaChatStates).not.toHaveBeenCalled();
+  });
+
+  it("un fallo del núcleo no pierde el estado: se reenvía en el siguiente intento", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.core.postWaChatStates.mockRejectedValueOnce(new Error("red caída"));
+    h.service.captureWaChatState([{ id: A, archived: true }], false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.core.waChatStates).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.core.waChatStates.flat().map((e) => [e.chatJid, e.archived])).toEqual([[A, true]]);
+  });
+});

@@ -8,6 +8,7 @@ import type {
 import type {
   HistoryAnchor,
   HistoryAnchorsResponse,
+  HistoryChatState,
   HistoryChatStateRequest,
   HistoryChatStateResponse,
   HistoryEventV2,
@@ -42,6 +43,8 @@ export const CORE_PATHS = {
   historyChatState: "/api/gateway/history/chat-state",
   /** Lote de eventos de historial (HistoryEventV2). Ver apps/web/src/app/api/gateway/events. */
   historyEvents: "/api/gateway/events",
+  /** Lote de estados de chat de WhatsApp (fijado, archivado, última actividad; H5). Ver apps/web/src/app/api/gateway/chat-states. */
+  historyChatStates: "/api/gateway/chat-states",
 } as const;
 
 /** Error HTTP del núcleo con el código de estado (para clasificar reintentos). */
@@ -83,6 +86,8 @@ export interface HistoryCore {
   listAnchors(): Promise<HistoryAnchor[]>;
   /** Informa del estado de importación de un chat al completarlo o parcializarlo. */
   postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse>;
+  /** Envía un lote de estados de chat (H5). Lanza si la red o el núcleo fallan; el llamador lo reintenta. */
+  postWaChatStates(states: HistoryChatState[]): Promise<void>;
 }
 
 /**
@@ -190,6 +195,10 @@ export class CoreClient implements HistoryCore {
   async postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse> {
     const body: HistoryChatStateRequest = { chatJid, state };
     return this.fetchJson<HistoryChatStateResponse>(CORE_PATHS.historyChatState, { method: "POST", body });
+  }
+
+  async postWaChatStates(states: HistoryChatState[]): Promise<void> {
+    await this.fetchJson(CORE_PATHS.historyChatStates, { method: "POST", body: { states } });
   }
 
   async verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]> {

@@ -7,6 +7,7 @@ import {
   getHistoryProgress,
   ingestHistoryEvent,
   planMediaUpload,
+  registrarEstadoChat,
   type Clock,
 } from "@agency/core";
 import type { HistoryProgress } from "@agency/contracts";
@@ -14,7 +15,7 @@ import type { LiveContainer } from "@agency/db";
 import { esEstadoWhatsapp } from "@/lib/estados-whatsapp";
 import { logger } from "@/lib/log/logger";
 import type { MediaStorageAdapter } from "@agency/media-storage";
-import type { HistoryPorts, HistoryIngestResult } from "./ports";
+import type { HistoryPorts, HistoryIngestResult, HistoryChatStateResult } from "./ports";
 
 /**
  * Cableado de los puertos de historial con los casos de uso de core, la base (LiveContainer) y el
@@ -124,6 +125,12 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       if (!result.ok) return { ok: false, code: result.error.code };
       if (result.value.skipped) return { ok: true, duplicate: false, skipped: result.value.skipped };
       return { ok: true, duplicate: result.value.isDuplicate, conversationId: result.value.conversationId ?? undefined };
+    },
+
+    async registrarEstadoChat({ organizationId, channelId, state }): Promise<HistoryChatStateResult> {
+      const result = await registrarEstadoChat({ organizationId, channelId, state }, { uow: container.uow });
+      if (!result.ok) return { ok: false, code: result.error.code };
+      return { ok: true, aplicado: result.value.aplicado };
     },
 
     async cerrarLoteHistorial({ organizationId, conversationIds }) {

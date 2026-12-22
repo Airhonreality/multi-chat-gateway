@@ -22,6 +22,7 @@ import type {
 } from "../src";
 import { ganaNombre } from "../src";
 import { marcaDeEventoGuardado, ultimoInstanteContable } from "../src/pipeline/orden-historial";
+import { compararBandeja } from "../src/domain";
 
 /** La mayor de dos horas, con null como ausencia (como greatest en SQL). */
 function maxFecha(a: Date | null | undefined, b: Date | null | undefined): Date | null {
@@ -104,9 +105,25 @@ export class FakeConversations {
     return [...this.items.values()].filter((c) => c.organizationId === organizationId).map((c) => ({ ...c }));
   }
 
-  /** Sin mensajes no puede ocultar los chats de solo avisos: la regla de H1 se prueba contra la base (db). */
+  /**
+   * Bandeja: sin archivadas y en el orden de compararBandeja. Sin mensajes no puede ocultar los chats de solo avisos
+   * (H1): esa regla se prueba contra la base (db).
+   */
   async listBandeja(organizationId: string): Promise<Conversation[]> {
-    return this.listByOrganization(organizationId);
+    return [...this.items.values()]
+      .filter((c) => c.organizationId === organizationId && c.archived !== true)
+      .sort(compararBandeja)
+      .map((c) => ({ ...c }));
+  }
+
+  async registrarEstadoChat(
+    id: string,
+    organizationId: string,
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+  ): Promise<void> {
+    const c = this.items.get(id);
+    if (!c || c.organizationId !== organizationId) return;
+    this.items.set(id, { ...c, ...estado });
   }
 
   async findById(id: string, organizationId: string): Promise<Conversation | null> {

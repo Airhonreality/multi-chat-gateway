@@ -134,25 +134,46 @@ export class DrizzleConversationRepository implements ConversationRepository {
   }
 
   /**
-   * Bandeja (H1): como listByOrganization, sin las conversaciones que solo tienen avisos de sistema (content_type
-   * `system`). Un chat sin ningún mensaje sigue visible. Los avisos no se borran: se ocultan de la lista. El filtro va en
-   * la consulta, antes del límite de la página.
+   * Bandeja (D111, H1, H5): fijados primero (pinned_at desc), después la clave de actividad desc y id desc (compararBandeja).
+   * Oculta las archivadas (H5) y las conversaciones que solo tienen avisos de sistema (content_type `system`, H1). Un chat
+   * sin ningún mensaje sigue visible. Nada se borra: se oculta de la lista. El filtro va en la consulta, no en memoria.
    */
-  async listBandeja(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
-    if (page) assertPageRequest(page);
+  async listBandeja(organizationId: string): Promise<Conversation[]> {
     const c = schema.conversations;
     const m = schema.messages;
     const sortAt = claveOrdenConversacion;
     const tieneMensajeReal = sql`exists (select 1 from ${m} where ${m.conversationId} = ${c.id} and ${m.contentType} <> 'system')`;
     const sinMensajes = sql`not exists (select 1 from ${m} where ${m.conversationId} = ${c.id})`;
     return withTenant(this.db, organizationId, async (tx) => {
-      const base = tx
+      const rows = await tx
         .select()
         .from(c)
-        .where(and(eq(c.organizationId, organizationId), or(tieneMensajeReal, sinMensajes), keysetAfter(sortAt, c.id, page)))
-        .orderBy(desc(sortAt), desc(c.id));
-      const rows = page ? await base.limit(page.limit) : await base;
+        .where(and(eq(c.organizationId, organizationId), eq(c.archived, false), or(tieneMensajeReal, sinMensajes)))
+        // Fijados primero: `is null` vale false para los fijados, así que sort asc los pone antes.
+        .orderBy(sql`(${c.pinnedAt} is null)`, desc(c.pinnedAt), desc(sortAt), desc(c.id));
       return rows.map(mapConversation);
+    });
+  }
+
+  /**
+   * Estado del chat en WhatsApp (H5). Solo escribe las columnas que llegan; no toca version, no leídas ni la hora del
+   * último mensaje (D97).
+   */
+  async registrarEstadoChat(
+    id: string,
+    organizationId: string,
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+  ): Promise<void> {
+    const set: Partial<typeof schema.conversations.$inferInsert> = {};
+    if (estado.pinnedAt !== undefined) set.pinnedAt = estado.pinnedAt;
+    if (estado.archived !== undefined) set.archived = estado.archived;
+    if (estado.waConversationTimestamp !== undefined) set.waConversationTimestamp = estado.waConversationTimestamp;
+    if (Object.keys(set).length === 0) return;
+    await withTenant(this.db, organizationId, async (tx) => {
+      await tx
+        .update(schema.conversations)
+        .set(set)
+        .where(and(eq(schema.conversations.id, id), eq(schema.conversations.organizationId, organizationId)));
     });
   }
 
@@ -433,6 +454,9 @@ function mapConversation(row: ConversationRow): Conversation {
     chatDisplayName: row.chatDisplayName ?? null,
   chatDisplayNameRango: row.chatDisplayNameRango ?? null,
   chatDisplayNameMarca: row.chatDisplayNameMarca ?? null,
+    pinnedAt: row.pinnedAt ?? null,
+    archived: row.archived,
+    waConversationTimestamp: row.waConversationTimestamp ?? null,
     id: row.id,
     organizationId: row.organizationId,
     channelId: row.channelId,

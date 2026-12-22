@@ -72,4 +72,11 @@ describe("ordenarBandeja (D8, C8: contrato de ConversationRepository)", () => {
     expect(ids(ordenarBandeja([p, q]))).toEqual(["q", "p"]);
     expect(ids(ordenarBandeja([q, p]))).toEqual(["q", "p"]);
   });
+
+  it("H5: los chats fijados van primero, por hora de fijado desc, aunque tengan menos actividad", () => {
+    const reciente = conv("reciente", "2026-12-15T08:30:00Z", "2026-12-01T00:00:00Z");
+    const fijadoViejo = { ...conv("fv", "2026-12-02T00:00:00Z", "2026-12-01T00:00:00Z"), pinnedAt: new Date("2026-12-03T00:00:00Z") } as Conversation;
+    const fijadoNuevo = { ...conv("fn", "2026-12-01T12:00:00Z", "2026-12-01T00:00:00Z"), pinnedAt: new Date("2026-12-04T00:00:00Z") } as Conversation;
+    expect(ids(ordenarBandeja([reciente, fijadoViejo, fijadoNuevo]))).toEqual(["fn", "fv", "reciente"]);
+  });
 });

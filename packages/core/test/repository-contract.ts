@@ -498,6 +498,31 @@ export function repositoryContract(
         expect(bandeja).toEqual(todas);
       });
 
+      it("conversations.listBandeja pone los fijados primero (hora de fijado desc) y oculta los archivados sin borrarlos", async () => {
+        const seeded = await seedBoard();
+        const porActividad = [...seeded].sort((a, b) => conversationSortAt(b).getTime() - conversationSortAt(a).getTime());
+        const masReciente = porActividad[0]!;
+        const menosReciente = porActividad[porActividad.length - 1]!;
+        const otroFijado = porActividad[1]!;
+        // Dos fijados: el de fijado más reciente va antes que el más antiguo, aunque ambos sean menos activos que el resto.
+        await r.conversations.registrarEstadoChat(menosReciente.id, w.orgA, { pinnedAt: new Date(1_900_000_000_000) });
+        await r.conversations.registrarEstadoChat(otroFijado.id, w.orgA, { pinnedAt: new Date(1_900_000_100_000) });
+        // Archivado: sale de la bandeja, pero sigue en el listado completo.
+        await r.conversations.registrarEstadoChat(masReciente.id, w.orgA, { archived: true });
+
+        const bandeja = (await r.conversations.listBandeja(w.orgA)).map((c) => c.id);
+        expect(bandeja.slice(0, 2)).toEqual([otroFijado.id, menosReciente.id]);
+        expect(bandeja).not.toContain(masReciente.id);
+        expect(bandeja).toHaveLength(porActividad.length - 1);
+        const completo = (await r.conversations.listByOrganization(w.orgA)).map((c) => c.id);
+        expect(completo).toContain(masReciente.id);
+        // Desfijar: vuelve al orden por actividad.
+        await r.conversations.registrarEstadoChat(menosReciente.id, w.orgA, { pinnedAt: null });
+        await r.conversations.registrarEstadoChat(otroFijado.id, w.orgA, { pinnedAt: null });
+        const trasDesfijar = (await r.conversations.listBandeja(w.orgA)).map((c) => c.id);
+        expect(trasDesfijar).toEqual(porActividad.filter((c) => c.id !== masReciente.id).map((c) => c.id));
+      });
+
       it("conversations.listByOrganization con cursor recorre todo sin repetir ni saltar elementos", async () => {
         const seeded = await seedBoard();
         const all = (await r.conversations.listByOrganization(w.orgA)).map((c) => c.id);

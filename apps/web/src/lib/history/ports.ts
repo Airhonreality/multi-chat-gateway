@@ -1,5 +1,6 @@
 import type {
   HistoryAnchor,
+  HistoryChatState,
   HistoryControlCommand,
   HistoryEventV2,
   HistoryProgress,
@@ -31,6 +32,11 @@ export type HistoryIngestResult =
   /** `code` es un código de UseCaseError de core (INVALID_INPUT, SCOPE_MISMATCH, ...). */
   | { ok: false; code: string };
 
+/** Resultado de un estado de chat: `aplicado: false` si el chat aún no tiene conversación (no es error). */
+export type HistoryChatStateResult =
+  | { ok: true; aplicado: boolean }
+  | { ok: false; code: string };
+
 export interface HistoryPorts {
   /** Caso de uso `planMediaUpload`. Sin `alreadyStored`, devuelve URLs firmadas o `mode: "local"`. */
   planMediaUpload(input: {
@@ -59,6 +65,16 @@ export interface HistoryPorts {
     channelId: string;
     event: HistoryEventV2;
   }): Promise<HistoryIngestResult>;
+
+  /**
+   * Caso de uso `registrarEstadoChat` (H5): fijado, archivado y última actividad de WhatsApp de un chat. Un chat sin
+   * conversación se acepta con `aplicado: false` (no es error). Actualización parcial.
+   */
+  registrarEstadoChat(input: {
+    organizationId: string;
+    channelId: string;
+    state: HistoryChatState;
+  }): Promise<HistoryChatStateResult>;
 
   /**
    * Cierre de un lote de historial (etapa g, D97): reordena cada conversación que tocó el lote, una vez por chat.

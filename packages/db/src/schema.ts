@@ -555,6 +555,10 @@ export const conversations = pgTable(
     // Rango (DP2) y marca del nombre de chat (unidad 2b). Nullable: las filas anteriores cuentan como 0.
     chatDisplayNameRango: integer("chat_display_name_rango"),
     chatDisplayNameMarca: bigint("chat_display_name_marca", { mode: "number" }),
+    // Estado del chat en WhatsApp (H5): fijado, archivado y hora de su última actividad. Aditivo: sin dato, null o false.
+    pinnedAt: timestamp("pinned_at", { withTimezone: true }),
+    archived: boolean("archived").notNull().default(false),
+    waConversationTimestamp: timestamp("wa_conversation_timestamp", { withTimezone: true }),
     historyState: historyImportStateEnum("history_state").notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

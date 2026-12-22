@@ -20,14 +20,18 @@ afterEach(() => {
   for (const dir of temporales.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Copia de las migraciones sin la entrada `tag` del diario: el estado de la base antes de esa migración. */
+/**
+ * Copia de las migraciones cortada en `tag`: el diario solo llega hasta la entrada anterior. Drizzle aplica por orden de
+ * fecha, así que quitar solo `tag` dejaría aplicarse las migraciones posteriores (0014) antes que ella y la omitiría.
+ */
 function carpetaSinMigracion(tag: string): string {
   const destino = mkdtempSync(path.join(process.env.TMPDIR ?? tmpdir(), "mig-nombres-"));
   temporales.push(destino);
   cpSync(CARPETA, destino, { recursive: true });
   const diario = path.join(destino, "meta", "_journal.json");
   const journal = JSON.parse(readFileSync(diario, "utf8")) as { entries: { tag: string }[] };
-  journal.entries = journal.entries.filter((entrada) => entrada.tag !== tag);
+  const posicion = journal.entries.findIndex((entrada) => entrada.tag === tag);
+  journal.entries = journal.entries.slice(0, posicion);
   writeFileSync(diario, JSON.stringify(journal, null, 2));
   return destino;
 }

@@ -1,7 +1,7 @@
 import { ORG_CARPINTERIA } from "@agency/mock";
 import { nombreVisibleContacto } from "@/lib/contacto-nombre";
 import type { AppContainer } from "@/lib/runtime";
-import { conversationSortAt, isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
+import { compararBandeja, isCustomerWindowOpen, type Conversation, type Contact, type Message } from "@agency/core";
 import type { HistoryImportState, HistoryMedia } from "@agency/contracts";
 import type {
   Automode,
@@ -167,17 +167,14 @@ export function previewOf(messages: Message[]): string {
 }
 
 /**
- * Orden de la bandeja: el contrato de ConversationRepository (conversationSortAt desc, luego id desc). Sin último
- * mensaje, la clave es la creación: la conversación no se manda al final. La vista no usa otra clave que el repositorio.
+ * Orden de la bandeja: el contrato de compararBandeja (fijados primero; luego conversationSortAt desc, y id desc). Sin
+ * último mensaje, la clave es la creación: la conversación no se manda al final. La vista no usa otra clave que el
+ * repositorio ni otra regla que compararBandeja.
  */
-export function ordenarBandeja<T extends Pick<Conversation, "id" | "lastMessageAt" | "createdAt">>(
+export function ordenarBandeja<T extends Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt">>(
   conversations: readonly T[],
 ): T[] {
-  return [...conversations].sort((a, b) => {
-    const porFecha = conversationSortAt(b).getTime() - conversationSortAt(a).getTime();
-    if (porFecha !== 0) return porFecha;
-    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-  });
+  return [...conversations].sort(compararBandeja);
 }
 
 /**

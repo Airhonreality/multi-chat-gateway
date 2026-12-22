@@ -186,6 +186,12 @@ CREATE TABLE IF NOT EXISTS history_stage (
   PRIMARY KEY (chat_jid, natural_key)
 );
 CREATE INDEX IF NOT EXISTS history_stage_orden ON history_stage (chat_jid, instant_ms, provider_message_id, natural_key);
+-- Chats con un tramo de recuperación en curso (D142): su etapa no se vuelca hasta que el tramo termina, o el orden de sus
+-- páginas se rompe. Persiste: un tramo interrumpido retiene su etapa hasta que se reanude y termine.
+CREATE TABLE IF NOT EXISTS history_stage_retenida (
+  chat_jid TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL
+);
 `;
 
 /** Filas de la etapa que se pasan a la cola por lote (acota la memoria de un chat grande al volcarlo). */
@@ -606,10 +612,31 @@ export class HistoryStore {
            WHERE NOT EXISTS (
              SELECT 1 FROM history_queue q
              WHERE q.kind = 'backfill_chat' AND q.natural_key = 'backfill|' || s.chat_jid AND q.status IN ('pending', 'running')
-           )`,
+           )
+           AND NOT EXISTS (SELECT 1 FROM history_stage_retenida r WHERE r.chat_jid = s.chat_jid)`,
         )
         .all() as Row[]
     ).map((fila) => String(fila.jid));
+  }
+
+  /** Retiene la etapa de un chat mientras su tramo de recuperación recorre páginas (D142). */
+  retenerEtapa(chatJid: string, now: number): void {
+    this.db.prepare("INSERT OR IGNORE INTO history_stage_retenida (chat_jid, created_at) VALUES (?, ?)").run(chatJid, now);
+  }
+
+  /** Libera la retención de un chat. No vuelca nada: el servicio lo hace después. */
+  liberarEtapa(chatJid: string): void {
+    this.db.prepare("DELETE FROM history_stage_retenida WHERE chat_jid = ?").run(chatJid);
+  }
+
+  /** Si la etapa del chat está retenida por un tramo de recuperación (D142). */
+  etapaRetenida(chatJid: string): boolean {
+    return this.db.prepare("SELECT 1 AS r FROM history_stage_retenida WHERE chat_jid = ? LIMIT 1").get(chatJid) !== undefined;
+  }
+
+  /** Si la etapa ya guarda esta clave natural (el mismo mensaje llegó antes por historial). */
+  estaEnEtapa(naturalKey: string): boolean {
+    return this.db.prepare("SELECT 1 AS e FROM history_stage WHERE natural_key = ? LIMIT 1").get(naturalKey) !== undefined;
   }
 
   /** Si el chat tiene su backfill pendiente o en curso (su etapa no debe volcarse todavía). */

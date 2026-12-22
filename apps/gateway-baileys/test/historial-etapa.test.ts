@@ -189,3 +189,35 @@ describe("etapa del historial en el almacén (D142)", () => {
     expect(orden).toEqual(Array.from({ length: total }, (_, i) => i + 1));
   });
 });
+
+describe("recuperación tras un apagón: la etapa del chat no se vuelca entre páginas (D142)", () => {
+  it("un barrido entre dos páginas de recuperación no rompe el orden ascendente", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    // Ancla inferior de la base (M600) y ancla superior tras reconectar (M1000): el tramo recorre 900, 800, 700 y 600.
+    h.core.anclas.push({ chatKey: CONTACT, providerMessageId: "M600", occurredAt: new Date((BASE_SEGUNDOS_PRUEBA + 600) * 1000).toISOString() });
+    h.service.noteConnected();
+    h.service.captureSync(syncBatch({ messages: [entrante("M1000", 1000)], chats: [{ id: CONTACT, name: "Ana" }] }));
+    h.store.setChatState(CONTACT, "complete", "completo_segun_whatsapp");
+    const paginas = [
+      [entrante("M900", 900), entrante("M800", 800)],
+      [entrante("M700", 700), entrante("M600", 600)],
+    ];
+    let pagina = 0;
+    h.net.fetchOlder.mockImplementation(async () => {
+      // Entre la página 1 y la 2 cae un barrido de la etapa (lo que hace cada minuto o al terminar la sincronización).
+      if (pagina === 1) (h.service as unknown as { volcarEtapasListas(): void }).volcarEtapasListas();
+      const sid = `sid-${pagina + 1}`;
+      const messages = paginas[pagina] ?? [];
+      pagina += 1;
+      setImmediate(() => h.service.captureSync(syncBatch({ messages, onDemandSessionId: sid })));
+      return sid;
+    });
+
+    await h.service.recuperar();
+    await h.service.drain();
+
+    expect(llegada(h).filter((n) => n !== 1000)).toEqual([600, 700, 800, 900]);
+    expect(h.store.stagedCount(CONTACT)).toBe(0);
+  });
+});
+

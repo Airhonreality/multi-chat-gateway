@@ -306,6 +306,11 @@ export class HistoryService {
       chats: () => this.store.allChats(),
       chat: (jid) => this.store.getChat(jid),
       marcar: (jid, state, motivo) => this.marcarRecuperacion(jid, state, motivo),
+      retener: (jid) => this.store.retenerEtapa(jid, this.now()),
+      liberar: (jid) => {
+        this.store.liberarEtapa(jid);
+        this.volcarEtapaSiListo(jid);
+      },
       tieneIncidenciaHora: (jid) => this.store.tieneIncidenciaHora(jid),
       observarAnclaSuperior: (jid, keyJson, ts) => {
         this.store.observarAnclaSuperior(jid, keyJson, ts);
@@ -814,7 +819,7 @@ export class HistoryService {
 
   /** Vuelca la etapa de un chat si ya no tiene backfill pendiente ni en curso (D142). */
   private volcarEtapaSiListo(chatJid: string): void {
-    if (this.store.backfillActivo(chatJid)) return;
+    if (this.store.backfillActivo(chatJid) || this.store.etapaRetenida(chatJid)) return;
     const volcados = this.store.flushStage(chatJid, this.now());
     if (volcados > 0) this.deps.logger.info({ chatJid: maskJid(chatJid), mensajes: volcados }, "history.stage_flushed");
   }
@@ -1087,8 +1092,6 @@ export class HistoryService {
   private marcarRecuperacion(jid: string, state: "complete" | "partial", motivo: string): void {
     this.store.setEstadoRecuperacion(jid, state, motivo);
     this.chatStateOutbox.set(jid, estadoDelNucleo(state));
-    // El tramo reciente del chat ya está completo: su etapa de recuperación puede volcarse (D142).
-    this.volcarEtapaSiListo(jid);
   }
 
   /**

@@ -107,6 +107,10 @@ export interface PuertosRecuperacion {
    * pendiente de comunicar al núcleo.
    */
   marcar(jid: string, state: "complete" | "partial", motivo: string): void;
+  /** Retiene la etapa del chat mientras su tramo de recuperación recorre páginas (D142). */
+  retener(jid: string): void;
+  /** Libera la retención al terminar el tramo y vuelca la etapa del chat, ya en orden (D142). */
+  liberar(jid: string): void;
   tieneIncidenciaHora(jid: string): boolean;
   observarAnclaSuperior(jid: string, keyJson: string, ts: number): void;
   limpiarAnclasSuperiores(): void;
@@ -334,7 +338,19 @@ export class Recuperacion {
     if (ancla === null) return this.marcarNoRecuperable(jid, "ancla_inferior_no_encontrada");
     // La captura ya trajo mensajes hasta la ancla inferior o más allá: no hay hueco que cerrar.
     if (superior.ts <= ancla.ts) return this.cerrar(jid, chat);
-    return this.recorrer(jid, requestJid, pnJid, superior, ancla, inicio, chat);
+    // Las páginas de este tramo van a la etapa del chat y se retienen hasta que el tramo termina (D142): así el volcado
+    // no entrega un trozo más reciente antes que el resto. Un corte de conexión deja la retención; al reanudar, el tramo
+    // vuelve a recorrer y la etapa se completa sin duplicar (claves naturales).
+    this.puertos.retener(jid);
+    let resultado: ResultadoChat;
+    try {
+      resultado = await this.recorrer(jid, requestJid, pnJid, superior, ancla, inicio, chat);
+    } catch (error) {
+      if (!(error instanceof InfraError)) this.puertos.liberar(jid);
+      throw error;
+    }
+    this.puertos.liberar(jid);
+    return resultado;
   }
 
   private anclaSuperiorDe(chat: ChatRow): AnclaSuperior | null {

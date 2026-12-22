@@ -213,6 +213,11 @@ export class CoreClient implements HistoryCore {
     if (!respuesta || !Array.isArray(respuesta.results) || respuesta.results.length !== chats.length) {
       throw new InfraError("estado de chats: respuesta sin un resultado por chat");
     }
+    // Los resultados se emparejan con los chats por posición: un orden distinto los asociaría a otro chat. Se trata como
+    // fallo de infraestructura: el lote se restaura y se reintenta.
+    if (respuesta.results.some((resultado, i) => resultado.chatJid !== chats[i]!.chatJid)) {
+      throw new InfraError("estado de chats: un resultado no corresponde al chat enviado en su posición");
+    }
     return respuesta.results;
   }
 

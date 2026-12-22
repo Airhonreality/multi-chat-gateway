@@ -26,7 +26,7 @@ export const TEST_CONFIG: HistoryConfig = {
   pauseMinMs: 0,
   pauseMaxMs: 0,
   maxMessagesPerChat: 0,
-  stageMaxPerChat: 200_000,
+  stageMaxPerChat: 20_000,
   maxAttempts: 3,
   backoffBaseMs: 1_000,
   backoffMaxMs: 60_000,

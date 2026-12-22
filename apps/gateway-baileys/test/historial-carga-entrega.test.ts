@@ -18,6 +18,7 @@ import {
   organizations,
 } from "@agency/db";
 import { BASE_SEGUNDOS_PRUEBA, CHANNEL, CONTACT, ORG, makeHarness, syncBatch, waMessage } from "./helpers";
+import { HistoryStore } from "../src/history/store";
 
 /*
  * Medición de la entrega ordenada (D142). Sólo corre con MCG_PRUEBA_CARGA=1.
@@ -210,3 +211,62 @@ describe.skipIf(!ACTIVA)("medición de la entrega ordenada del gateway (solo con
     3_600_000,
   );
 });
+
+/** Fila de etapa de tamaño realista: el evento de historial completo, como lo guarda el servicio. */
+function payloadDeEtapa(k: number) {
+  return {
+    event: {
+      schemaVersion: 2,
+      organizationId: ORG,
+      channelId: CHANNEL,
+      provider: "baileys-gateway",
+      providerMessageId: `P${k}`,
+      chatJid: CONTACT,
+      chatKind: "individual",
+      chatDisplayName: "Ana Ruiz",
+      direction: k % 5 === 0 ? "outbound" : "inbound",
+      senderJid: null,
+      senderDisplayName: null,
+      occurredAt: new Date((BASE_SEGUNDOS_PRUEBA + k) * 1000).toISOString(),
+      quotedProviderMessageId: null,
+      editedAt: null,
+      deletedAt: null,
+      content: { type: "text", text: `mensaje de prueba número ${k} con texto para que la fila pese lo que pesa una real` },
+      origin: "history",
+    },
+  };
+}
+
+describe.skipIf(!ACTIVA)("bloqueo del bucle de eventos durante el volcado de la etapa (solo con MCG_PRUEBA_CARGA=1)", () => {
+  it("mide el volcado síncrono de una etapa del tamaño del tope por chat", () => {
+    const filas = Number(process.env.MCG_CARGA_BLOQUEO_N ?? 20_000);
+    fs.mkdirSync(DIR, { recursive: true });
+    const fichero = path.join(DIR, `bloqueo-${filas}.sqlite`);
+    for (const sufijo of ["", "-wal", "-shm"]) fs.rmSync(fichero + sufijo, { force: true });
+    const store = new HistoryStore(fichero);
+
+    const tEtapa0 = performance.now();
+    for (let k = 1; k <= filas; k += 1) {
+      store.stage(CONTACT, `${CONTACT}|P${k}|msg`, (BASE_SEGUNDOS_PRUEBA + k) * 1000, `P${k}`, "message", payloadDeEtapa(k), 1);
+    }
+    const etapaMs = performance.now() - tEtapa0;
+
+    // El volcado es síncrono: el bucle de eventos no atiende nada hasta que termina, así que su duración es el bloqueo.
+    const tVolcado0 = performance.now();
+    const volcadas = store.flushStage(CONTACT, 2);
+    const bloqueoMs = performance.now() - tVolcado0;
+
+    const resultado = {
+      filas,
+      tamanoBaseMb: mb(fs.statSync(fichero).size),
+      etapaMs: Math.round(etapaMs),
+      volcadoBloqueoMs: Math.round(bloqueoMs * 10) / 10,
+      volcadasEnCola: volcadas,
+    };
+    console.log(`BLOQUEO ${JSON.stringify(resultado)}`);
+    fs.writeFileSync(path.join(DIR, `bloqueo-${filas}.json`), JSON.stringify(resultado, null, 2));
+    expect(volcadas).toBe(filas);
+    store.close();
+  }, 900_000);
+});
+

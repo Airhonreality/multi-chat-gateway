@@ -57,7 +57,8 @@ export interface HistoryConfig {
   maxMessagesPerChat: number;
   /**
    * Tope de mensajes de historial en la etapa de un chat (D142). Al alcanzarlo, la etapa se vuelca a la cola como bloque
-   * ascendente aunque el chat no haya terminado: acota la base en chats enormes a costa de un orden parcial.
+   * ascendente aunque el chat no haya terminado: acota la base en chats enormes a costa de un orden parcial. El volcado es
+   * síncrono: medido, 20.000 filas bloquean el bucle de eventos ~0,4 s y 200.000 unos 3,2 s (MCG_PRUEBA_CARGA=1).
    */
   stageMaxPerChat: number;
   maxAttempts: number;
@@ -150,7 +151,7 @@ export function loadHistoryConfig(): HistoryConfig {
     pauseMinMs,
     pauseMaxMs,
     maxMessagesPerChat: parseIntEnv("GATEWAY_HISTORY_MAX_MESSAGES_PER_CHAT", 0, 0),
-    stageMaxPerChat: parseIntEnv("GATEWAY_HISTORY_STAGE_MAX_PER_CHAT", 200_000, 1),
+    stageMaxPerChat: parseIntEnv("GATEWAY_HISTORY_STAGE_MAX_PER_CHAT", 20_000, 1),
     maxAttempts: parseIntEnv("GATEWAY_HISTORY_MAX_ATTEMPTS", 5, 1),
     backoffBaseMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_BASE_MS", 2_000, 1),
     backoffMaxMs: parseIntEnv("GATEWAY_HISTORY_BACKOFF_MAX_MS", 900_000, 1),

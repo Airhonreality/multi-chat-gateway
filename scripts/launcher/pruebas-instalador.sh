@@ -7,7 +7,9 @@
 set -uo pipefail
 
 SRC="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-TMP="$(mktemp -d)"
+# Temporales bajo ~/.cache/mcg-work, nunca en /tmp (es RAM).
+mkdir -p -- "$HOME/.cache/mcg-work/tmp"
+TMP="$(mktemp -d "$HOME/.cache/mcg-work/tmp/pruebas-instalador.XXXXXX")"
 trap 'rm -rf -- "$TMP"' EXIT
 
 REPO="$TMP/repo"

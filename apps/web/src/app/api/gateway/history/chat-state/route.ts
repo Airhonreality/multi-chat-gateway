@@ -1,4 +1,9 @@
-import { HistoryChatStateRequest, type HistoryChatStateResponse } from "@agency/contracts";
+import {
+  HistoryChatStateBatchRequest,
+  HistoryChatStateBatchResponse,
+  HistoryChatStateRequest,
+  type HistoryChatStateResponse,
+} from "@agency/contracts";
 import { authenticateGateway, gatewayAuthErrorResponse, type GatewayAuthContext } from "@/lib/gateway-auth";
 import { getRuntime, isLiveContainer } from "@/lib/runtime";
 import { historyError } from "@/lib/history/responses";
@@ -7,11 +12,15 @@ import { logger } from "@/lib/log/logger";
 const PATH = "/api/gateway/history/chat-state";
 
 /**
- * POST /api/gateway/history/chat-state — el gateway informa del estado de importación de un chat
- * (HistoryChatStateRequest). Respuesta: `{ updated }`; si es false, `motivo: "sin_conversacion"` (el chat no tiene
- * conversación en el canal). Un @lid se resuelve por su alias, como en la ingesta.
- * Autenticación HMAC del gateway. Usa el repositorio directamente (`historyRepo`): el puerto
- * `HistoryPorts` aún no expone esta operación.
+ * POST /api/gateway/history/chat-state — el gateway informa del estado de importación de los chats.
+ *
+ * Dos formas, por el campo que traiga el cuerpo:
+ *  - Un chat (`{ chatJid, state }`, gateway anterior). Respuesta: `{ updated }`; si es false, `motivo: "sin_conversacion"`.
+ *  - Lote (`{ chats: [{ chatJid, state }, ...] }`, hasta HISTORY_CHAT_STATE_BATCH_MAX). Respuesta: `{ results }`, un
+ *    resultado por chat, en el mismo orden, con `updated` y `motivo` cuando el chat no tiene conversación.
+ * El chat no tiene conversación en el canal si nunca llegó un mensaje suyo: no es un error. Un @lid se resuelve por su
+ * alias, como en la ingesta. Un lote se aplica en una sola transacción. Autenticación HMAC del gateway. Usa el
+ * repositorio directamente (`historyRepo`): el puerto `HistoryPorts` aún no expone esta operación.
  */
 export async function POST(request: Request): Promise<Response> {
   let auth: GatewayAuthContext;
@@ -33,6 +42,26 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return historyError(400, "BAD_REQUEST", "El cuerpo debe ser JSON");
   }
+  const esLote = json !== null && typeof json === "object" && "chats" in json;
+  if (esLote) {
+    const lote = HistoryChatStateBatchRequest.safeParse(json);
+    if (!lote.success) return historyError(400, "BAD_REQUEST", lote.error.issues.map((i) => i.message).join("; "));
+    try {
+      const resultados = await auth.container.historyRepo.setHistoryStatesByChatJid(auth.organizationId, auth.channelId, lote.data.chats);
+      const sinConversacion = resultados.filter((r) => !r.updated).length;
+      if (sinConversacion > 0) {
+        // Un chat sin conversación no es error: queda contado, sin un aviso por chat.
+        logger.warn("history.gateway.chat_state_sin_conversacion", { gatewayId: auth.gatewayId, chats: sinConversacion });
+      }
+      const response: HistoryChatStateBatchResponse = {
+        results: resultados.map((r) => (r.updated ? { chatJid: r.chatJid, updated: true } : { chatJid: r.chatJid, updated: false, motivo: "sin_conversacion" })),
+      };
+      return Response.json(response, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      return fallaEstado(error, auth.gatewayId);
+    }
+  }
+
   const parsed = HistoryChatStateRequest.safeParse(json);
   if (!parsed.success) {
     return historyError(400, "BAD_REQUEST", parsed.error.issues.map((i) => i.message).join("; "));
@@ -52,10 +81,15 @@ export async function POST(request: Request): Promise<Response> {
     const response: HistoryChatStateResponse = updated ? { updated } : { updated, motivo: "sin_conversacion" };
     return Response.json(response, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    logger.error("history.gateway.chat_state_failed", {
-      gatewayId: auth.gatewayId,
-      error: error instanceof Error ? error.name : "unknown",
-    });
-    return historyError(503, "HISTORY_UNAVAILABLE", "El historial no está disponible temporalmente.");
+    return fallaEstado(error, auth.gatewayId);
   }
+}
+
+/** Fallo de la base al aplicar el estado: 503 para que el gateway lo reintente (el estado es idempotente). */
+function fallaEstado(error: unknown, gatewayId: string): Response {
+  logger.error("history.gateway.chat_state_failed", {
+    gatewayId,
+    error: error instanceof Error ? error.name : "unknown",
+  });
+  return historyError(503, "HISTORY_UNAVAILABLE", "El historial no está disponible temporalmente.");
 }

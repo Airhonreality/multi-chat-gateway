@@ -30,7 +30,7 @@ describe("CoreClient tiempo límite", () => {
     const core = new CoreClient(servidor.url, "gw", "secret", 50);
     const started = Date.now();
     try {
-      const error = await core.postChatState("5215512345678@s.whatsapp.net", "complete").catch((e: unknown) => e);
+      const error = await core.postChatStates([{ chatJid: "5215512345678@s.whatsapp.net", state: "complete" }]).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(InfraError);
       expect((error as Error).message).toContain("tras 50 ms");
       expect(Date.now() - started).toBeLessThan(3_000);
@@ -43,7 +43,7 @@ describe("CoreClient tiempo límite", () => {
     const servidor = await nucleoColgado("cuerpo-colgado");
     const core = new CoreClient(servidor.url, "gw", "secret", 50);
     try {
-      const error = await core.postChatState("5215512345678@s.whatsapp.net", "complete").catch((e: unknown) => e);
+      const error = await core.postChatStates([{ chatJid: "5215512345678@s.whatsapp.net", state: "complete" }]).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(InfraError);
       expect((error as Error).message).toContain("tras 50 ms");
     } finally {

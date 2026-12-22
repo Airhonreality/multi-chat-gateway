@@ -10,7 +10,7 @@ import type { HistoryNetwork } from "../src/history/service";
 import { HistoryService } from "../src/history/service";
 import type { ObjectUploader } from "../src/history/media";
 import { HistoryStore } from "../src/history/store";
-import type { HistoryAnchor, HistoryChatState, HistoryEventV2, HistoryProgress } from "@agency/contracts";
+import type { HistoryAnchor, HistoryChatState, HistoryChatStateRequest, HistoryEventV2, HistoryProgress } from "@agency/contracts";
 
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const CHANNEL = "22222222-2222-4222-8222-222222222222";
@@ -71,7 +71,9 @@ export interface FakeCore extends HistoryCore {
   completeMedia: M;
   abortMedia: M;
   postProgress: M;
-  postChatState: M;
+  postChatStates: M;
+  /** Lotes de estados de importación (un lote por petición) recibidos por postChatStates, en orden. */
+  chatStateLotes: HistoryChatStateRequest[][];
   verifyChats: M;
   /** Anclas inferiores que devuelve listAnchors (la base). Las pruebas las rellenan. */
   anclas: HistoryAnchor[];
@@ -81,6 +83,7 @@ export interface FakeCore extends HistoryCore {
 export function fakeCore(): FakeCore {
   const posted: HistoryEventV2[] = [];
   const waChatStates: HistoryChatState[][] = [];
+  const chatStateLotes: HistoryChatStateRequest[][] = [];
   const progress: HistoryProgress[] = [];
   const anclas: HistoryAnchor[] = [];
   const core = {
@@ -104,7 +107,12 @@ export function fakeCore(): FakeCore {
     postProgress: vi.fn(async (p: HistoryProgress) => {
       progress.push(p);
     }),
-    postChatState: vi.fn(async () => undefined),
+    chatStateLotes,
+    // Por defecto el núcleo aplica todos los estados (el chat tiene conversación). Las pruebas cambian la respuesta.
+    postChatStates: vi.fn(async (chats: HistoryChatStateRequest[]) => {
+      chatStateLotes.push(chats);
+      return chats.map((chat) => ({ chatJid: chat.chatJid, updated: true }));
+    }),
     waChatStates,
     postWaChatStates: vi.fn(async (states: HistoryChatState[]) => {
       waChatStates.push(states);

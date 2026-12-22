@@ -536,10 +536,6 @@ export class DrizzleHistoryRepository {
   }
 
   /**
-   * Estado de importación de la conversación de un chat (JID) del canal. Lo llama el gateway al completar o
-   * parcializar un chat. Devuelve false si el chat aún no tiene conversación (nunca llegó un mensaje suyo).
-   */
-  /**
    * Estado de importación de la conversación de un chat del gateway. Resuelve el chat con el mismo enrutado que la
    * ingesta y la verificación: un @lid con alias va a la conversación de su número (ver conversacionDelChatTx).
    * false si el chat no tiene conversación en el canal.
@@ -550,15 +546,37 @@ export class DrizzleHistoryRepository {
     chatJid: string,
     state: HistoryImportStateValue,
   ): Promise<boolean> {
+    const [resultado] = await this.setHistoryStatesByChatJid(organizationId, channelId, [{ chatJid, state }]);
+    return resultado?.updated ?? false;
+  }
+
+  /**
+   * Estados de importación de varios chats del gateway en una sola transacción (un lote de `HistoryChatStateBatchRequest`).
+   * Devuelve `updated` por chat, en el mismo orden: false si el chat aún no tiene conversación en el canal (nunca llegó
+   * un mensaje suyo). Un fallo de la transacción falla el lote entero: el gateway lo reintenta, y aplicar dos veces el
+   * mismo estado es idempotente.
+   */
+  async setHistoryStatesByChatJid(
+    organizationId: string,
+    channelId: string,
+    estados: ReadonlyArray<{ chatJid: string; state: HistoryImportStateValue }>,
+  ): Promise<Array<{ chatJid: string; updated: boolean }>> {
     return withTenant(this.db, organizationId, async (tx) => {
-      const conversacion = await conversacionDelChatTx(tx, channelId, chatJid);
-      if (!conversacion) return false;
-      const rows = await tx
-        .update(schema.conversations)
-        .set({ historyState: state, updatedAt: this.clock.now() })
-        .where(eq(schema.conversations.id, conversacion.id))
-        .returning({ id: schema.conversations.id });
-      return rows.length > 0;
+      const resultados: Array<{ chatJid: string; updated: boolean }> = [];
+      for (const { chatJid, state } of estados) {
+        const conversacion = await conversacionDelChatTx(tx, channelId, chatJid);
+        if (!conversacion) {
+          resultados.push({ chatJid, updated: false });
+          continue;
+        }
+        const rows = await tx
+          .update(schema.conversations)
+          .set({ historyState: state, updatedAt: this.clock.now() })
+          .where(eq(schema.conversations.id, conversacion.id))
+          .returning({ id: schema.conversations.id });
+        resultados.push({ chatJid, updated: rows.length > 0 });
+      }
+      return resultados;
     });
   }
 

@@ -1,5 +1,6 @@
 import { BufferJSON, type WAMessage, type WAMessageKey } from "@whiskeysockets/baileys";
 import type { Logger } from "pino";
+import { HISTORY_CHAT_STATE_BATCH_MAX } from "@agency/contracts";
 import type {
   HistoryContent,
   HistoryControlCommand,
@@ -219,6 +220,17 @@ export class HistoryService {
   private waChatStateSending = false;
   /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. Solo los que el núcleo conoce (DP13). */
   private readonly chatStateOutbox = new Map<string, "complete" | "partial">();
+  /**
+   * Último estado que el núcleo aceptó por chat (`updated` distinto de false). Caché de no reenvío: un estado igual a este no
+   * se envía. Una entrada por chat conocido: su tamaño es el de la lista de chats, no crece con el tiempo.
+   */
+  private readonly chatStateEnviado = new Map<string, "complete" | "partial">();
+  /**
+   * Estados que el núcleo no aplicó porque el chat aún no tiene conversación (nunca llegó un mensaje suyo). No se reenvían
+   * hasta que se acepta un lote de mensajes de ese chat (liberarEstadosDiferidos) o en la siguiente pasada de reconciliación
+   * aplicada (reenviarEstadosDeChats). Así un chat nuevo cuesta un envío, no un envío por cada cambio de su estado.
+   */
+  private readonly chatStateDiferido = new Map<string, "complete" | "partial">();
   /** Publicación de progreso en curso (una como máximo) y si hay cambios pendientes de publicar (ver pushProgress). */
   private pushInFlight: Promise<void> | null = null;
   private pushPending = false;
@@ -1010,23 +1022,78 @@ export class HistoryService {
   }
 
   /**
-   * Envía al núcleo los estados pendientes. Si falla, se conservan y se reintenta en la siguiente publicación. Si el
-   * núcleo responde updated:false (el chat no tiene conversación), no se reintenta: se cuenta con su causa.
+   * Envía al núcleo los estados pendientes, en lotes de hasta HISTORY_CHAT_STATE_BATCH_MAX chats (un POST por lote). Un
+   * estado igual al último aceptado no se envía, y un chat sin conversación se difiere (ver tomarLotesDeEstados). Si falla
+   * la red o el núcleo, lo no enviado vuelve a la cola sin pisar un cambio posterior, y se reintenta en la siguiente
+   * publicación.
    */
   private async flushChatStates(): Promise<void> {
-    for (const [jid, state] of [...this.chatStateOutbox]) {
+    const lotes = this.tomarLotesDeEstados();
+    for (let i = 0; i < lotes.length; i += 1) {
+      const lote = lotes[i]!;
+      let resultados: Awaited<ReturnType<HistoryCore["postChatStates"]>>;
       try {
-        const respuesta = await this.deps.core.postChatState(jid, state);
-        if (this.chatStateOutbox.get(jid) === state) this.chatStateOutbox.delete(jid);
-        if (respuesta?.updated === false) {
-          this.store.increment("chat_state_sin_conversacion");
-          this.deps.logger.warn({ chat: maskJid(jid), state, motivo: respuesta.motivo ?? null }, "history.chat_state_sin_conversacion");
-        }
+        resultados = await this.deps.core.postChatStates(lote.map(([chatJid, state]) => ({ chatJid, state })));
       } catch (error) {
+        for (const pendiente of lotes.slice(i)) {
+          for (const [jid, state] of pendiente) if (!this.chatStateOutbox.has(jid)) this.chatStateOutbox.set(jid, state);
+        }
         this.deps.logger.warn({ error: errorMessage(error) }, "history.chat_state_post_failed");
         return;
       }
+      let sinConversacion = 0;
+      lote.forEach(([jid, state], n) => {
+        if (resultados[n]?.updated === false) {
+          this.chatStateDiferido.set(jid, state);
+          this.store.increment("chat_state_sin_conversacion");
+          sinConversacion += 1;
+        } else {
+          this.chatStateEnviado.set(jid, state);
+        }
+      });
+      this.deps.logger.info({ estados: lote.length, sinConversacion }, "history.chat_state_lote");
     }
+  }
+
+  /**
+   * Saca de la cola los estados que hay que enviar, agrupados en lotes. No saca los que ya son el último aceptado por el
+   * núcleo (sin cambio real) ni los de un chat diferido: estos se guardan con su último valor hasta que se libere el chat.
+   */
+  private tomarLotesDeEstados(): Array<Array<[string, "complete" | "partial"]>> {
+    const lotes: Array<Array<[string, "complete" | "partial"]>> = [];
+    let lote: Array<[string, "complete" | "partial"]> = [];
+    for (const [jid, state] of this.chatStateOutbox) {
+      this.chatStateOutbox.delete(jid);
+      if (this.chatStateEnviado.get(jid) === state) continue;
+      if (this.chatStateDiferido.has(jid)) {
+        this.chatStateDiferido.set(jid, state);
+        continue;
+      }
+      lote.push([jid, state]);
+      if (lote.length === HISTORY_CHAT_STATE_BATCH_MAX) {
+        lotes.push(lote);
+        lote = [];
+      }
+    }
+    if (lote.length > 0) lotes.push(lote);
+    return lotes;
+  }
+
+  /**
+   * Un lote de mensajes de un chat se aceptó: el núcleo ya tiene su conversación. Su estado diferido (y el de su alias, si
+   * lo hay) vuelve a la cola para enviarse en la siguiente publicación.
+   */
+  private liberarEstadosDiferidos(...jids: Array<string | null | undefined>): void {
+    let liberado = false;
+    for (const jid of jids) {
+      if (!jid) continue;
+      const state = this.chatStateDiferido.get(jid);
+      if (state === undefined) continue;
+      this.chatStateDiferido.delete(jid);
+      if (!this.chatStateOutbox.has(jid)) this.chatStateOutbox.set(jid, state);
+      liberado = true;
+    }
+    if (liberado) this.schedulePush();
   }
 
   /** Encola una sonda controlada (probe.ts). Devuelve false si ya existía una con ese id. */
@@ -1429,6 +1496,12 @@ export class HistoryService {
    * deja el evento como antes.
    */
   private async postHistory(event: HistoryEventV2): Promise<void> {
+    await this.postHistoryAlCore(event);
+    // El núcleo aceptó el mensaje: ya existe su conversación, y los estados diferidos de ese chat pueden enviarse.
+    this.liberarEstadosDiferidos(event.chatJid, event.chatAlternateJid);
+  }
+
+  private async postHistoryAlCore(event: HistoryEventV2): Promise<void> {
     if (!event.chatJid.endsWith(LID_SUFFIX) || event.chatAlternateJid) {
       await this.deps.core.postHistory(event);
       return;
@@ -1698,11 +1771,16 @@ export class HistoryService {
   }
 
   /**
-   * Vuelve a poner en la cola de estados los chats completos o parciales. Un estado que el núcleo rechazó (chat sin
-   * conversación en ese momento) no se reintentaba: el gateway solo envía cuando cambia. El núcleo lo aplica con
-   * idempotencia, así que reenviarlo en cada pasada aplicada corrige el estado sin efectos colaterales.
+   * Vuelve a poner en la cola los estados diferidos y los de los chats completos o parciales. Una pasada aplicada es la
+   * reintento de los diferidos (si el chat sigue sin conversación, el núcleo lo vuelve a diferir: cuesta un envío por lote
+   * de 100 chats) y la resincronización tras un reinicio, cuando la caché de envíos aún está vacía. Un estado igual al
+   * último aceptado no se vuelve a enviar (ver tomarLotesDeEstados).
    */
   private reenviarEstadosDeChats(): void {
+    for (const [jid, state] of this.chatStateDiferido) {
+      this.chatStateDiferido.delete(jid);
+      if (!this.chatStateOutbox.has(jid)) this.chatStateOutbox.set(jid, state);
+    }
     for (const estado of ["complete", "partial", "pendiente_de_red"] as const) {
       for (const chat of this.store.chatsInState(estado)) this.chatStateOutbox.set(chat.jid, estadoDelNucleo(estado));
     }

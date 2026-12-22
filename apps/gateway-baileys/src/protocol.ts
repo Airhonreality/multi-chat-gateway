@@ -5,10 +5,13 @@ import type {
   GatewayCommand,
   GatewayHealthType,
 } from "@agency/channel-baileys-client";
+import { HISTORY_CHAT_STATE_BATCH_MAX } from "@agency/contracts";
 import type {
   HistoryAnchor,
   HistoryAnchorsResponse,
   HistoryChatState,
+  HistoryChatStateBatchItem,
+  HistoryChatStateBatchResponse,
   HistoryChatStateRequest,
   HistoryChatStateResponse,
   HistoryEventV2,
@@ -39,7 +42,7 @@ export const CORE_PATHS = {
   historyVerify: "/api/gateway/history/verify",
   /** Anclas inferiores por chat (último mensaje con id de proveedor de la base). Solo lectura. Ver recuperacion.ts (U4). */
   historyAnchors: "/api/gateway/history/anclas",
-  /** Estado de importación de un chat (complete / partial) identificado por JID. */
+  /** Estado de importación de uno o varios chats (complete / partial) identificados por JID; un lote o un solo chat. */
   historyChatState: "/api/gateway/history/chat-state",
   /** Lote de eventos de historial (HistoryEventV2). Ver apps/web/src/app/api/gateway/events. */
   historyEvents: "/api/gateway/events",
@@ -84,8 +87,11 @@ export interface HistoryCore {
   verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]>;
   /** Anclas inferiores de la base por chat (último mensaje con id de proveedor). Solo lectura. Lanza si la base no responde. */
   listAnchors(): Promise<HistoryAnchor[]>;
-  /** Informa del estado de importación de un chat al completarlo o parcializarlo. */
-  postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse>;
+  /**
+   * Informa del estado de importación de uno o varios chats (un lote de hasta HISTORY_CHAT_STATE_BATCH_MAX). Devuelve un
+   * resultado por chat, en el mismo orden. Lanza si la red o el núcleo fallan: el llamador reintenta el lote.
+   */
+  postChatStates(chats: HistoryChatStateRequest[]): Promise<HistoryChatStateBatchItem[]>;
   /** Envía un lote de estados de chat (H5). Lanza si la red o el núcleo fallan; el llamador lo reintenta. */
   postWaChatStates(states: HistoryChatState[]): Promise<void>;
 }
@@ -192,9 +198,22 @@ export class CoreClient implements HistoryCore {
     await this.fetchJson(CORE_PATHS.mediaAbort, { method: "POST", body });
   }
 
-  async postChatState(chatJid: string, state: HistoryChatStateRequest["state"]): Promise<HistoryChatStateResponse> {
-    const body: HistoryChatStateRequest = { chatJid, state };
-    return this.fetchJson<HistoryChatStateResponse>(CORE_PATHS.historyChatState, { method: "POST", body });
+  async postChatStates(chats: HistoryChatStateRequest[]): Promise<HistoryChatStateBatchItem[]> {
+    if (chats.length === 0) return [];
+    if (chats.length > HISTORY_CHAT_STATE_BATCH_MAX) throw new InfraError(`estado de chats: lote de ${chats.length} (máximo ${HISTORY_CHAT_STATE_BATCH_MAX})`);
+    if (chats.length === 1) {
+      // Un solo chat va con el formato de siempre: lo entiende también un núcleo que aún no acepta lotes.
+      const [chat] = chats as [HistoryChatStateRequest];
+      const respuesta = await this.fetchJson<HistoryChatStateResponse | undefined>(CORE_PATHS.historyChatState, { method: "POST", body: chat });
+      // Sin cuerpo se toma por aplicado (como antes): solo un `updated: false` explícito cuenta como sin conversación.
+      const motivo = respuesta?.motivo;
+      return [{ chatJid: chat.chatJid, updated: respuesta?.updated !== false, ...(motivo ? { motivo } : {}) }];
+    }
+    const respuesta = await this.fetchJson<HistoryChatStateBatchResponse>(CORE_PATHS.historyChatState, { method: "POST", body: { chats } });
+    if (!respuesta || !Array.isArray(respuesta.results) || respuesta.results.length !== chats.length) {
+      throw new InfraError("estado de chats: respuesta sin un resultado por chat");
+    }
+    return respuesta.results;
   }
 
   async postWaChatStates(states: HistoryChatState[]): Promise<void> {

@@ -209,6 +209,31 @@ export const HistoryChatStateResponse = z.object({
 export type HistoryChatStateResponse = z.infer<typeof HistoryChatStateResponse>;
 
 /**
+ * Lote de estados de importación: un solo POST a la misma ruta para varios chats (el gateway agrupa sus cambios). Máximo
+ * HISTORY_CHAT_STATE_BATCH_MAX por petición. Respuesta: `results` en el mismo orden que `chats`, con `updated` y `motivo`
+ * por chat. Un gateway anterior envía un solo chat (HistoryChatStateRequest) y sigue recibiendo `{ updated, motivo }`.
+ */
+export const HISTORY_CHAT_STATE_BATCH_MAX = 100;
+
+export const HistoryChatStateBatchRequest = z.object({
+  chats: z.array(HistoryChatStateRequest).min(1).max(HISTORY_CHAT_STATE_BATCH_MAX),
+});
+export type HistoryChatStateBatchRequest = z.infer<typeof HistoryChatStateBatchRequest>;
+
+/** Resultado de un chat del lote, en el mismo orden que la petición. */
+export const HistoryChatStateBatchItem = z.object({
+  chatJid: z.string().min(1),
+  updated: z.boolean(),
+  motivo: z.enum(HISTORY_CHAT_STATE_MOTIVOS).optional(),
+});
+export type HistoryChatStateBatchItem = z.infer<typeof HistoryChatStateBatchItem>;
+
+export const HistoryChatStateBatchResponse = z.object({
+  results: z.array(HistoryChatStateBatchItem),
+});
+export type HistoryChatStateBatchResponse = z.infer<typeof HistoryChatStateBatchResponse>;
+
+/**
  * Reconciliación cola ↔ base (docs/ux-review, pieza C). El gateway pregunta por cada chat completo:
  * ¿existen en la base sus dos anclas (el mensaje más antiguo y el más reciente que importó) y cuántos
  * mensajes tiene la conversación? Solo lectura. `expectedMessages` = mensajes de ese chat que el gateway

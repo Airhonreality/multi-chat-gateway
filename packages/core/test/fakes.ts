@@ -104,6 +104,11 @@ export class FakeConversations {
     return [...this.items.values()].filter((c) => c.organizationId === organizationId).map((c) => ({ ...c }));
   }
 
+  /** Sin mensajes no puede ocultar los chats de solo avisos: la regla de H1 se prueba contra la base (db). */
+  async listBandeja(organizationId: string): Promise<Conversation[]> {
+    return this.listByOrganization(organizationId);
+  }
+
   async findById(id: string, organizationId: string): Promise<Conversation | null> {
     const c = this.items.get(id);
     return c && c.organizationId === organizationId ? { ...c } : null;

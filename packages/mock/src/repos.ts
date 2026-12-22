@@ -187,6 +187,14 @@ export class MemoryConversationRepository implements ConversationRepository {
     return keysetPage(rows, (c) => cursorOf(c, conversationSortAt(c)), page).map((c) => ({ ...c }));
   }
 
+  /**
+   * Bandeja. Este adaptador no ve los mensajes, así que no puede ocultar los chats de solo avisos de sistema (sí lo hace
+   * la base real, ver DrizzleConversationRepository.listBandeja). Mismo orden que listByOrganization.
+   */
+  async listBandeja(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
+    return this.listByOrganization(organizationId, page);
+  }
+
   async incrementSeqAndVersion(
     id: string,
     organizationId: string,

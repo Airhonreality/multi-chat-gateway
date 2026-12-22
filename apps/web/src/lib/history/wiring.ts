@@ -122,7 +122,8 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
         },
       );
       if (!result.ok) return { ok: false, code: result.error.code };
-      return { ok: true, duplicate: result.value.isDuplicate, conversationId: result.value.conversationId };
+      if (result.value.skipped) return { ok: true, duplicate: false, skipped: result.value.skipped };
+      return { ok: true, duplicate: result.value.isDuplicate, conversationId: result.value.conversationId ?? undefined };
     },
 
     async cerrarLoteHistorial({ organizationId, conversationIds }) {

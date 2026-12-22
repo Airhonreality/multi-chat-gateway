@@ -292,6 +292,7 @@ async function ingerir(lineas: readonly string[], ports: HistoryPorts): Promise<
         continue;
       }
       if (ingesta.skipped === "estado") resultado.estados += 1;
+      else if (ingesta.skipped === "aviso_sin_conversacion") resultado.omitidos["aviso_sin_conversacion"] = (resultado.omitidos["aviso_sin_conversacion"] ?? 0) + 1;
       else if (ingesta.duplicate) resultado.duplicados += 1;
       else resultado.ingeridos += 1;
       if (ingesta.conversationId) conversaciones.add(ingesta.conversationId);

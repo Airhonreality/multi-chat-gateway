@@ -23,8 +23,11 @@ import type {
  */
 
 export type HistoryIngestResult =
-  /** `skipped` indica que el evento se aceptó sin crear nada (p. ej. un estado de WhatsApp). */
-  | { ok: true; duplicate: boolean; skipped?: "estado"; conversationId?: string }
+  /**
+   * `skipped` indica que el evento se aceptó sin crear nada: `estado` (un estado de WhatsApp) o `aviso_sin_conversacion`
+   * (un aviso de sistema de un chat sin conversación, H1).
+   */
+  | { ok: true; duplicate: boolean; skipped?: "estado" | "aviso_sin_conversacion"; conversationId?: string }
   /** `code` es un código de UseCaseError de core (INVALID_INPUT, SCOPE_MISMATCH, ...). */
   | { ok: false; code: string };
 

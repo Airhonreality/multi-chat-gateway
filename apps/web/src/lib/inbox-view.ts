@@ -191,7 +191,7 @@ export async function buildInboxView(
 ): Promise<InboxView> {
   const now = container.clock.now();
   const channel = channelStateOf(await channelReadingOf(container, organizationId, now));
-  const conversations = ordenarBandeja(await container.conversations.listByOrganization(organizationId));
+  const conversations = ordenarBandeja(await container.conversations.listBandeja(organizationId));
   const conflicts = new Set((await container.findAutomodeConflicts()).map((c) => c.conversationId));
   const providerOfChannel = await channelProvidersOf(container, organizationId);
 

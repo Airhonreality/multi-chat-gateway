@@ -491,6 +491,13 @@ export function repositoryContract(
         expect(list.every((c) => c.organizationId === w.orgA)).toBe(true);
       });
 
+      it("conversations.listBandeja sin avisos que ocultar devuelve lo mismo que listByOrganization, en el mismo orden", async () => {
+        await seedBoard();
+        const todas = (await r.conversations.listByOrganization(w.orgA)).map((c) => c.id);
+        const bandeja = (await r.conversations.listBandeja(w.orgA)).map((c) => c.id);
+        expect(bandeja).toEqual(todas);
+      });
+
       it("conversations.listByOrganization con cursor recorre todo sin repetir ni saltar elementos", async () => {
         const seeded = await seedBoard();
         const all = (await r.conversations.listByOrganization(w.orgA)).map((c) => c.id);

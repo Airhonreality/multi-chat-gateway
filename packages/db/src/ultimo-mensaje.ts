@@ -11,6 +11,7 @@ import * as schema from "./schema";
  *
  * No cuentan los mensajes de reserva, que reservan un seq antes de salir a la red: draft, queued, sending y canceled
  * (domain.ts, messageCanTransition). Un envío fallido o de resultado desconocido sí cuenta: ya salió de la cola.
+ * Tampoco cuentan los avisos de sistema (content_type 'system', H1): son líneas de la historia, no actividad del chat.
  */
 
 /** 1.000.000.000 s: 2001-09-09T01:46:40Z. */
@@ -65,7 +66,8 @@ export async function recalcularUltimoMensaje(
     const m = schema.messages;
     const c = schema.conversations;
     const instante = sql`(case when ${m.origin} = 'history' then ${m.occurredAt} else coalesce(${m.occurredAt}, ${m.createdAt}) end)`;
-    const ultimo = sql`(select max(${sqlSiEnRango(instante)}) from ${m} where ${m.conversationId} = ${c.id} and ${m.organizationId} = ${organizationId} and ${notInArray(m.status, [...ESTADOS_DE_RESERVA])})`;
+    // H1: un aviso de sistema (content_type 'system') no cuenta como último mensaje; sigue en la línea de tiempo.
+    const ultimo = sql`(select max(${sqlSiEnRango(instante)}) from ${m} where ${m.conversationId} = ${c.id} and ${m.organizationId} = ${organizationId} and ${notInArray(m.status, [...ESTADOS_DE_RESERVA])} and ${m.contentType} <> 'system')`;
 
     const alcance = and(
       eq(c.organizationId, organizationId),

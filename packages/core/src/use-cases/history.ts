@@ -61,12 +61,18 @@ export interface IngestHistoryEventInput {
 }
 
 export interface IngestHistoryEventOutput {
-  conversationId: string;
-  messageId: string;
+  /** Null solo si el evento se aceptó sin crear nada (`skipped`). */
+  conversationId: string | null;
+  messageId: string | null;
   /** true si el mensaje ya existía (reimportación o copia en vivo). Nunca crea un duplicado. */
   isDuplicate: boolean;
   /** true si el mensaje existente cambió (edición o eliminación más recientes). */
   patched: boolean;
+  /**
+   * `aviso_sin_conversacion` (H1): un aviso de sistema de un chat que aún no tiene conversación. No crea la conversación
+   * (un chat con solo avisos no aparece en la bandeja) y no guarda nada.
+   */
+  skipped?: "aviso_sin_conversacion";
 }
 
 export type HistoryIngestDeps = Pick<ApplicationPorts, "conversations" | "messages" | "contacts"> &
@@ -158,6 +164,11 @@ async function planHistoryInTx(
 
   let conversation = await tx.conversations.findByChannelIdentity(channelId, identityId);
   if (conversation && conversation.organizationId !== organizationId) conversation = null;
+  // H1: un aviso de sistema no crea la conversación de un chat. Si el chat aún no existe, el aviso se descarta; si ya
+  // existe, el aviso va a su línea de tiempo (más abajo).
+  if (!conversation && event.content.type === "system") {
+    return { conversationId: null, messageId: null, isDuplicate: false, patched: false, skipped: "aviso_sin_conversacion" };
+  }
   if (!conversation) conversation = await createHistoryConversation(tx, event, routedJid, deps);
   // El nombre del chat llega en cada evento: solo sustituye al guardado si gana la regla de DP2 (rango, marca, texto).
   // Sin nombre real, no se toca.
@@ -223,8 +234,9 @@ async function planHistoryInTx(
   await tx.messages.save(message);
   // R2 (D111): el mensaje ocupa su lugar cronológico entre los del chat, en esta misma transacción.
   await colocarMensajeEnOrden(tx, conversation.id, organizationId, message);
-  // La hora del último mensaje avanza con cada mensaje contable (solo hacia arriba y en rango).
-  await avanzarUltimoMensaje(tx, organizationId, message);
+  // La hora del último mensaje avanza con cada mensaje contable (solo hacia arriba y en rango). Un aviso de sistema
+  // (H1) va a la línea de tiempo pero no cuenta como último mensaje.
+  if (message.contentType !== "system") await avanzarUltimoMensaje(tx, organizationId, message);
 
   return { conversationId: conversation.id, messageId, isDuplicate: false, patched: false };
 }

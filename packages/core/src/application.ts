@@ -31,6 +31,11 @@ export interface ConversationRepository {
    * Sin `page` devuelve todas; con `page`, la página siguiente según `page.after` (keyset).
    */
   listByOrganization(organizationId: string, page?: PageRequest): Promise<Conversation[]>;
+  /**
+   * Bandeja de la organización: las conversaciones que se muestran, en el orden de la bandeja. Oculta las que solo tienen
+   * avisos de sistema (H1); no borra nada. Un chat sin mensajes sigue visible. Mismo keyset que listByOrganization.
+   */
+  listBandeja(organizationId: string, page?: PageRequest): Promise<Conversation[]>;
   findByChannelIdentity(
     channelId: string,
     identityId: string,

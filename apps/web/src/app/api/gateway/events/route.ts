@@ -17,7 +17,7 @@ const HistoryEventBatch = z.object({
  * POST /api/gateway/events — lote de eventos de historial (HistoryEventV2, schemaVersion 2).
  * Autenticación HMAC del gateway. Cada evento debe ser de la organización y canal del gateway; si
  * alguno no lo es, se rechaza el lote entero (403). Respuesta por evento: `ok`, `duplicate`, `skipped` (estado
- * de WhatsApp aceptado sin crear nada) o `code`. Tras ingerir, cierra el lote: reordena cada chat que tocó (D97).
+ * de WhatsApp, o aviso de sistema de un chat sin conversación, H1, aceptado sin crear nada) o `code`. Tras ingerir, cierra el lote: reordena cada chat que tocó (D97).
  * Fallos (D102): antes de ingerir se comprueba que la base está abierta; si no lo está, el lote responde 503. Un evento
  * con fallo no transitorio queda `ok: false` con `code: "INTERNAL"` y no afecta al resto; un fallo transitorio de base
  * o red responde 503 para el lote (ver errores-transitorios.ts). Límite conocido: un evento que no cumple el esquema
@@ -39,7 +39,13 @@ export async function POST(request: Request): Promise<Response> {
       return historyError(503, "HISTORY_UNAVAILABLE", "El historial no está disponible temporalmente.");
     }
 
-    const results: Array<{ providerMessageId: string; ok: boolean; duplicate?: boolean; skipped?: "estado"; code?: string }> = [];
+    const results: Array<{
+      providerMessageId: string;
+      ok: boolean;
+      duplicate?: boolean;
+      skipped?: "estado" | "aviso_sin_conversacion";
+      code?: string;
+    }> = [];
     // Conversaciones que toca el lote: al cierre se reordenan una vez por chat (etapa g, D97).
     const conversaciones = new Set<string>();
     for (const event of parsed.events) {

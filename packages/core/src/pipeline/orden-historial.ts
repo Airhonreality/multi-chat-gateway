@@ -32,6 +32,8 @@ export interface MensajeOrdenable {
 export interface MensajeContable extends MensajeOrdenable {
   origin?: "history" | "realtime";
   status: string;
+  /** Tipo de contenido. Un aviso de sistema (`system`) no cuenta como último mensaje (H1). Ausente = no es aviso. */
+  contentType?: string;
 }
 
 /** Instante de orden de un mensaje: `occurredAt` si lo tiene; si no, `createdAt`. */
@@ -79,13 +81,14 @@ export function asignarSeqsCronologicos(messages: readonly MensajeOrdenable[]): 
 
 /**
  * Hora del último mensaje contable: el máximo de los instantes que cuentan. En historial cuenta `occurredAt`; en
- * tiempo real, `occurredAt` o, si no lo tiene, `createdAt`. Los estados de reserva no cuentan y un instante fuera de
- * rango no cuenta. Null si ningún mensaje cuenta.
+ * tiempo real, `occurredAt` o, si no lo tiene, `createdAt`. Los estados de reserva no cuentan, los avisos de sistema
+ * (`system`, H1) tampoco, y un instante fuera de rango no cuenta. Null si ningún mensaje cuenta.
  */
 export function ultimoInstanteContable(messages: readonly MensajeContable[]): Date | null {
   let maximo: number | null = null;
   for (const m of messages) {
     if (ESTADOS_DE_RESERVA.has(m.status)) continue;
+    if (m.contentType === "system") continue;
     const instante = m.origin === "history" ? (m.occurredAt ?? null) : (m.occurredAt ?? m.createdAt);
     if (!instante) continue;
     const ms = instante.getTime();

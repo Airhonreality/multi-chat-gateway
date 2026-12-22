@@ -133,6 +133,29 @@ export class DrizzleConversationRepository implements ConversationRepository {
     });
   }
 
+  /**
+   * Bandeja (H1): como listByOrganization, sin las conversaciones que solo tienen avisos de sistema (content_type
+   * `system`). Un chat sin ningún mensaje sigue visible. Los avisos no se borran: se ocultan de la lista. El filtro va en
+   * la consulta, antes del límite de la página.
+   */
+  async listBandeja(organizationId: string, page?: PageRequest): Promise<Conversation[]> {
+    if (page) assertPageRequest(page);
+    const c = schema.conversations;
+    const m = schema.messages;
+    const sortAt = claveOrdenConversacion;
+    const tieneMensajeReal = sql`exists (select 1 from ${m} where ${m.conversationId} = ${c.id} and ${m.contentType} <> 'system')`;
+    const sinMensajes = sql`not exists (select 1 from ${m} where ${m.conversationId} = ${c.id})`;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const base = tx
+        .select()
+        .from(c)
+        .where(and(eq(c.organizationId, organizationId), or(tieneMensajeReal, sinMensajes), keysetAfter(sortAt, c.id, page)))
+        .orderBy(desc(sortAt), desc(c.id));
+      const rows = page ? await base.limit(page.limit) : await base;
+      return rows.map(mapConversation);
+    });
+  }
+
   /** Búsqueda de sistema: la identidad ya implica canal y, por tanto, organización. */
   async findByChannelIdentity(channelId: string, identityId: string): Promise<Conversation | null> {
     const [row] = await this.db

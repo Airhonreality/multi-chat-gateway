@@ -16,7 +16,8 @@
     "lint": "eslint .",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
-    "db:seed": "tsx scripts/run-seed.ts"
+    "db:seed": "tsx scripts/run-seed.ts",
+    "db:reparar-orden": "tsx scripts/reparar-orden.ts"
   },
   "dependencies": {
     "@agency/channel-baileys-client": "workspace:*",

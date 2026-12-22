@@ -61,10 +61,11 @@ export async function medirInvariantesHistorial(db: Db): Promise<InvariantesHist
           having count(*) > 1) t`,
   );
 
+  // H1: un aviso de sistema no cuenta como último mensaje. Un chat de solo avisos debe tener last_message_at NULL.
   const [sinUltimo] = await filas(
     db,
     sql`select count(*)::int as n from conversations cv
-         where exists (select 1 from messages m where m.conversation_id = cv.id)
+         where exists (select 1 from messages m where m.conversation_id = cv.id and m.content_type <> 'system')
            and cv.last_message_at is null`,
   );
 
@@ -74,7 +75,8 @@ export async function medirInvariantesHistorial(db: Db): Promise<InvariantesHist
           select m.conversation_id,
                  case when m.origin = 'history' then m.occurred_at else coalesce(m.occurred_at, m.created_at) end as i
             from messages m
-           where m.status not in ('draft', 'queued', 'sending', 'canceled')),
+           where m.status not in ('draft', 'queued', 'sending', 'canceled')
+             and m.content_type <> 'system'),
         esperado as (
           select conversation_id, max(i) as u
             from instantes

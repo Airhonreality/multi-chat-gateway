@@ -240,6 +240,9 @@ export async function simularApagon(escenario: EscenarioApagon): Promise<Informe
       const fila = chats.get(jid);
       if (fila) chats.set(jid, { ...fila, state, motivo: null });
     },
+    // La etapa del servicio (D142) no forma parte de este arnés: aquí la ingesta cuenta directamente. Sin retención que vigilar.
+    retener: () => undefined,
+    liberar: () => undefined,
     tieneIncidenciaHora: () => false,
     observarAnclaSuperior: (jid, keyJson, ts) => {
       const fila = chats.get(jid);

@@ -439,6 +439,10 @@ async function planIngestInTx(
     deliveredAt: null,
     readAt: null,
     createdAt: now,
+    // Hora del mensaje en WhatsApp (D69): la marca del evento, nunca la hora de recepción. Así el orden y la hora del
+    // último mensaje no dependen de cuándo llegó el evento (una reconexión lo retrasa).
+    occurredAt,
+    origin: "realtime",
     ...remitente,
   });
 

@@ -36,6 +36,7 @@ import {
   cursorOf,
   keysetPage,
   matchesSegmentFilter,
+  marcaDeEventoGuardado,
   scoreContactMatch,
   type PageRequest,
   type PendingReceipt,
@@ -464,6 +465,17 @@ export class MemoryInboundEventRepository implements InboundEventRepository {
     return [...this.items.values()].filter(
       (e) => e.processedAt === null && e.receivedAt < cutoff,
     );
+  }
+
+  async marcasDeOcurrencia(organizationId: string, providerEventIds: readonly string[]): Promise<Map<string, Date>> {
+    const buscados = new Set(providerEventIds);
+    const marcas = new Map<string, Date>();
+    for (const e of this.items.values()) {
+      if (e.organizationId !== organizationId || !buscados.has(e.providerEventId)) continue;
+      const marca = marcaDeEventoGuardado(e.payloadRaw);
+      if (marca) marcas.set(e.providerEventId, marca);
+    }
+    return marcas;
   }
 }
 

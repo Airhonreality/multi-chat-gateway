@@ -1,5 +1,5 @@
-import { eq, and, sql, ilike, or, lt, asc, desc, type AnyColumn, type SQL } from "drizzle-orm";
-import type { IdGenerator } from "@agency/core";
+import { eq, and, sql, ilike, or, lt, asc, desc, inArray, type AnyColumn, type SQL } from "drizzle-orm";
+import { marcaDeEventoGuardado, type IdGenerator } from "@agency/core";
 import { fechaContable, sqlSiEnRango } from "./ultimo-mensaje";
 import type {
   AiDraftReads,
@@ -709,6 +709,29 @@ export class DrizzleInboundEventRepository implements InboundEventRepository {
       .update(schema.inboundEvents)
       .set({ processedAt: new Date() })
       .where(eq(schema.inboundEvents.id, id));
+  }
+
+  /**
+   * Hora del mensaje en WhatsApp de los eventos guardados (H2): el `occurredAt` del payload, si es una fecha válida.
+   * Los ids sin marca válida no aparecen en el mapa.
+   */
+  async marcasDeOcurrencia(organizationId: string, providerEventIds: readonly string[]): Promise<Map<string, Date>> {
+    const marcas = new Map<string, Date>();
+    if (providerEventIds.length === 0) return marcas;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select({ providerEventId: schema.inboundEvents.providerEventId, payloadRaw: schema.inboundEvents.payloadRaw })
+        .from(schema.inboundEvents)
+        .where(and(
+          eq(schema.inboundEvents.organizationId, organizationId),
+          inArray(schema.inboundEvents.providerEventId, [...providerEventIds]),
+        ));
+      for (const row of rows) {
+        const marca = marcaDeEventoGuardado(row.payloadRaw);
+        if (marca) marcas.set(row.providerEventId, marca);
+      }
+      return marcas;
+    });
   }
 
   /** Sistema: reintentos de eventos pendientes entre organizaciones. */

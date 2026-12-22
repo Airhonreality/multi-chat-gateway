@@ -21,7 +21,7 @@ import type {
   TxRepos,
 } from "../src";
 import { ganaNombre } from "../src";
-import { ultimoInstanteContable } from "../src/pipeline/orden-historial";
+import { marcaDeEventoGuardado, ultimoInstanteContable } from "../src/pipeline/orden-historial";
 
 /** La mayor de dos horas, con null como ausencia (como greatest en SQL). */
 function maxFecha(a: Date | null | undefined, b: Date | null | undefined): Date | null {
@@ -330,6 +330,18 @@ export class FakeHistoryMessages implements HistoryMessageRepository {
       }
     }
   }
+  async fijarOccurredAt(
+    conversationId: string,
+    organizationId: string,
+    asignaciones: ReadonlyArray<{ id: string; occurredAt: Date }>,
+  ): Promise<void> {
+    for (const a of asignaciones) {
+      const m = this.messages.items.get(a.id);
+      if (m && m.conversationId === conversationId && m.organizationId === organizationId) {
+        this.messages.items.set(a.id, { ...m, occurredAt: a.occurredAt });
+      }
+    }
+  }
 }
 
 export class FakeOutbox {
@@ -410,6 +422,16 @@ export class FakeInboundEvents {
   }
   async findUnprocessed(): Promise<InboundEvent[]> {
     return [...this.items.values()].filter((e) => e.processedAt === null);
+  }
+  async marcasDeOcurrencia(organizationId: string, providerEventIds: readonly string[]): Promise<Map<string, Date>> {
+    const buscados = new Set(providerEventIds);
+    const marcas = new Map<string, Date>();
+    for (const e of this.items.values()) {
+      if (e.organizationId !== organizationId || !buscados.has(e.providerEventId)) continue;
+      const marca = marcaDeEventoGuardado(e.payloadRaw);
+      if (marca) marcas.set(e.providerEventId, marca);
+    }
+    return marcas;
   }
 }
 

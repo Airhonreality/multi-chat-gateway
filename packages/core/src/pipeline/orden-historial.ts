@@ -39,6 +39,20 @@ export function instanteDeOrden(m: Pick<MensajeOrdenable, "occurredAt" | "create
   return m.occurredAt ?? m.createdAt;
 }
 
+/**
+ * Hora del mensaje en WhatsApp a partir del payload guardado de un evento entrante (`inbound_events.payload_raw`, con
+ * `occurredAt` ISO). Null si no hay una fecha válida dentro del rango de marcas. Nunca devuelve la hora de recepción:
+ * si no hay marca, quien llama decide (D69).
+ */
+export function marcaDeEventoGuardado(payload: unknown): Date | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const texto = (payload as { occurredAt?: unknown }).occurredAt;
+  if (typeof texto !== "string") return null;
+  const ms = Date.parse(texto);
+  if (!Number.isFinite(ms) || ms < MARCA_MIN_MS || ms >= MARCA_MAX_EXCLUSIVA_MS) return null;
+  return new Date(ms);
+}
+
 /** Orden de código de dos textos (orden de code points, igual que la comparación de bytes UTF-8). */
 export function compararTexto(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;

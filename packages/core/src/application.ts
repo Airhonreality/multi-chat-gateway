@@ -169,6 +169,15 @@ export interface HistoryMessageRepository {
     assignments: Array<{ id: string; seq: number }>,
   ): Promise<void>;
   /**
+   * Fija `occurred_at` (hora del mensaje en WhatsApp) de mensajes de la conversación que no la tienen (reparación H2).
+   * Solo escribe esa columna; no toca seq ni la hora del último mensaje (eso lo hace la etapa después).
+   */
+  fijarOccurredAt(
+    conversationId: string,
+    organizationId: string,
+    asignaciones: ReadonlyArray<{ id: string; occurredAt: Date }>,
+  ): Promise<void>;
+  /**
    * Etapa (g) de la pasada (§3.7): recalcula conversations.last_message_at de la conversación a partir de sus
    * mensajes contables. Idempotente, y no escribe nada más. Se llama dentro de la misma unidad de trabajo que el orden.
    */
@@ -201,6 +210,12 @@ export interface InboundEventRepository {
   ): Promise<{ inserted: boolean; id: string }>;
   markProcessed(id: string): Promise<void>;
   findUnprocessed(olderThanMinutes: number): Promise<InboundEvent[]>;
+  /**
+   * Hora del mensaje en WhatsApp (`occurredAt` del evento entrante guardado) por id de evento del proveedor. Solo los
+   * ids que tienen una marca válida aparecen en el mapa. Lo usa la reparación del orden para rellenar mensajes en vivo
+   * que se guardaron sin su hora (H2).
+   */
+  marcasDeOcurrencia(organizationId: string, providerEventIds: readonly string[]): Promise<Map<string, Date>>;
 }
 
 export interface ContactRepository {

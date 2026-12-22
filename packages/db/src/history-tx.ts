@@ -107,6 +107,30 @@ export class TxHistoryMessages implements HistoryMessageRepository {
   }
 
   /**
+   * Fija `occurred_at` de mensajes de la conversación (H2). Solo esa columna, acotada a la conversación y a la
+   * organización: un id ajeno no se toca.
+   */
+  async fijarOccurredAt(
+    conversationId: string,
+    organizationId: string,
+    asignaciones: ReadonlyArray<{ id: string; occurredAt: Date }>,
+  ): Promise<void> {
+    if (asignaciones.length === 0) return;
+    await withTenant(this.db, organizationId, async (tx) => {
+      for (const a of asignaciones) {
+        await tx
+          .update(schema.messages)
+          .set({ occurredAt: a.occurredAt })
+          .where(and(
+            eq(schema.messages.id, a.id),
+            eq(schema.messages.conversationId, conversationId),
+            eq(schema.messages.organizationId, organizationId),
+          ));
+      }
+    });
+  }
+
+  /**
    * Reasigna `seq` sin violar `unique(conversation_id, seq)`: primero valores negativos temporales
    * (únicos y libres), después los definitivos. Dentro de la transacción del llamador.
    */

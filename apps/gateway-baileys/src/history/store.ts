@@ -171,7 +171,25 @@ CREATE TABLE IF NOT EXISTS history_names (
   marca INTEGER,
   updated_at INTEGER NOT NULL
 );
+
+-- Etapa del historial por chat (D142). Los mensajes de historial esperan aquí hasta que el chat termina su recorrido
+-- (ver flushStage): así pasan a la cola en orden ascendente y el núcleo nunca recibe un mensaje más antiguo que los suyos.
+-- La clave natural es la de history_queue: una página repetida (reanudación) no se duplica.
+CREATE TABLE IF NOT EXISTS history_stage (
+  chat_jid TEXT NOT NULL,
+  natural_key TEXT NOT NULL,
+  instant_ms INTEGER NOT NULL,
+  provider_message_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('message', 'media')),
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_jid, natural_key)
+);
+CREATE INDEX IF NOT EXISTS history_stage_orden ON history_stage (chat_jid, instant_ms, provider_message_id, natural_key);
 `;
+
+/** Filas de la etapa que se pasan a la cola por lote (acota la memoria de un chat grande al volcarlo). */
+const LOTE_ETAPA = 500;
 
 type Row = Record<string, SQLOutputValue>;
 
@@ -316,6 +334,8 @@ function porLotes<T>(lista: readonly T[], tamano = 500): T[][] {
 
 export class HistoryStore {
   private readonly db: DatabaseSync;
+  /** Filas en la etapa de cada chat (tope por chat, D142). Se recarga al arrancar desde history_stage. */
+  private readonly stageCounts = new Map<string, number>();
 
   /**
    * `file` = ":memory:" para tests. `readOnly` abre la base en solo lectura (diagnóstico y `--dry-run`): no
@@ -336,6 +356,9 @@ export class HistoryStore {
     } catch (error) {
       this.db.close();
       throw error;
+    }
+    for (const fila of this.db.prepare("SELECT chat_jid, COUNT(*) AS n FROM history_stage GROUP BY chat_jid").all() as Row[]) {
+      this.stageCounts.set(String(fila.chat_jid), Number(fila.n));
     }
   }
 
@@ -500,6 +523,103 @@ export class HistoryStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * Guarda un mensaje de historial en la etapa de su chat (D142) en vez de encolarlo. La clave natural es la de la cola:
+   * si la cola ya tiene ese elemento, o la etapa ya lo guarda, no se añade. Devuelve true solo si la fila es nueva.
+   */
+  stage(
+    chatJid: string,
+    naturalKey: string,
+    instantMs: number,
+    providerMessageId: string,
+    kind: "message" | "media",
+    payload: unknown,
+    now: number,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO history_stage (chat_jid, natural_key, instant_ms, provider_message_id, kind, payload, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM history_queue WHERE natural_key = ?)`,
+      )
+      .run(chatJid, naturalKey, instantMs, providerMessageId, kind, JSON.stringify(payload), now, naturalKey);
+    const nueva = Number(result.changes) > 0;
+    if (nueva) this.stageCounts.set(chatJid, (this.stageCounts.get(chatJid) ?? 0) + 1);
+    return nueva;
+  }
+
+  /** Filas de la etapa de un chat (tope por chat, D142). */
+  stagedCount(chatJid: string): number {
+    return this.stageCounts.get(chatJid) ?? 0;
+  }
+
+  /**
+   * Pasa la etapa de un chat a la cola en orden ascendente (instante, luego providerMessageId, luego clave natural), en una
+   * sola transacción: si se corta, nada cambia y la etapa sigue. Con la cola reclamando por (next_attempt_at, id) y todas
+   * las filas con el mismo instante de vencimiento, el orden de entrega es el de inserción. Devuelve las filas que
+   * entraron en la cola (las que ya estaban en la cola se ignoran).
+   */
+  flushStage(chatJid: string, now: number): number {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const insertar = this.db.prepare(
+        "INSERT OR IGNORE INTO history_queue (kind, natural_key, payload, status, attempts, next_attempt_at, created_at) VALUES (?, ?, ?, 'pending', 0, ?, ?)",
+      );
+      const lote = this.db.prepare(
+        `SELECT instant_ms, provider_message_id, natural_key, kind, payload FROM history_stage
+         WHERE chat_jid = ? AND (instant_ms, provider_message_id, natural_key) > (?, ?, ?)
+         ORDER BY instant_ms, provider_message_id, natural_key LIMIT ${LOTE_ETAPA}`,
+      );
+      let entran = 0;
+      let cursor: [number, string, string] = [Number.MIN_SAFE_INTEGER, "", ""];
+      for (;;) {
+        const filas = lote.all(chatJid, ...cursor) as Row[];
+        if (filas.length === 0) break;
+        for (const fila of filas) {
+          entran += Number(insertar.run(String(fila.kind), String(fila.natural_key), String(fila.payload), now, now).changes);
+        }
+        const ultima = filas[filas.length - 1]!;
+        cursor = [Number(ultima.instant_ms), String(ultima.provider_message_id), String(ultima.natural_key)];
+      }
+      this.db.prepare("DELETE FROM history_stage WHERE chat_jid = ?").run(chatJid);
+      this.db.exec("COMMIT");
+      this.stageCounts.delete(chatJid);
+      return entran;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Sin transacción activa: el error original es el que importa.
+      }
+      throw error;
+    }
+  }
+
+  /** Chats con etapa que ya pueden volcarse: no tienen backfill pendiente ni en curso (también si el backfill murió). */
+  stagedChatsListos(): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT DISTINCT s.chat_jid AS jid FROM history_stage s
+           WHERE NOT EXISTS (
+             SELECT 1 FROM history_queue q
+             WHERE q.kind = 'backfill_chat' AND q.natural_key = 'backfill|' || s.chat_jid AND q.status IN ('pending', 'running')
+           )`,
+        )
+        .all() as Row[]
+    ).map((fila) => String(fila.jid));
+  }
+
+  /** Si el chat tiene su backfill pendiente o en curso (su etapa no debe volcarse todavía). */
+  backfillActivo(chatJid: string): boolean {
+    const fila = this.db
+      .prepare(
+        "SELECT 1 AS activo FROM history_queue WHERE kind = 'backfill_chat' AND natural_key = ? AND status IN ('pending', 'running') LIMIT 1",
+      )
+      .get(`backfill|${chatJid}`) as Row | undefined;
+    return fila !== undefined;
   }
 
   /** Encola un elemento. Devuelve false si la clave natural ya existía (no se duplica). */

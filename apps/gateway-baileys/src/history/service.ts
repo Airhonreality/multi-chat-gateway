@@ -36,6 +36,11 @@ import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNomb
  *   - Lanes: un worker por tipo de elemento con su concurrencia (mensajes 1, medios N, backfill N_chats).
  *   - Backfill: por chat, encadena fetchMessageHistory con el cursor del mensaje más antiguo hasta
  *     agotar el historial, un límite configurado o un error definitivo.
+ *   - Orden de entrega (D142): Baileys pagina hacia atrás, así que las páginas de un chat llegan de más reciente a más
+ *     antiguo. Sus mensajes se guardan en la etapa del chat (history_stage) y se pasan a la cola al terminar el chat, en
+ *     orden ascendente (instante, luego providerMessageId). Así el núcleo recibe cada mensaje al final y no renumera. Una
+ *     etapa sin backfill activo se vuelca al terminar su backfill, al completarse la sincronización, al arrancar y en un
+ *     barrido de un minuto. Un tope por chat (GATEWAY_HISTORY_STAGE_MAX_PER_CHAT) fuerza el volcado de un bloque.
  *   - Medios: descarga, reenvío de placeholder si expiró, sha256, subida al almacenamiento, evento.
  *   - Ritmo y pausa: pausa automática ante desconexiones repetidas o 429/403 de WhatsApp; pausa manual
  *     desde el control local. La pausa se persiste en la base y se reanuda solo con orden explícita.
@@ -192,6 +197,22 @@ const CHAT_STATE_RETRY_MS = 30_000;
 const CHAT_STATE_BATCH_MAX = 100;
 const DEFAULT_SYNC_IDLE_MS = 30_000;
 const EARLY_ON_DEMAND_TTL_MS = 10 * 60_000;
+/** Intervalo del barrido de etapas del historial (D142): red de seguridad, no el camino normal. */
+const ETAPA_BARRIDO_MS = 60_000;
+
+/**
+ * Copia de un lote de mensajes ordenada por hora y, a igualdad, por id (D142). Es el mismo orden que el del núcleo
+ * (instante y luego providerMessageId), así que cada chat del lote llega ascendente. Un mensaje sin hora va primero.
+ */
+function ordenarPorHora(mensajes: readonly WAMessage[]): WAMessage[] {
+  return [...mensajes].sort((a, b) => {
+    const porHora = (messageSeconds(a) ?? 0) - (messageSeconds(b) ?? 0);
+    if (porHora !== 0) return porHora;
+    const idA = a.key.id ?? "";
+    const idB = b.key.id ?? "";
+    return idA < idB ? -1 : idA > idB ? 1 : 0;
+  });
+}
 
 export class HistoryService {
   private readonly store: HistoryStore;
@@ -236,6 +257,8 @@ export class HistoryService {
   private pushPending = false;
   private syncIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+  /** Barrido periódico de etapas (D142): red de seguridad para una etapa que ningún fin de chat llegó a volcar. */
+  private etapaTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileRunning = false;
   /** Recuperación de los chats tras un apagón del gateway (U4, D115). */
   private readonly recuperacion: Recuperacion;
@@ -278,7 +301,7 @@ export class HistoryService {
       },
       esperarPagina: (sessionId, timeoutMs) => this.awaitOnDemand(sessionId, timeoutMs),
       ingerir: (message) => {
-        this.enqueueMessage(message, "history");
+        this.enqueueMessage(message, "history", true);
       },
       chats: () => this.store.allChats(),
       chat: (jid) => this.store.getChat(jid),
@@ -327,6 +350,9 @@ export class HistoryService {
 
     if (this.deps.config.enabled) {
       if (this.store.getMeta("sync_complete") === "1") this.enqueueBackfillForPending();
+      // Etapas de chats sin backfill que quedaron de un arranque anterior (D142): se entregan ya, ordenadas.
+      this.volcarEtapasListas();
+      this.iniciarBarridoEtapas();
       this.startLanes();
       // Reconciliación al arrancar (después de la integridad) y cada hora. Si la base no responde, no reabre nada.
       void this.reconcile("apply");
@@ -347,6 +373,8 @@ export class HistoryService {
     if (this.syncIdleTimer) clearTimeout(this.syncIdleTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     this.reconcileTimer = null;
+    if (this.etapaTimer) clearInterval(this.etapaTimer);
+    this.etapaTimer = null;
     this.recuperacion.detener();
     for (const waiter of this.onDemandWaiters.values()) clearTimeout(waiter.timer);
     this.onDemandWaiters.clear();
@@ -489,11 +517,14 @@ export class HistoryService {
       // El evento de la lista de chats no trae tiempo: su marca es el momento de recepción (this.now()).
       this.store.ensureChat(chat.id, kind, esNombreReal(chat.name) ? (chat.name ?? null) : null, this.now());
     }
-    for (const message of batch.messages) {
+    // Un lote de sincronización se encola en orden de hora (D142): cada chat llega ascendente dentro del lote. Una página
+    // bajo demanda va a la etapa del chat (ver enqueueMessage) y ahí el orden lo fija el volcado, no el lote.
+    const mensajes = isOnDemand ? batch.messages : ordenarPorHora(batch.messages);
+    for (const message of mensajes) {
       if (esEstado(message.key.remoteJid)) continue;
       // Una sincronización normal (no ON_DEMAND) cuenta como tráfico tras reconectar para la ancla superior (U4).
       if (!isOnDemand) this.observarRecibido(message);
-      this.enqueueMessage(message, "history");
+      this.enqueueMessage(message, "history", isOnDemand);
       this.deliverResend(message);
     }
 
@@ -724,7 +755,11 @@ export class HistoryService {
    * Mapea y encola un mensaje. La clave natural es (chat, id, variante): encolar dos veces lo mismo
    * no crea otro elemento. Devuelve true si el elemento es nuevo.
    */
-  private enqueueMessage(message: WAMessage, origin: "history" | "realtime"): boolean {
+  /**
+   * Encola un mensaje. `etapa` = true para las páginas de historial que Baileys pide hacia atrás (bajo demanda y
+   * recuperación): se guardan en la etapa del chat hasta que el chat termina, para entregarlo ordenado (D142).
+   */
+  private enqueueMessage(message: WAMessage, origin: "history" | "realtime", etapa = false): boolean {
     const result = mapWAMessage(message, this.mapContext(origin));
     if (result.status === "skipped") {
       if (result.reason === "hora_invalida") return this.ponerEnCuarentena(message);
@@ -738,11 +773,62 @@ export class HistoryService {
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
     const now = this.now();
-    const inserted = needsMedia
-      ? this.store.enqueue("media", naturalKey, { event, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies MediaPayload, now)
-      : this.store.enqueue("message", naturalKey, { event } satisfies MessagePayload, now);
+    let inserted: boolean;
+    if (etapa) {
+      // Página de historial hacia atrás (D142): va a la etapa del chat y no a la cola, para entregarlo ordenado al terminar.
+      const instantMs = Date.parse(String(event.occurredAt));
+      const ordenable = Number.isFinite(instantMs) ? instantMs : 0;
+      const payload = needsMedia
+        ? ({ event, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies MediaPayload)
+        : ({ event } satisfies MessagePayload);
+      inserted = this.etapaDeHistorial(jid, naturalKey, ordenable, event.providerMessageId, needsMedia ? "media" : "message", payload, now);
+    } else {
+      inserted = needsMedia
+        ? this.store.enqueue("media", naturalKey, { event, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies MediaPayload, now)
+        : this.store.enqueue("message", naturalKey, { event } satisfies MessagePayload, now);
+    }
     if (inserted && variant === "msg") this.store.addChatImported(jid, 1);
     return inserted;
+  }
+
+  /**
+   * Guarda un mensaje de historial en la etapa de su chat (D142). Con el chat al tope (`stageMaxPerChat`), vuelca antes la
+   * etapa como bloque ascendente: es la única salida que acota la base de un chat enorme, y deja un aviso en el log.
+   */
+  private etapaDeHistorial(
+    jid: string,
+    naturalKey: string,
+    instantMs: number,
+    providerMessageId: string,
+    kind: "message" | "media",
+    payload: unknown,
+    now: number,
+  ): boolean {
+    const tope = this.deps.config.stageMaxPerChat;
+    if (this.store.stagedCount(jid) >= tope) {
+      const volcados = this.store.flushStage(jid, now);
+      this.deps.logger.warn({ chatJid: maskJid(jid), mensajes: volcados, tope }, "history.stage_cap_flush");
+    }
+    return this.store.stage(jid, naturalKey, instantMs, providerMessageId, kind, payload, now);
+  }
+
+  /** Vuelca la etapa de un chat si ya no tiene backfill pendiente ni en curso (D142). */
+  private volcarEtapaSiListo(chatJid: string): void {
+    if (this.store.backfillActivo(chatJid)) return;
+    const volcados = this.store.flushStage(chatJid, this.now());
+    if (volcados > 0) this.deps.logger.info({ chatJid: maskJid(chatJid), mensajes: volcados }, "history.stage_flushed");
+  }
+
+  /** Vuelca la etapa de todos los chats sin backfill activo (tras sincronizar, al arrancar y en el barrido periódico). */
+  private volcarEtapasListas(): void {
+    for (const jid of this.store.stagedChatsListos()) this.volcarEtapaSiListo(jid);
+  }
+
+  /** Barrido periódico de etapas (D142). Un intervalo de 1 min basta: el volcado normal ocurre al terminar cada chat. */
+  private iniciarBarridoEtapas(): void {
+    if (this.etapaTimer) return;
+    this.etapaTimer = setInterval(() => this.volcarEtapasListas(), ETAPA_BARRIDO_MS);
+    this.etapaTimer.unref?.();
   }
 
   /* ------------------------------------------------------------------ */
@@ -768,6 +854,8 @@ export class HistoryService {
       this.deps.logger.info("history.sync_complete");
     }
     this.enqueueBackfillForPending();
+    // Las etapas de chats sin backfill pendiente (completos desde la sincronización) se vuelcan ya (D142).
+    this.volcarEtapasListas();
   }
 
   /**
@@ -999,6 +1087,8 @@ export class HistoryService {
   private marcarRecuperacion(jid: string, state: "complete" | "partial", motivo: string): void {
     this.store.setEstadoRecuperacion(jid, state, motivo);
     this.chatStateOutbox.set(jid, estadoDelNucleo(state));
+    // El tramo reciente del chat ya está completo: su etapa de recuperación puede volcarse (D142).
+    this.volcarEtapaSiListo(jid);
   }
 
   /**
@@ -1543,13 +1633,22 @@ export class HistoryService {
           break;
         case "backfill_chat":
           await this.backfillStep(item);
+          this.volcarEtapaDeBackfill(item);
           break;
       }
       this.schedulePush();
       return "processed";
     } catch (error) {
-      return await this.handleFailure(item, error);
+      const outcome = await this.handleFailure(item, error);
+      if (item.kind === "backfill_chat") this.volcarEtapaDeBackfill(item);
+      return outcome;
     }
+  }
+
+  /** Tras un paso de backfill (terminado, reprogramado o muerto), vuelca la etapa de su chat si ya no tiene backfill activo. */
+  private volcarEtapaDeBackfill(item: QueueItem): void {
+    const { chatJid } = JSON.parse(item.payload) as BackfillPayload;
+    this.volcarEtapaSiListo(chatJid);
   }
 
   /** Procesa todo lo vencido sin esperas (para tests). Se detiene ante un fallo de infraestructura. */

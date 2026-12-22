@@ -6,7 +6,9 @@
  * La ruta del QR exige el token del gateway (qr-token.ts) como Bearer; sin token no se pregunta.
  */
 
-/** Dirección del gateway local (puerto por defecto del gateway). Se cambia con MCG_GATEWAY_URL. */
+import { interpretarPuertoGateway } from "./gateway-puerto";
+
+/** Dirección del gateway local (puerto por defecto del gateway). Se cambia con MCG_GATEWAY_URL o MCG_GATEWAY_PORT. */
 export const GATEWAY_LOCAL_DEFECTO = "http://127.0.0.1:8080";
 
 const TIMEOUT_CONSULTA_MS = 1500;
@@ -19,10 +21,16 @@ export interface QrPendiente {
 /** Lo que dice el gateway en vivo: no alcanzable, o alcanzable con su QR pendiente (null si no hay). */
 export type RespuestaGatewayQr = { alcanzable: false } | { alcanzable: true; qr: string | null };
 
-/** URL base del gateway: MCG_GATEWAY_URL si está definida, o el gateway local por defecto. Sin barra final. */
+/**
+ * URL base del gateway: MCG_GATEWAY_URL si está definida; si no, el gateway local en MCG_GATEWAY_PORT (o 8080). Sin
+ * barra final. Aquí un puerto no válido cae al por defecto: es solo una lectura, y el arranque (gateway-arranque.ts)
+ * sí se niega con ese mismo valor.
+ */
 export function urlDelGateway(env: Readonly<Record<string, string | undefined>>): string {
   const valor = env.MCG_GATEWAY_URL?.trim() ?? "";
-  return (valor.length > 0 ? valor : GATEWAY_LOCAL_DEFECTO).replace(/\/+$/, "");
+  if (valor.length > 0) return valor.replace(/\/+$/, "");
+  const puerto = interpretarPuertoGateway(env.MCG_GATEWAY_PORT);
+  return puerto.ok ? `http://127.0.0.1:${puerto.puerto}` : GATEWAY_LOCAL_DEFECTO;
 }
 
 /**

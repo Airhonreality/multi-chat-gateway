@@ -232,3 +232,46 @@ describe("sanearLineaDelGateway (el código no llega al log)", () => {
     expect(limpia).not.toContain(CODIGO);
   });
 });
+
+describe("construirArranqueGateway: puerto del gateway y perfil de prueba (MCG_GATEWAY_PORT, MCG_CAPTURE_*)", () => {
+  const base = { repoDir: REPO, appUrl: "http://localhost:50298", codigo: CODIGO };
+
+  it("sin MCG_GATEWAY_PORT el gateway recibe PORT=8080, el de siempre", () => {
+    const arranque = construirArranqueGateway({ ...base, entornoApp: ENTORNO_APP });
+    expect(arranque.entorno.PORT).toBe("8080");
+    expect(arranque.entorno.MCG_GATEWAY_PORT).toBeUndefined();
+  });
+
+  it("con MCG_GATEWAY_PORT el gateway recibe ese mismo puerto como PORT", () => {
+    const arranque = construirArranqueGateway({ ...base, entornoApp: { ...ENTORNO_APP, MCG_GATEWAY_PORT: "8091" } });
+    expect(arranque.entorno.PORT).toBe("8091");
+    expect(arranque.entorno.MCG_GATEWAY_PORT).toBe("8091");
+  });
+
+  it("no hereda un PORT suelto de la app: solo el que sale de MCG_GATEWAY_PORT", () => {
+    const arranque = construirArranqueGateway({ ...base, entornoApp: { ...ENTORNO_APP, PORT: "3000" } });
+    expect(arranque.entorno.PORT).toBe("8080");
+  });
+
+  it("un MCG_GATEWAY_PORT no válido impide construir el arranque (no cae a 8080)", () => {
+    expect(() => construirArranqueGateway({ ...base, entornoApp: { ...ENTORNO_APP, MCG_GATEWAY_PORT: "abc" } })).toThrow(
+      /MCG_GATEWAY_PORT/,
+    );
+  });
+
+  it("las carpetas de captura del perfil pasan al gateway; sin perfil no aparecen", () => {
+    const conPerfil = construirArranqueGateway({
+      ...base,
+      entornoApp: {
+        ...ENTORNO_APP,
+        MCG_CAPTURE_DIR: "/perfil/captures",
+        MCG_CAPTURE_COLD_DIR: "/perfil/captures-cold",
+      },
+    });
+    expect(conPerfil.entorno.MCG_CAPTURE_DIR).toBe("/perfil/captures");
+    expect(conPerfil.entorno.MCG_CAPTURE_COLD_DIR).toBe("/perfil/captures-cold");
+    const sinPerfil = construirArranqueGateway({ ...base, entornoApp: ENTORNO_APP });
+    expect(sinPerfil.entorno.MCG_CAPTURE_DIR).toBeUndefined();
+    expect(sinPerfil.entorno.MCG_CAPTURE_COLD_DIR).toBeUndefined();
+  });
+});

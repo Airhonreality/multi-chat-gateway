@@ -124,3 +124,17 @@ describe("decidirQrVigente", () => {
     expect(decidirQrVigente({ ...base, respuesta: { alcanzable: false } })).toBeNull();
   });
 });
+
+describe("urlDelGateway con MCG_GATEWAY_PORT (perfil de prueba)", () => {
+  it("sin MCG_GATEWAY_URL, MCG_GATEWAY_PORT elige el puerto local del gateway", () => {
+    expect(urlDelGateway({ MCG_GATEWAY_PORT: "8091" })).toBe("http://127.0.0.1:8091");
+  });
+
+  it("MCG_GATEWAY_URL manda sobre MCG_GATEWAY_PORT", () => {
+    expect(urlDelGateway({ MCG_GATEWAY_URL: "http://10.0.0.5:9000", MCG_GATEWAY_PORT: "8091" })).toBe("http://10.0.0.5:9000");
+  });
+
+  it("un MCG_GATEWAY_PORT no válido en la lectura vuelve al 8080 por defecto (solo lectura)", () => {
+    expect(urlDelGateway({ MCG_GATEWAY_PORT: "abc" })).toBe("http://127.0.0.1:8080");
+  });
+});

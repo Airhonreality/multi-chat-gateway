@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { interpretarPuertoGateway } from "./gateway-puerto";
 
 /*
  * Arranque del gateway Baileys desde la propia app (botón "Conectar WhatsApp"). Lógica pura: no toca
@@ -32,6 +33,11 @@ const ENTORNO_HEREDADO = [
   "XDG_STATE_HOME",
   "MCG_STATE_DIR",
   "MCG_RUN_DIR",
+  // Perfil de prueba aparte (scripts/launcher, --perfil): puerto del gateway y carpetas de captura propias. Sin
+  // perfil no están definidas y el comportamiento es el de siempre.
+  "MCG_GATEWAY_PORT",
+  "MCG_CAPTURE_DIR",
+  "MCG_CAPTURE_COLD_DIR",
 ] as const;
 
 /** Operador con el que la app web pide arrancar o parar el gateway (MCG_OPERATOR, obligatoria en el script). */
@@ -88,7 +94,11 @@ export function construirComandoControl(input: {
   };
 }
 
-/** Arranque del gateway: `gateway-control.sh start`. El script sale enseguida y el gateway queda desacoplado. */
+/**
+ * Arranque del gateway: `gateway-control.sh start`. El script sale enseguida y el gateway queda desacoplado. El
+ * gateway recibe siempre PORT: el de MCG_GATEWAY_PORT o 8080. Un MCG_GATEWAY_PORT no válido lanza error (no se
+ * cambia en silencio por 8080).
+ */
 export function construirArranqueGateway(input: {
   repoDir: string;
   appUrl: string;
@@ -97,7 +107,9 @@ export function construirArranqueGateway(input: {
   /** Carpeta de datos alternativa (MCG_GATEWAY_DATA_DIR). Por defecto la del gateway del repo. */
   dataDir?: string;
 }): ArranqueGateway {
-  return construirComandoControl({
+  const puerto = interpretarPuertoGateway(input.entornoApp.MCG_GATEWAY_PORT);
+  if (!puerto.ok) throw new Error(puerto.error);
+  const arranque = construirComandoControl({
     repoDir: input.repoDir,
     subcomando: "start",
     entornoApp: input.entornoApp,
@@ -105,6 +117,8 @@ export function construirArranqueGateway(input: {
     codigo: input.codigo,
     dataDir: input.dataDir,
   });
+  arranque.entorno.PORT = String(puerto.puerto);
+  return arranque;
 }
 
 /** Salida de un subcomando del script (código de salida y texto de cada canal). */

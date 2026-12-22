@@ -46,7 +46,7 @@ export async function leerEstadoBaileys(input: {
   now: Date;
   /** Carpeta del repositorio (MCG_REPO_DIR), o null si la app no puede arrancar el gateway. */
   repoDir: string | null;
-  /** Dirección del gateway local. Por defecto, MCG_GATEWAY_URL o http://127.0.0.1:8080. */
+  /** Dirección del gateway local. Por defecto, MCG_GATEWAY_URL, o http://127.0.0.1 con MCG_GATEWAY_PORT (u 8080). */
   gatewayUrl?: string;
   deps?: Partial<DependenciasLectura>;
 }): Promise<LecturaCanal> {

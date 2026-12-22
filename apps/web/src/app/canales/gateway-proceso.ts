@@ -204,13 +204,19 @@ export async function lanzarGateway(input: {
   gatewayId: string;
   codigo: string;
 }): Promise<{ ok: true; pid: number | null } | { ok: false; error: string }> {
-  const arranque = construirArranqueGateway({
-    repoDir: input.repoDir,
-    appUrl: input.appUrl,
-    codigo: input.codigo,
-    entornoApp: process.env,
-    dataDir: process.env.MCG_GATEWAY_DATA_DIR?.trim() || undefined,
-  });
+  let arranque: ArranqueGateway;
+  try {
+    arranque = construirArranqueGateway({
+      repoDir: input.repoDir,
+      appUrl: input.appUrl,
+      codigo: input.codigo,
+      entornoApp: process.env,
+      dataDir: process.env.MCG_GATEWAY_DATA_DIR?.trim() || undefined,
+    });
+  } catch (error) {
+    // Configuración no válida (MCG_GATEWAY_PORT): no se arranca nada y el motivo no lleva secretos.
+    return { ok: false, error: error instanceof Error ? error.message : "No se pudo preparar el arranque del gateway." };
+  }
   const start = interpretarStart(await ejecutarControl(arranque, TIEMPO_START_MS), input.codigo);
   if (start.ok) {
     if (start.pid !== null) ref.__mcgGatewayProceso = { pid: start.pid, gatewayId: input.gatewayId, iniciadoMs: Date.now() };

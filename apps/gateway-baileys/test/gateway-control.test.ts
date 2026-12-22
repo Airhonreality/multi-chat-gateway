@@ -663,3 +663,38 @@ describe("gateway-control.sh: token de control desde data/control-token (D47)", 
     expect(ctl(["token-init"], { MCG_OPERATOR: undefined }).status).toBe(2);
   });
 });
+
+describe("gateway-control.sh: puerto del gateway (MCG_GATEWAY_PORT, perfil de prueba)", () => {
+  // El comando de arranque de prueba deja en MCG_RUN_DIR el valor de PORT que ve el gateway, y después sigue vivo.
+  const CMD_PUERTO = 'echo "PORT=${PORT:-sin}" > "$MCG_RUN_DIR/puerto.txt"; exec sleep 300';
+  const archivoPuerto = () => path.join(entorno.MCG_RUN_DIR!, "puerto.txt");
+
+  async function leerPuerto(): Promise<string> {
+    const fin = Date.now() + 5000;
+    while (Date.now() < fin) {
+      if (existsSync(archivoPuerto())) return readFileSync(archivoPuerto(), "utf8");
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return "";
+  }
+
+  it("con MCG_GATEWAY_PORT válido, el gateway recibe ese puerto como PORT", async () => {
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: CMD_PUERTO, MCG_GATEWAY_PORT: "8091" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(await leerPuerto()).toContain("PORT=8091");
+  });
+
+  it("sin MCG_GATEWAY_PORT el script no fija PORT: el gateway usa su defecto, 8080", async () => {
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: CMD_PUERTO, MCG_GATEWAY_PORT: undefined });
+    expect(r.status, r.stderr).toBe(0);
+    expect(await leerPuerto()).toContain("PORT=sin");
+  });
+
+  it("un MCG_GATEWAY_PORT no válido no arranca el gateway", () => {
+    const r = ctl(["start"], { MCG_GATEWAY_START_CMD: CMD_PUERTO, MCG_GATEWAY_PORT: "abc" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("MCG_GATEWAY_PORT no es un puerto válido");
+    expect(existsSync(archivoPuerto())).toBe(false);
+    expect(pidArchivo()).toBeNull();
+  });
+});

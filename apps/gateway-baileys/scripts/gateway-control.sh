@@ -28,6 +28,8 @@
 #
 # Variables:
 #   MCG_OPERATOR           Obligatoria en start, restart y run: quién arranca. Se registra en el log de control.
+#   MCG_GATEWAY_PORT       Puerto del gateway (perfil de prueba aparte, ver docs/launcher-perfil-limpio.md). Si está
+#                          definida y es válida, run la exporta como PORT. Sin ella no se toca PORT: el gateway usa 8080.
 #   MCG_ROOT               Raíz del repo (por defecto, la que contiene este script). El comando se ejecuta desde aquí.
 #   MCG_RUN_DIR            Lock y pidfile (por defecto ~/.cache/mcg-run).
 #   MCG_STATE_DIR          Logs (por defecto ~/.local/state/multichatgateway): gateway.log y gateway-control.log.
@@ -66,6 +68,12 @@ registrar() {
   # accion operador resultado detalle
   mkdir -p "$STATE_DIR" 2>/dev/null || return 0
   printf '%s\taccion=%s\toperador=%s\tresultado=%s\t%s\n' "$(date -Iseconds)" "$1" "$2" "$3" "$4" >>"$LOG_CONTROL"
+}
+
+# Puerto del gateway de MCG_GATEWAY_PORT: entero entre 1 y 65535. Vacía o ausente no se valida (no hay nada que exportar).
+puerto_gateway_valido() {
+  local p="$1"
+  [[ "$p" =~ ^[0-9]{1,5}$ ]] && (( 10#$p >= 1 && 10#$p <= 65535 ))
 }
 
 requerir_operador() {
@@ -157,6 +165,14 @@ procesos_sin_lock() {
 # Proceso del gateway en primer plano. Lo lanza start con setsid, o la app web directamente.
 cmd_run() {
   requerir_operador run || return 2
+  if [[ -n "${MCG_GATEWAY_PORT:-}" ]]; then
+    if ! puerto_gateway_valido "$MCG_GATEWAY_PORT"; then
+      registrar run "$MCG_OPERATOR" rechazado "MCG_GATEWAY_PORT no válido"
+      echo "MCG_GATEWAY_PORT no es un puerto válido (de 1 a 65535). No arranco el gateway." >&2
+      return 2
+    fi
+    export PORT="$((10#$MCG_GATEWAY_PORT))"
+  fi
   # Se asegura el token antes de tomar el lock: sin token utilizable no hay gateway que arrancar (D47).
   if ! asegurar_token_control run; then
     registrar run "$MCG_OPERATOR" rechazado "sin token de control utilizable"
@@ -197,6 +213,11 @@ cmd_run() {
 
 cmd_start() {
   requerir_operador start || return 2
+  if [[ -n "${MCG_GATEWAY_PORT:-}" ]] && ! puerto_gateway_valido "$MCG_GATEWAY_PORT"; then
+    registrar start "$MCG_OPERATOR" rechazado "MCG_GATEWAY_PORT no válido"
+    echo "MCG_GATEWAY_PORT no es un puerto válido (de 1 a 65535). No arranco el gateway." >&2
+    return 1
+  fi
   if ! asegurar_token_control start; then
     registrar start "$MCG_OPERATOR" rechazado "sin token de control utilizable"
     return 1

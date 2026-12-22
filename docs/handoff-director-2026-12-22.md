@@ -84,3 +84,16 @@ Criterio para activar agentes de atención al cliente: R1 a R4 en verde en la in
 4. Enviar los mensajes desde el teléfono durante la ventana de apagón de R4.
 5. Decidir si el reinicio de D120 cuenta como intervención manual para R7.
 6. Opcional: lectura de WhatsApp Web para cerrar R3.
+
+## Sesión de WhatsApp Web (para cerrar R3)
+
+- Hay un Chromium controlado con sesión de WhatsApp Web ya iniciada por el usuario (19-12). Perfil: `~/.cache/mcg-work/wa-web-profile`. Depuración remota (CDP) en `127.0.0.1:9223`. Estaba vivo el 22-12 a las 08:57.
+- Su uso previsto es solo lectura: comparar los 20 primeros chats de la bandeja con el orden de WhatsApp Web (R3). Nunca se hizo ese cotejo.
+- No pulsar nada en WhatsApp Web; si aparece restricción, aviso o cierre de sesión, parar y registrarlo (D36 y D16 son los precedentes).
+
+## Márgenes aceptados para producción (propuesta del director, pendiente de confirmar)
+
+- **5 medios rechazados** (imágenes o documentos que WhatsApp no entregó o no validó): no afectan al texto. Se reintentan en una ronda posterior; su hueco queda en el informe R5.
+- **31 conversaciones @lid sin número:** lo que importa es el tiempo real. Criterio de aceptación: todo mensaje entrante nuevo se asocia a un identificador resoluble, o queda marcado como no resoluble. Las antiguas se aceptan como margen.
+- **296 chats `partial` (histórico antiguo):** no bloquean (D105). Su estado existía antes de nuestros cambios recientes. Significa que para esos chats no se ha podido confirmar que el histórico antiguo esté completo; los agentes deben tratarlos como "historial incompleto", sin asumir contexto antiguo.
+- **Prioridad de la siguiente ronda:** observar que la sincronización desde cero y el tiempo real funcionan con dos cuentas; el histórico antiguo es punto de partida, no el núcleo.

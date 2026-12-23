@@ -32,3 +32,11 @@ Cada fila indica el origen en el repo y el motivo en una frase.
 | `diseno-sincronizacion-historial-2026-12-15.md` | `docs/ux-review/diseno-sincronizacion-historial-2026-12-15.md` | Estado y orden de construcción del 15 de diciembre superados por `mision-sincronizacion-whatsapp.md`; su script de unión choca con la decisión D9 de la estrategia v4. |
 | `2026-12-15-envio-real.md` | `docs/ux-review/experimentos/2026-12-15-envio-real.md` | Veredicto "no enviado" superado: el backlog (ítem 3) registra dos envíos de prueba en base y repetirlo es decisión pendiente del usuario. |
 | `2026-12-15-merge-conversaciones.md` | `docs/ux-review/experimentos/2026-12-15-merge-conversaciones.md` | Propone un script que escribe en la base, que la decisión D9 de la estrategia v4 prohíbe fuera del pipeline; la parte de ingesta (`alternateContactId`) ya está en el código. |
+
+## Cierre de la ronda del 2026-12-22
+
+| Documento archivado | Motivo |
+| --- | --- |
+| `handoff-director-2026-12-22.md` | Sustituido por `handoff-director-v2-2026-12-22.md`; ambos quedan superados por `docs/notas-siguiente-ronda.md`. |
+| `handoff-director-v2-2026-12-22.md` | Prompt de la ronda cerrada; el estado y los pendientes viven en `docs/notas-siguiente-ronda.md`. |
+| `mision-director.md` | Misión anterior a la de sincronización; sustituida por `docs/mision-sincronizacion-whatsapp.md`. |

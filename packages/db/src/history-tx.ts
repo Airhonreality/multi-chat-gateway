@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { HistoryMessagePatch, HistoryMessageRepository, Message } from "@agency/core";
-import { type Db, withTenant } from "./connection";
+import { type Db, type Tx, withTenant } from "./connection";
 import { mapMessage } from "./repositories";
 import { recalcularUltimoMensaje as recalcularUltimosMensajes } from "./ultimo-mensaje";
 import * as schema from "./schema";
@@ -180,15 +180,40 @@ export class TxHistoryMessages implements HistoryMessageRepository {
       if (owned.length !== ids.length) {
         throw new Error("assignSeqs: algún mensaje no pertenece a la conversación o a la organización");
       }
-      for (let i = 0; i < assignments.length; i++) {
-        await tx
-          .update(schema.messages)
-          .set({ seq: -(i + 1) })
-          .where(eq(schema.messages.id, assignments[i]!.id));
+      // En bloque, no una sentencia por mensaje: con 2 sentencias por fila, un mensaje antiguo que llega delante de un
+      // chat de N mensajes costaba ~2N consultas (y en PGlite cada consulta reserva un búfer de respuesta).
+      for (let desde = 0; desde < assignments.length; desde += ASSIGN_SEQS_TROZO) {
+        const trozo = assignments.slice(desde, desde + ASSIGN_SEQS_TROZO);
+        const temporales = trozo.map((a, i) => ({ id: a.id, seq: -(desde + i + 1) }));
+        await actualizarSeqs(tx, conversationId, organizationId, temporales);
       }
-      for (const a of assignments) {
-        await tx.update(schema.messages).set({ seq: a.seq }).where(eq(schema.messages.id, a.id));
+      for (let desde = 0; desde < assignments.length; desde += ASSIGN_SEQS_TROZO) {
+        await actualizarSeqs(tx, conversationId, organizationId, assignments.slice(desde, desde + ASSIGN_SEQS_TROZO));
       }
     });
   }
+}
+
+/** Filas por sentencia de reasignación de seq (dos parámetros por fila, bajo el límite de parámetros de Postgres). */
+const ASSIGN_SEQS_TROZO = 1000;
+
+/** Una sentencia UPDATE ... FROM (VALUES ...) para un trozo: fija `seq` de esas filas dentro de chat y organización. */
+async function actualizarSeqs(
+  tx: Tx,
+  conversationId: string,
+  organizationId: string,
+  filas: ReadonlyArray<{ id: string; seq: number }>,
+): Promise<void> {
+  const valores = sql.join(
+    filas.map((f) => sql`(${f.id}::uuid, ${f.seq}::integer)`),
+    sql`, `,
+  );
+  await tx.execute(sql`
+    update ${schema.messages} as m
+       set seq = v.seq
+      from (values ${valores}) as v(id, seq)
+     where m.id = v.id
+       and m.conversation_id = ${conversationId}::uuid
+       and m.organization_id = ${organizationId}::uuid
+  `);
 }

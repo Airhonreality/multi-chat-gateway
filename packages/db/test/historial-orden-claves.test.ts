@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEventV2 } from "@agency/contracts";
 import { ingestHistoryEvent, reorderConversationHistory } from "@agency/core";
+import { drizzle } from "drizzle-orm/pglite";
+import { type Db, type PgliteDbClient } from "../src/connection";
 import { crearUnidadDeTrabajo } from "../src/live-container";
 import { TxHistoryMessages } from "../src/history-tx";
+import * as schema from "../src/schema";
 import { createRepositories } from "../src/repositories";
 import { type ConversationFixture, createConversation, openMigrated } from "./helpers";
 import { randomUUID } from "node:crypto";
@@ -100,4 +103,36 @@ describe("claves de orden del chat (cierre de lote, sin contenido)", () => {
       await c.close();
     }
   });
+
+  it("reasignar el orden de un chat grande usa un número fijo de sentencias, no una por mensaje", async () => {
+    const c = await openMigrated();
+    try {
+      const f = await createConversation(c, { automode: "HUMAN" });
+      const deps = depsDe(c);
+      const N = 300;
+      // Llegan en orden cronológico: cada mensaje va al final y la ingesta no reordena nada.
+      for (let k = 1; k <= N; k++) {
+        await ingestHistoryEvent(
+          { event: evento(f, `BIG-${k}`, k), organizationId: f.orgId, channelId: f.channelId, signatureVerified: true },
+          deps,
+        );
+      }
+      // Contador de sentencias: el logger de Drizzle ve también las que van dentro de la transacción.
+      let sentencias = 0;
+      const db = drizzle(c.pg, { schema, logger: { logQuery: () => void sentencias++ } }) as unknown as Db;
+      const historial = new TxHistoryMessages(db);
+      const claves = await historial.listOrderKeys(f.conversationId, f.orgId);
+      // Invertir todo el orden de golpe: N asignaciones.
+      const invertidas = claves.map((x, i) => ({ id: x.id, seq: claves[claves.length - 1 - i]!.seq }));
+
+      sentencias = 0;
+      await historial.assignSeqs(f.conversationId, f.orgId, invertidas);
+
+      expect(sentencias).toBeLessThanOrEqual(10);
+      const despues = await historial.listOrderKeys(f.conversationId, f.orgId);
+      expect(despues.map((x) => x.providerMessageId)).toEqual(claves.map((x) => x.providerMessageId).reverse());
+    } finally {
+      await c.close();
+    }
+  }, 120_000);
 });

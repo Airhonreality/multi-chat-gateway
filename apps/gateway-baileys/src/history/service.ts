@@ -10,9 +10,9 @@ import type {
   HistoryProgress,
 } from "@agency/contracts";
 import type { HistoryConfig } from "../config";
-import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore } from "../protocol";
+import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore, type WaChatStateResult } from "../protocol";
 import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
-import { comoContratoEstado, EstadosDeChatPendientes, estadoDeChat, type ChatBaileys } from "./chat-estado";
+import { comoContratoEstado, EstadosDeChatPendientes, estadoDeChat, type ChatBaileys, type EstadoChatWa } from "./chat-estado";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
@@ -257,6 +257,12 @@ export class HistoryService {
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
   /** Estados de chat (H5) pendientes de enviar al núcleo. Independientes de los lotes de mensajes. */
   private readonly waChatStates = new EstadosDeChatPendientes();
+  /**
+   * Estados de chats que el núcleo aún no puede aplicar (sin conversación: `aplicado: false`). No son un error: se guardan
+   * aquí y vuelven a la cola cuando llega un mensaje del chat (liberarEstadosWaDiferidos). Se pierden si el gateway se
+   * reinicia; la siguiente sincronización de Baileys los vuelve a informar.
+   */
+  private readonly waChatDiferidos = new Map<string, EstadoChatWa>();
   private waChatStateTimer: ReturnType<typeof setTimeout> | null = null;
   private waChatStateSending = false;
   /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. Solo los que el núcleo conoce (DP13). */
@@ -633,8 +639,9 @@ export class HistoryService {
     this.waChatStateSending = true;
     try {
       const contexto = { organizationId: this.deps.organizationId, channelId: this.deps.channelId };
-      await this.deps.core.postWaChatStates(lote.map((estado) => comoContratoEstado(estado, contexto)));
+      const resultados = await this.deps.core.postWaChatStates(lote.map((estado) => comoContratoEstado(estado, contexto)));
       this.waChatEspera.exito();
+      this.diferirEstadosSinConversacion(lote, resultados);
       if (this.waChatStates.size > 0) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
     } catch (error) {
       this.waChatStates.restore(lote);
@@ -648,6 +655,34 @@ export class HistoryService {
     } finally {
       this.waChatStateSending = false;
     }
+  }
+
+  /** Un estado que el núcleo no pudo aplicar por falta de conversación se difiere; un fallo determinista no se reintenta. */
+  private diferirEstadosSinConversacion(lote: readonly EstadoChatWa[], resultados: readonly WaChatStateResult[]): void {
+    const porChat = new Map(lote.map((estado) => [estado.chatJid, estado]));
+    for (const resultado of resultados) {
+      if (!resultado.ok || resultado.aplicado !== false) continue;
+      const enviado = porChat.get(resultado.chatJid);
+      if (!enviado) continue;
+      // Lo enviado es más reciente que lo que ya estaba diferido: sus campos ganan.
+      this.waChatDiferidos.set(enviado.chatJid, { ...this.waChatDiferidos.get(enviado.chatJid), ...enviado });
+      this.store.increment("chat_state_sin_conversacion");
+    }
+  }
+
+  /** Un mensaje del chat se aceptó: el núcleo ya tiene su conversación y sus estados diferidos vuelven a la cola. */
+  private liberarEstadosWaDiferidos(...jids: Array<string | null | undefined>): void {
+    let liberado = false;
+    for (const jid of jids) {
+      if (!jid) continue;
+      const estado = this.waChatDiferidos.get(jid);
+      if (!estado) continue;
+      this.waChatDiferidos.delete(jid);
+      // `restore` no pisa un cambio que llegó después a la cola.
+      this.waChatStates.restore([estado]);
+      liberado = true;
+    }
+    if (liberado) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
   }
 
   /** Mensaje en tiempo real que no es texto entrante (salientes y medios). */
@@ -1684,6 +1719,7 @@ export class HistoryService {
     this.infra.exito();
     // Ya existe su conversación, y los estados diferidos de ese chat pueden enviarse.
     this.liberarEstadosDiferidos(event.chatJid, event.chatAlternateJid);
+    this.liberarEstadosWaDiferidos(event.chatJid, event.chatAlternateJid);
   }
 
   private async postHistoryAlCore(event: HistoryEventV2): Promise<void> {

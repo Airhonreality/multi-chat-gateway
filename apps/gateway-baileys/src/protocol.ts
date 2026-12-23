@@ -77,6 +77,14 @@ export const HISTORY_BATCH_FLUSH_MS = 250;
 export const CORE_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Contrato que usa el servicio de historial; `CoreClient` lo implementa. Facilita los tests. */
+/** Resultado de un estado de chat en el lote de `/api/gateway/chat-states` (mismo orden que el envío). */
+export interface WaChatStateResult {
+  chatJid: string;
+  ok: boolean;
+  aplicado?: boolean;
+  code?: string;
+}
+
 export interface HistoryCore {
   postHistory(event: HistoryEventV2): Promise<void>;
   planMedia(request: MediaUploadPlanRequest): Promise<MediaUploadPlan>;
@@ -92,8 +100,12 @@ export interface HistoryCore {
    * resultado por chat, en el mismo orden. Lanza si la red o el núcleo fallan: el llamador reintenta el lote.
    */
   postChatStates(chats: HistoryChatStateRequest[]): Promise<HistoryChatStateBatchItem[]>;
-  /** Envía un lote de estados de chat (H5). Lanza si la red o el núcleo fallan; el llamador lo reintenta. */
-  postWaChatStates(states: HistoryChatState[]): Promise<void>;
+  /**
+   * Envía un lote de estados de chat (H5). Devuelve un resultado por estado: `aplicado: false` si el chat aún no tiene
+   * conversación en el núcleo (el llamador lo guarda hasta que llegue su primer mensaje). Lanza si la red o el núcleo
+   * fallan; el llamador lo reintenta.
+   */
+  postWaChatStates(states: HistoryChatState[]): Promise<WaChatStateResult[]>;
 }
 
 /**
@@ -221,8 +233,13 @@ export class CoreClient implements HistoryCore {
     return respuesta.results;
   }
 
-  async postWaChatStates(states: HistoryChatState[]): Promise<void> {
-    await this.fetchJson(CORE_PATHS.historyChatStates, { method: "POST", body: { states } });
+  async postWaChatStates(states: HistoryChatState[]): Promise<WaChatStateResult[]> {
+    const respuesta = await this.fetchJson<{ results?: WaChatStateResult[] } | undefined>(CORE_PATHS.historyChatStates, {
+      method: "POST",
+      body: { states },
+    });
+    if (!respuesta || !Array.isArray(respuesta.results)) throw new InfraError("estados de chat: respuesta sin resultados");
+    return respuesta.results;
   }
 
   async verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]> {

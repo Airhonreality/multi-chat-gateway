@@ -115,8 +115,10 @@ export function fakeCore(): FakeCore {
       return chats.map((chat) => ({ chatJid: chat.chatJid, updated: true }));
     }),
     waChatStates,
+    // Por defecto el núcleo aplica todos los estados. Las pruebas cambian la respuesta (aplicado: false = sin conversación).
     postWaChatStates: vi.fn(async (states: HistoryChatState[]) => {
       waChatStates.push(states);
+      return states.map((estado) => ({ chatJid: estado.chatJid, ok: true, aplicado: true }));
     }),
     // Por defecto la base da por buenos todos los chats (anclas presentes y mensajes suficientes).
     verifyChats: vi.fn(async (chats: Array<{ chatJid: string; expectedMessages: number }>) =>

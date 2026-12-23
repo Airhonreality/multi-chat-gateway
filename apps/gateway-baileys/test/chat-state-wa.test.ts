@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HistoryChatState } from "@agency/contracts";
-import { BASE_SEGUNDOS_PRUEBA, CHANNEL, ORG, makeHarness, syncBatch } from "./helpers";
+import { BASE_SEGUNDOS_PRUEBA, CHANNEL, ORG, makeHarness, syncBatch, waMessage } from "./helpers";
 
 /*
  * H5 (gateway): el servicio de historial lleva el estado de los chats (fijado, archivado, última actividad) al núcleo,
@@ -89,5 +89,22 @@ describe("estado de chats de WhatsApp hacia el núcleo (H5)", () => {
     expect(h.core.waChatStates).toHaveLength(0);
     await avanzar(1_000);
     expect(h.core.waChatStates.flat().map((e) => [e.chatJid, e.archived])).toEqual([[A, true]]);
+  });
+  it("un estado que el núcleo no puede aplicar (aplicado:false, chat sin conversación) queda diferido: no se reenvía en bucle y sale cuando llega un mensaje del chat", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    h.core.postWaChatStates.mockResolvedValueOnce([{ chatJid: A, ok: true, aplicado: false }]);
+    h.service.captureWaChatState([{ id: A, archived: true }], false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.core.postWaChatStates).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.core.postWaChatStates).toHaveBeenCalledTimes(1);
+
+    // Llega el primer mensaje del chat: el núcleo le crea la conversación y el estado diferido se envía.
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "PRIMERO", jid: A, message: { conversation: "hola" } })] }));
+    await h.service.drain();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.core.postWaChatStates).toHaveBeenCalledTimes(2);
+    expect(h.core.waChatStates.at(-1)).toEqual([expect.objectContaining({ chatJid: A, archived: true })]);
   });
 });

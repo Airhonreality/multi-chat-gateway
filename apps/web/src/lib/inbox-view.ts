@@ -171,7 +171,9 @@ export function previewOf(messages: Message[]): string {
  * último mensaje, la clave es la creación: la conversación no se manda al final. La vista no usa otra clave que el
  * repositorio ni otra regla que compararBandeja.
  */
-export function ordenarBandeja<T extends Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt">>(
+export function ordenarBandeja<
+  T extends Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt"> & Partial<Pick<Conversation, "waConversationTimestamp">>,
+>(
   conversations: readonly T[],
 ): T[] {
   return [...conversations].sort(compararBandeja);

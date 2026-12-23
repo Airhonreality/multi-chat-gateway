@@ -84,10 +84,12 @@ function keysetAfter(sortAt: SQL, id: AnyColumn, page?: PageRequest): SQL | unde
 // ---------------------------------------------------------------------------
 
 /**
- * Clave de orden de las conversaciones (§3.7): hora del último mensaje o, si no hay, la de creación, en milisegundos.
- * La bandeja y la vista de progreso la usan tal cual, con id descendente como desempate: una sola clave.
+ * Clave de orden de las conversaciones (§3.7, D111, H5): la hora de actividad de WhatsApp (wa_conversation_timestamp) si
+ * existe; si no, la del último mensaje; si no hay, la de creación. En milisegundos. Las tres columnas son timestamptz y el
+ * gateway ya normaliza la hora de WhatsApp (segundos) a ms antes de guardarla. La bandeja y la vista de progreso la usan
+ * tal cual, con id descendente como desempate: una sola clave. Espejo en JS: conversationSortAt (packages/core/src/domain.ts).
  */
-export const claveOrdenConversacion = sql`date_trunc('milliseconds', coalesce(${schema.conversations.lastMessageAt}, ${schema.conversations.createdAt}))`;
+export const claveOrdenConversacion = sql`date_trunc('milliseconds', coalesce(${schema.conversations.waConversationTimestamp}, ${schema.conversations.lastMessageAt}, ${schema.conversations.createdAt}))`;
 
 export class DrizzleConversationRepository implements ConversationRepository {
   constructor(private readonly db: Db) {}
@@ -134,7 +136,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
   }
 
   /**
-   * Bandeja (D111, H1, H5): fijados primero (pinned_at desc), después la clave de actividad desc y id desc (compararBandeja).
+   * Bandeja (D111, D122, H1, H5): fijados primero (pinned_at desc), después la clave de actividad (hora de WhatsApp, o último mensaje) desc y id desc (compararBandeja).
    * Oculta las archivadas (H5) y las conversaciones que solo tienen avisos de sistema (content_type `system`, H1). Un chat
    * sin ningún mensaje sigue visible. Nada se borra: se oculta de la lista. El filtro va en la consulta, no en memoria.
    */

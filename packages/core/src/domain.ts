@@ -280,18 +280,23 @@ export function nextDeliveryStatus(current: MessageStatus, incoming: DeliveryRec
   return messageCanTransition(current, incoming) ? incoming : null;
 }
 
-/** Clave de orden de la bandeja: el último mensaje, o la creación si el hilo aún no tiene mensajes. */
-export function conversationSortAt(c: Pick<Conversation, "lastMessageAt" | "createdAt">): Date {
-  return c.lastMessageAt ?? c.createdAt;
+/**
+ * Clave de orden de la bandeja (D111, H5): la hora de actividad de WhatsApp si la hay; si no, el último mensaje; si no
+ * hay ninguno, la creación. Espejo de claveOrdenConversacion (packages/db/src/repositories.ts): deben cambiar juntas.
+ */
+export function conversationSortAt(
+  c: Pick<Conversation, "lastMessageAt" | "createdAt"> & Partial<Pick<Conversation, "waConversationTimestamp">>,
+): Date {
+  return c.waConversationTimestamp ?? c.lastMessageAt ?? c.createdAt;
 }
 
 /**
- * Orden de la bandeja (D111, H5): los chats fijados primero (hora de fijado desc), después la clave de actividad
+ * Orden de la bandeja (D111, D122, H5): los chats fijados primero (hora de fijado desc), después la clave de actividad
  * (conversationSortAt desc) y, a igualdad, id desc. La consulta de la base (listBandeja) cumple la misma regla.
  */
 export function compararBandeja(
-  a: Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt">,
-  b: Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt">,
+  a: Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt"> & Partial<Pick<Conversation, "waConversationTimestamp">>,
+  b: Pick<Conversation, "id" | "lastMessageAt" | "createdAt" | "pinnedAt"> & Partial<Pick<Conversation, "waConversationTimestamp">>,
 ): number {
   const fijadoA = a.pinnedAt ? a.pinnedAt.getTime() : null;
   const fijadoB = b.pinnedAt ? b.pinnedAt.getTime() : null;

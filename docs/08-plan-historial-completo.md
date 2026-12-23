@@ -115,7 +115,7 @@ La idea es un **único código** con dos perfiles de configuración. Cambiar de 
 | Jobs | Ejecución en proceso | Inngest |
 
 **Estado de la intercambiabilidad hoy:**
-- **Base de datos: ya intercambiable.** `packages/db` elige PGlite o Postgres por `DB_DRIVER`/`DATABASE_URL`, y el código usa Drizzle. Hay que añadir una prueba que ejecute la suite de historial contra ambos drivers para no romper la portabilidad (diferencias de SQL entre PGlite y Neon).
+- **Base de datos: ya intercambiable.** `packages/db` elige PGlite o Postgres por `DB_DRIVER` (obligatorio fuera de pruebas), y el código usa Drizzle. Hay que añadir una prueba que ejecute la suite de historial contra ambos drivers para no romper la portabilidad (diferencias de SQL entre PGlite y Neon).
 - **Medios: no existen.** Hay que crear el puerto (3.4).
 - **Realtime y jobs: ya tienen adaptadores** (`realtime-ably`, `sse`; Inngest y ejecución en proceso).
 

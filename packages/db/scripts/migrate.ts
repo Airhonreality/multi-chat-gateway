@@ -1,7 +1,8 @@
 // Aplica las migraciones pendientes (0000 a 0004 y las que lleguen).
 // Uso: pnpm --filter @agency/db db:migrate
-//   DATABASE_URL definida  -> Postgres (docker-compose local o Neon). Sin contraseñas en los logs.
-//   Sin DATABASE_URL       -> PGlite en PGLITE_DATA_DIR (por defecto ./.pglite).
+//   DB_DRIVER=postgres     -> Postgres por DATABASE_URL (docker-compose local o Neon). Sin contraseñas en los logs.
+//   DB_DRIVER=pglite       -> PGlite en PGLITE_DATA_DIR (por defecto ./.pglite).
+//   Sin DB_DRIVER falla: DATABASE_URL ya no elige el driver (resolveDbDriver, src/connection.ts).
 import { type DbEnv, openDatabaseFromEnv, resolveDbDriver } from "../src/connection";
 import { migrateDatabase } from "../src/migrate";
 

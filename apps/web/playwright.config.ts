@@ -25,6 +25,7 @@ const TEST_MASTER_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 
 const LIVE_PG_ENV = {
   DATA_MODE: "live",
+  DB_DRIVER: "postgres",
   APP_URL: E2E_SERVERS.livePg,
   DATABASE_URL: PG_URL ?? "",
   ENCRYPTION_MASTER_KEY: TEST_MASTER_KEY,
@@ -42,6 +43,7 @@ const LIVE_PG_ENV = {
  */
 const SETUP_PG_ENV = {
   DATA_MODE: "live",
+  DB_DRIVER: "postgres",
   APP_URL: E2E_SERVERS.setupPg,
   DATABASE_URL: PG_URL ? withDatabaseName(PG_URL, E2E_SETUP_DB_NAME) : "",
   ENCRYPTION_MASTER_KEY: TEST_MASTER_KEY,
@@ -75,6 +77,7 @@ const SERVER_ENVS: Array<{ key: keyof typeof E2E_SERVERS; scenario: string | nul
     scenario: null,
     env: {
       DATA_MODE: "live",
+      DB_DRIVER: "postgres",
       DATABASE_URL: "postgres://prueba-no-real/prueba",
       // Clave deliberadamente inválida: /setup debe listarla por nombre (setup-page.spec.ts).
       ENCRYPTION_MASTER_KEY: "prueba-no-real-prueba-no-real-prueba=",

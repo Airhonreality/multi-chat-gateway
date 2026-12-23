@@ -47,6 +47,7 @@ const SECRET_KEYS = [
 const FIXED_VALUES: Record<string, string> = {
   NODE_ENV: "production",
   DATA_MODE: "live",
+  DB_DRIVER: "postgres",
   CHANNEL_MODE: "real",
   APP_URL: "https://TU-INSTANCIA.example.com",
   LOG_LEVEL: "info",

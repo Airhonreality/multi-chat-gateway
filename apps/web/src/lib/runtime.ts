@@ -63,8 +63,8 @@ async function buildRuntime(): Promise<AppRuntime> {
   // REALTIME_MODE se valida siempre: un valor mal escrito falla al arrancar en cualquier modo.
   const realtimeMode = parseRealtimeMode(process.env.REALTIME_MODE);
   if (env.mode === "live") {
-    // Driver según DB_DRIVER (packages/db, resolveDbDriver). Con pglite la base vive en PGLITE_DATA_DIR
-    // y DATABASE_URL no se abre. Sin DB_DRIVER se mantiene el comportamiento anterior (Postgres si hay URL).
+    // Driver según DB_DRIVER (packages/db, resolveDbDriver), obligatorio en live: la presencia de DATABASE_URL
+    // ya no lo decide. Con pglite la base vive en PGLITE_DATA_DIR y DATABASE_URL no se abre.
     const database =
       resolveDbDriver(process.env) === "postgres"
         ? { databaseUrl: env.data.DATABASE_URL }
@@ -107,10 +107,11 @@ export function aiBudgetFallbackMicroUsd(env: Record<string, string | undefined>
 
 /**
  * Comprobación de arranque (instrumentation.ts): en live sin variables de nivel 0 la instancia no
- * arranca, con un mensaje que nombra las variables que faltan. No abre la base.
+ * arranca, con un mensaje que nombra las variables que faltan. En live también exige un DB_DRIVER
+ * válido, para que la falta de driver se vea al arrancar y no en la primera petición. No abre la base.
  */
 export function assertRuntimeConfig(env: Record<string, string | undefined>): void {
-  loadEnv(env);
+  if (loadEnv(env).mode === "live") resolveDbDriver(env);
 }
 
 /** Type guard: solo el contenedor live expone `gateways` y `gatewayCommands`. */

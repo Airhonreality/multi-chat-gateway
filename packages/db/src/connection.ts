@@ -48,8 +48,9 @@ export interface PostgresDbClient extends DbClientBase {
 export type DbClient = PgliteDbClient | PostgresDbClient;
 
 /**
- * Driver activo. `DB_DRIVER=pglite|postgres` lo fija. Sin valor: en pruebas (VITEST o
- * NODE_ENV=test) PGlite; si hay DATABASE_URL, Postgres; si no, PGlite.
+ * Driver activo. Lo fija `DB_DRIVER=pglite|postgres` y es obligatorio fuera de pruebas: la presencia
+ * de DATABASE_URL ya no lo decide, porque una URL en el .env cambiaba la base en silencio. En pruebas
+ * (VITEST o NODE_ENV=test) sin DB_DRIVER se usa PGlite. Sin DB_DRIVER fuera de pruebas lanza un error.
  */
 export function resolveDbDriver(env: DbEnv = process.env): DbDriver {
   const explicit = env.DB_DRIVER?.trim();
@@ -58,7 +59,9 @@ export function resolveDbDriver(env: DbEnv = process.env): DbDriver {
     throw new Error(`DB_DRIVER desconocido: "${explicit}" (usa pglite o postgres)`);
   }
   if (env.VITEST || env.NODE_ENV === "test") return "pglite";
-  return env.DATABASE_URL?.trim() ? "postgres" : "pglite";
+  throw new Error(
+    "DB_DRIVER no está definido. Usa DB_DRIVER=postgres (con DATABASE_URL) o DB_DRIVER=pglite (con PGLITE_DATA_DIR). DATABASE_URL ya no elige el driver.",
+  );
 }
 
 /**

@@ -221,6 +221,8 @@ async function main(argv: string[]): Promise<number> {
       const value = await asker.ask("DATABASE_URL (Neon de la cuenta del cliente, con sslmode=require; no se muestra): ", { secret: true });
       if (value) updates.DATABASE_URL = value;
     }
+    // El asistente instala con Postgres (Neon): fija el driver para que el arranque no dependa de DATABASE_URL.
+    if (!current.DB_DRIVER) updates.DB_DRIVER = "postgres";
     if (!current.APP_URL) {
       const value = await asker.ask("APP_URL (URL HTTPS pública de la instancia, p. ej. https://ejemplo.com): ");
       if (value) updates.APP_URL = value;

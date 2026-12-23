@@ -27,6 +27,9 @@ LAUNCHER="$SCRIPT_DIR/multichatgateway.sh"
 INSTALL_DESKTOP="$SCRIPT_DIR/install-desktop.sh"
 INSTALL_SERVICE="$SCRIPT_DIR/install-gateway-service.sh"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/multichatgateway"
+# Base local: la misma ruta que usa multichatgateway.sh (DATA_DIR sin perfil). Una sola definición para el
+# simulacro y para el borrado, así lo que se anuncia es lo que se borra.
+DATOS_PGLITE="${MCG_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/multichatgateway/pglite}"
 export PATH="$HOME/.local/bin:$HOME/.local/share/pnpm:/usr/local/bin:$PATH"
 
 MODO="instalar"
@@ -147,7 +150,7 @@ desinstalar() {
     echo "== Simulacro de desinstalación (no cambia nada) =="
     echo "Se quitarían: el servicio del gateway y los accesos directos."
     if (( BORRAR_DATOS == 1 )); then
-      echo "Con --borrar-datos y confirmación: $ROOT/.pglite-data, $ROOT/apps/gateway-baileys/data y $STATE_DIR."
+      echo "Con --borrar-datos y confirmación: $DATOS_PGLITE, $ROOT/apps/gateway-baileys/data y $STATE_DIR."
     fi
     return 0
   fi
@@ -159,8 +162,7 @@ desinstalar() {
 
   if (( BORRAR_DATOS == 1 )); then
     if confirmar_borrado; then
-      local datos_pglite="${MCG_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/multichatgateway/pglite}"
-      rm -rf -- "$datos_pglite" "$ROOT/apps/gateway-baileys/data" "$STATE_DIR"
+      rm -rf -- "$DATOS_PGLITE" "$ROOT/apps/gateway-baileys/data" "$STATE_DIR"
       echo "Datos borrados."
     else
       echo "No se ha borrado ningún dato."

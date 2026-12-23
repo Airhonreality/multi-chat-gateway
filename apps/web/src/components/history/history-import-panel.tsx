@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { HistoryProgress, type HistoryControlCommand } from "@agency/contracts";
 import {
   HISTORY_POLL_INTERVAL_MS,
   historyControlAvailability,
   historyPercent,
   historyStateBadge,
+  ordenAplicada,
   shouldPollHistory,
 } from "@/lib/history/progress";
 import { strings } from "@/lib/strings";
@@ -53,6 +54,8 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
   const [actionFailed, setActionFailed] = useState(false);
   const [pendingAction, setPendingAction] = useState<HistoryControlCommand["action"] | null>(null);
   const [controlPending, setControlPending] = useState(false);
+  // `updatedAt` del progreso al enviar una orden que quedó pendiente (202). Se limpia cuando el gateway la aplica.
+  const ordenPendienteDesde = useRef<string | null>(null);
   const shouldPoll = progress === null || shouldPollHistory(progress.state);
 
   useEffect(() => {
@@ -66,6 +69,10 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
       if (result.ok) {
         setProgress(result.progress);
         setLoadFailed(false);
+        if (ordenPendienteDesde.current !== null && ordenAplicada(ordenPendienteDesde.current, result.progress)) {
+          ordenPendienteDesde.current = null;
+          setControlPending(false);
+        }
         if (!shouldPollHistory(result.progress.state)) return;
       } else {
         setLoadFailed(true);
@@ -81,9 +88,11 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
   }, [shouldPoll, query]);
 
   const runAction = async (action: HistoryControlCommand["action"]) => {
+    // Pausar, reanudar o reintentar limpia el aviso y el error de la orden anterior antes de enviar la nueva.
     setPendingAction(action);
     setActionFailed(false);
     setControlPending(false);
+    ordenPendienteDesde.current = null;
     try {
       const response = await fetch(`/api/history/control${query}`, {
         method: "POST",
@@ -97,6 +106,7 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
       if (parsed?.success) {
         setProgress(parsed.data);
         setControlPending(response.status === 202);
+        ordenPendienteDesde.current = response.status === 202 ? parsed.data.updatedAt : null;
       } else {
         setActionFailed(true);
       }

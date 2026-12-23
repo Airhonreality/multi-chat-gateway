@@ -51,6 +51,15 @@ export function historyControlAvailability(progress: Pick<HistoryProgress, "stat
   };
 }
 
+/**
+ * Sí la orden de control que quedó pendiente ya la aplicó el gateway. El gateway recoge las órdenes en su
+ * siguiente reporte de progreso (que las consume al guardarlo), y ese reporte cambia `updatedAt`. Mientras no
+ * cambie, la orden sigue esperando.
+ */
+export function ordenAplicada(updatedAtAlOrdenar: string, progreso: Pick<HistoryProgress, "updatedAt">): boolean {
+  return progreso.updatedAt !== updatedAtAlOrdenar;
+}
+
 /** Tamaño legible en unidades binarias. `null` = desconocido. */
 export function formatBytes(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return strings.common.emptyValue;

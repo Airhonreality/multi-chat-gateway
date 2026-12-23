@@ -5,8 +5,19 @@ import {
   historyPercent,
   historyStateBadge,
   HISTORY_POLL_INTERVAL_MS,
+  ordenAplicada,
   shouldPollHistory,
 } from "./progress";
+
+describe("ordenAplicada (orden de control pendiente)", () => {
+  it("sigue pendiente mientras el progreso no cambia de hora de actualización", () => {
+    expect(ordenAplicada("2026-12-22T10:00:00.000Z", { updatedAt: "2026-12-22T10:00:00.000Z" })).toBe(false);
+  });
+
+  it("queda aplicada cuando el gateway reporta de nuevo (cambia updatedAt)", () => {
+    expect(ordenAplicada("2026-12-22T10:00:00.000Z", { updatedAt: "2026-12-22T10:00:03.000Z" })).toBe(true);
+  });
+});
 
 describe("historyPercent", () => {
   it("devuelve 100 cuando la importación está completa, sin mirar los contadores", () => {

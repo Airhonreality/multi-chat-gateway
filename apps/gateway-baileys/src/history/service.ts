@@ -651,9 +651,10 @@ export class HistoryService {
     this.waChatEnVuelo = lote;
     try {
       const contexto = { organizationId: this.deps.organizationId, channelId: this.deps.channelId };
-      const resultados = await this.deps.core.postWaChatStates(lote.map((estado) => comoContratoEstado(estado, contexto)));
+      const aEnviar = await this.resolverLidsDeEstados(lote);
+      const resultados = await this.deps.core.postWaChatStates(aEnviar.map((estado) => comoContratoEstado(estado, contexto)));
       this.waChatEspera.exito();
-      this.diferirEstadosSinConversacion(lote, resultados);
+      this.diferirEstadosSinConversacion(aEnviar, resultados);
       if (this.waChatStates.size > 0) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
     } catch (error) {
       this.waChatStates.restore(lote);
@@ -669,6 +670,27 @@ export class HistoryService {
       this.waChatEnVuelo = [];
       this.persistirEstadosWa();
     }
+  }
+
+  /**
+   * Un estado de un chat @lid se envía con su número cuando el almacén de mapeos de Baileys lo conoce, como hace el
+   * historial: el núcleo encuentra la conversación por su número (el @lid no tiene alias en el núcleo, y el estado no lo
+   * trae). Sin número conocido, se envía tal cual. Se resuelve al enviar, porque el mapeo puede aparecer después de
+   * capturar el estado. Un fallo de consulta deja el estado como estaba.
+   */
+  private async resolverLidsDeEstados(lote: readonly EstadoChatWa[]): Promise<EstadoChatWa[]> {
+    return Promise.all(
+      lote.map(async (estado) => {
+        if (!estado.chatJid.endsWith(LID_SUFFIX)) return estado;
+        let pn: string | null;
+        try {
+          pn = await this.deps.net.resolvePn(estado.chatJid);
+        } catch {
+          pn = null;
+        }
+        return pn && pn.endsWith(PN_SUFFIX) ? { ...estado, chatJid: pn } : estado;
+      }),
+    );
   }
 
   /** Un estado que el núcleo no pudo aplicar por falta de conversación se difiere; un fallo determinista no se reintenta. */

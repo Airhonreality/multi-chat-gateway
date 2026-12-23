@@ -107,4 +107,39 @@ describe("estado de chats de WhatsApp hacia el núcleo (H5)", () => {
     expect(h.core.postWaChatStates).toHaveBeenCalledTimes(2);
     expect(h.core.waChatStates.at(-1)).toEqual([expect.objectContaining({ chatJid: A, archived: true })]);
   });
+
+  /*
+   * Causa del fijado perdido: el fijado llega de la colección regular_low con la identidad @lid del chat. El núcleo solo
+   * encuentra la conversación por su número, así que el estado se envía con el número (como el historial) y no con el @lid.
+   * Si el @lid no se conoce todavía, se envía tal cual y se difiere; el diferido sale cuando llega un mensaje del número.
+   */
+  it("un estado de un chat @lid se envía con su número cuando el almacén de mapeos lo conoce", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    const LID = "280293961420929@lid";
+    const NUMERO = "573126314409@s.whatsapp.net";
+    h.net.resolvePn.mockImplementation(async (lid: string) => (lid === LID ? NUMERO : null));
+    h.service.captureWaChatState([{ id: LID, pinned: PIN_MS }], false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const enviados = h.core.waChatStates.flat();
+    expect(enviados).toEqual([expect.objectContaining({ chatJid: NUMERO, pinnedAt: new Date(PIN_MS).toISOString() })]);
+  });
+
+  it("un estado @lid diferido se libera cuando llega un mensaje del número del chat", async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    const LID = "280293961420929@lid";
+    const NUMERO = "573126314409@s.whatsapp.net";
+    h.net.resolvePn.mockImplementation(async (lid: string) => (lid === LID ? NUMERO : null));
+    h.core.postWaChatStates.mockResolvedValueOnce([{ chatJid: NUMERO, ok: true, aplicado: false }]);
+    h.service.captureWaChatState([{ id: LID, pinned: PIN_MS }], false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.core.postWaChatStates).toHaveBeenCalledTimes(1);
+
+    h.service.captureSync(syncBatch({ messages: [waMessage({ id: "NUMERO-1", jid: NUMERO, message: { conversation: "hola" } })] }));
+    await h.service.drain();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.core.postWaChatStates).toHaveBeenCalledTimes(2);
+    expect(h.core.waChatStates.at(-1)).toEqual([expect.objectContaining({ chatJid: NUMERO, pinnedAt: new Date(PIN_MS).toISOString() })]);
+  });
 });

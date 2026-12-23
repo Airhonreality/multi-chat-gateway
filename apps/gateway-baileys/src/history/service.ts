@@ -16,6 +16,7 @@ import { comoContratoEstado, EstadosDeChatPendientes, estadoDeChat, type ChatBai
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
+import { EsperaExponencial } from "./espera-exponencial";
 import { RateGuard } from "./rate-guard";
 import { CLAVE_ESTADO_RECUPERACION, Recuperacion, type EstadoRecuperacion, type OpcionesRecuperacion, type PuertosRecuperacion } from "./recuperacion";
 import { probeCursorKey, type ProbeRequest } from "./probe";
@@ -187,15 +188,29 @@ function withMediaPatch(event: HistoryEventV2, patch: Partial<HistoryMedia>): Hi
 }
 
 /**
- * Tope del descanso de un lane tras fallos de infraestructura seguidos. Los elementos ya se reprograman
- * con su propio backoff; si el lane durmiera hasta 15 min, tras reconectar el historial seguiría parado.
+ * Ventana de espera tras un fallo de infraestructura (red, socket, núcleo): 1 s, 2 s, 4 s… hasta 60 s. Se aplica a los
+ * elementos de la cola, a la publicación de progreso y de estados de chat, y a los estados de chat de WhatsApp. Sin tope
+ * de intentos (D103): la espera solo limita la frecuencia, nada se descarta.
  */
-const LANE_INFRA_BACKOFF_MAX_MS = 30_000;
+const INFRA_ESPERA_BASE_MS = 1_000;
+const INFRA_ESPERA_MAX_MS = 60_000;
+/**
+ * Publicación de progreso. Un cambio de estado sale al momento; otro cambio, como mucho cada 5 s; un progreso
+ * igual al último aceptado solo se repite como latido cada 60 s, para que el núcleo siga entregando órdenes de control.
+ */
+const PROGRESO_INTERVALO_MIN_MS = 5_000;
+const PROGRESO_LATIDO_MS = 60_000;
+/** Publicación con retraso corto para agrupar los eventos seguidos (cambios de cola, de estado y de chats). */
+const PUBLICACION_DEBOUNCE_MS = 2_000;
 
 const DEFAULT_PROGRESS_INTERVAL_MS = 15_000;
-/** Estados de chat (H5): espera antes de enviar un lote, y espera antes de reintentar tras un fallo de red o núcleo. */
+/** Estados de chat (H5): espera antes de enviar un lote de la publicación de progreso. */
 const CHAT_STATE_FLUSH_MS = 1_000;
-const CHAT_STATE_RETRY_MS = 30_000;
+/**
+ * Estados de chat de WhatsApp (H5): tras el primer fallo se espera lo que ya esperaba el diseño (30 s), y la espera crece
+ * hasta el tope común. No es más agresivo que antes: el primer reintento no se adelanta.
+ */
+const CHAT_STATE_RETRY_BASE_MS = 30_000;
 /** Lote máximo de estados de chat por petición (contrato HISTORY_CHAT_STATES_MAX). */
 const CHAT_STATE_BATCH_MAX = 100;
 const DEFAULT_SYNC_IDLE_MS = 30_000;
@@ -258,6 +273,16 @@ export class HistoryService {
   /** Publicación de progreso en curso (una como máximo) y si hay cambios pendientes de publicar (ver pushProgress). */
   private pushInFlight: Promise<void> | null = null;
   private pushPending = false;
+  /** Instante previsto del temporizador de publicación (pushDebounce), para acortarlo si hace falta. */
+  private pushDebounceAt = 0;
+  /** Último progreso aceptado por el núcleo: su contenido sin hora, el instante del envío y el estado. */
+  private ultimoProgreso: { clave: string; enMs: number; estado: HistoryImportState } | null = null;
+  /** Ventana de espera de los carriles tras fallos de infraestructura (handleFailure). Compartida por todos los carriles. */
+  private readonly infra = new EsperaExponencial(INFRA_ESPERA_BASE_MS, INFRA_ESPERA_MAX_MS);
+  /** Ventana de espera de la publicación de progreso y de estados de chat (publishOnce, flushChatStates). */
+  private readonly publicacion = new EsperaExponencial(INFRA_ESPERA_BASE_MS, INFRA_ESPERA_MAX_MS);
+  /** Ventana de espera del envío de estados de chat de WhatsApp (flushWaChatState). */
+  private readonly waChatEspera = new EsperaExponencial(CHAT_STATE_RETRY_BASE_MS, INFRA_ESPERA_MAX_MS);
   private syncIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   /** Barrido periódico de etapas (D142): red de seguridad para una etapa que ningún fin de chat llegó a volcar. */
@@ -437,7 +462,6 @@ export class HistoryService {
   }
 
   private async laneLoop(kinds: Lane, name: string, batch: number): Promise<void> {
-    let infraStreak = 0;
     while (this.running) {
       if (this.pause.paused) {
         await this.sleep(1_000);
@@ -452,12 +476,13 @@ export class HistoryService {
         outcome = "infra";
       }
       if (outcome === "infra") {
-        infraStreak += 1;
-        this.deps.logger.warn({ lane: name, streak: infraStreak }, "history.lane_backoff");
-        await this.sleep(Math.min(this.backoffFor(infraStreak), LANE_INFRA_BACKOFF_MAX_MS));
-      } else {
-        infraStreak = 0;
-        if (outcome === "idle") await this.sleep(1_000);
+        // Duerme hasta que venza la ventana compartida (no un contador propio): todos los carriles esperan lo mismo.
+        // Sin ventana abierta (un fallo inesperado, no de infraestructura), un segundo.
+        const espera = this.infra.esperaMs(this.now());
+        this.deps.logger.debug({ lane: name, espera_ms: espera }, "history.lane_backoff");
+        await this.sleep(espera > 0 ? espera : 1_000);
+      } else if (outcome === "idle") {
+        await this.sleep(1_000);
       }
     }
   }
@@ -589,17 +614,29 @@ export class HistoryService {
       this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
       return;
     }
+    // Tras un fallo, no se vuelve a llamar al núcleo hasta que venza la ventana de este envío.
+    const espera = this.waChatEspera.esperaMs(this.now());
+    if (espera > 0) {
+      this.scheduleWaChatState(espera);
+      return;
+    }
     const lote = this.waChatStates.take(CHAT_STATE_BATCH_MAX);
     if (lote.length === 0) return;
     this.waChatStateSending = true;
     try {
       const contexto = { organizationId: this.deps.organizationId, channelId: this.deps.channelId };
       await this.deps.core.postWaChatStates(lote.map((estado) => comoContratoEstado(estado, contexto)));
+      this.waChatEspera.exito();
       if (this.waChatStates.size > 0) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
     } catch (error) {
       this.waChatStates.restore(lote);
-      this.deps.logger.warn({ error: String(error), estados: lote.length }, "history.chat_state.push_failed");
-      this.scheduleWaChatState(CHAT_STATE_RETRY_MS);
+      const ahora = this.now();
+      const { siguienteMs, racha } = this.waChatEspera.fallo(ahora);
+      this.deps.logger.warn(
+        { error: String(error), estados: lote.length, racha, espera_ms: siguienteMs - ahora, siguiente_intento: new Date(siguienteMs).toISOString() },
+        "history.chat_state.push_failed",
+      );
+      this.scheduleWaChatState(siguienteMs - ahora);
     } finally {
       this.waChatStateSending = false;
     }
@@ -1114,7 +1151,10 @@ export class HistoryService {
       return;
     }
     this.markChatState(jid, "partial", "sin_ancla_valida");
-    this.deps.logger.info({ chatJid: jid }, "history.chat_partial_sin_ancla");
+    // Estado legítimo (DP6): WhatsApp respondió sin más mensajes y el chat no tiene ancla entrante (cursor propio). Es un
+    // resultado por chat, no un fallo: se cuenta en el almacén y se registra en nivel debug.
+    this.store.increment("chat_sin_ancla_valida");
+    this.deps.logger.debug({ chatJid: jid }, "history.chat_partial_sin_ancla");
   }
 
   /**
@@ -1134,9 +1174,16 @@ export class HistoryService {
         for (const pendiente of lotes.slice(i)) {
           for (const [jid, state] of pendiente) if (!this.chatStateOutbox.has(jid)) this.chatStateOutbox.set(jid, state);
         }
-        this.deps.logger.warn({ error: errorMessage(error) }, "history.chat_state_post_failed");
+        const ahora = this.now();
+        const { siguienteMs, racha } = this.publicacion.fallo(ahora);
+        this.deps.logger.warn(
+          { error: errorMessage(error), racha, espera_ms: siguienteMs - ahora, siguiente_intento: new Date(siguienteMs).toISOString() },
+          "history.chat_state_post_failed",
+        );
+        this.programarPublicacion(siguienteMs - ahora);
         return;
       }
+      this.publicacion.exito();
       let sinConversacion = 0;
       lote.forEach(([jid, state], n) => {
         if (resultados[n]?.updated === false) {
@@ -1593,7 +1640,9 @@ export class HistoryService {
    */
   private async postHistory(event: HistoryEventV2): Promise<void> {
     await this.postHistoryAlCore(event);
-    // El núcleo aceptó el mensaje: ya existe su conversación, y los estados diferidos de ese chat pueden enviarse.
+    // El núcleo aceptó el mensaje: la infraestructura responde, así que la racha de fallos de los carriles termina.
+    this.infra.exito();
+    // Ya existe su conversación, y los estados diferidos de ese chat pueden enviarse.
     this.liberarEstadosDiferidos(event.chatJid, event.chatAlternateJid);
   }
 
@@ -1675,10 +1724,17 @@ export class HistoryService {
     const message = errorMessage(error);
     const now = this.now();
     if (esInfra(error)) {
-      // Fallo del entorno (red, socket, núcleo caído): el elemento no gasta intento.
+      // Fallo del entorno (red, socket, núcleo caído): el elemento no gasta intento y vuelve cuando venza la ventana
+      // compartida, que crece con cada ventana nueva (1 s, 2 s… 60 s). Solo la ventana nueva deja un aviso.
       if (item.kind === "media") this.marcarEnEsperaInfra(item.id, now);
-      this.store.release(item.id, now + this.backoffFor(1), message);
-      this.deps.logger.warn({ kind: item.kind, id: item.id, error: message }, "history.infra_retry");
+      const { siguienteMs, abreVentana, racha } = this.infra.fallo(now);
+      this.store.release(item.id, siguienteMs, message);
+      if (abreVentana) {
+        this.deps.logger.warn(
+          { kind: item.kind, id: item.id, racha, espera_ms: siguienteMs - now, siguiente_intento: new Date(siguienteMs).toISOString(), error: message },
+          "history.infra_retry",
+        );
+      }
       return "infra";
     }
 
@@ -1737,7 +1793,7 @@ export class HistoryService {
       } catch (finalError) {
         // La causa ya está guardada: si el núcleo no la recibe, el elemento solo vuelve a publicarla.
         if (esInfra(finalError)) {
-          this.store.release(item.id, now + this.backoffFor(1), errorMessage(finalError));
+          this.store.release(item.id, this.infra.fallo(now).siguienteMs, errorMessage(finalError));
           return "infra";
         }
         this.store.retryLater(item.id, now + this.backoffFor(item.attempts), errorMessage(finalError));
@@ -1862,17 +1918,52 @@ export class HistoryService {
   }
 
   private async publishOnce(): Promise<void> {
-    try {
-      const response = await this.deps.core.postProgress(this.progress());
-      // Sin esto, "Reanudar" llegaba a la app pero nunca se aplicaba en el gateway.
-      const action = response?.control;
-      if (action === "pause" || action === "resume" || action === "retry_failed") {
-        await this.control({ action });
+    const ahora = this.now();
+    // Tras un fallo, la publicación espera a que venza su ventana: no se vuelve a llamar al núcleo antes.
+    const espera = this.publicacion.esperaMs(ahora);
+    if (espera > 0) {
+      this.programarPublicacion(espera);
+      return;
+    }
+    const progreso = this.progress();
+    // La hora de la publicación no cuenta como cambio: sin ella, dos progresos iguales parecerían distintos.
+    const clave = JSON.stringify({ ...progreso, updatedAt: undefined });
+    const instante = this.instantePublicacionProgreso(clave, progreso.state);
+    if (instante > ahora) {
+      // Igual que el último, o cambio demasiado reciente: se publica cuando toque, sin repetir el envío ahora.
+      this.programarPublicacion(instante - ahora);
+    } else {
+      try {
+        const response = await this.deps.core.postProgress(progreso);
+        this.ultimoProgreso = { clave, enMs: ahora, estado: progreso.state };
+        this.publicacion.exito();
+        // Sin esto, "Reanudar" llegaba a la app pero nunca se aplicaba en el gateway.
+        const action = response?.control;
+        if (action === "pause" || action === "resume" || action === "retry_failed") {
+          await this.control({ action });
+        }
+      } catch (error) {
+        const { siguienteMs, racha } = this.publicacion.fallo(ahora);
+        this.deps.logger.warn(
+          { error: errorMessage(error), racha, espera_ms: siguienteMs - ahora, siguiente_intento: new Date(siguienteMs).toISOString() },
+          "history.progress_post_failed",
+        );
+        this.programarPublicacion(siguienteMs - ahora);
+        return;
       }
-    } catch (error) {
-      this.deps.logger.warn({ error: errorMessage(error) }, "history.progress_post_failed");
     }
     await this.flushChatStates();
+  }
+
+  /**
+   * Instante desde el que el progreso puede publicarse (ver constantes PROGRESO_*). Un cambio de estado (pausa,
+   * reanudación, completo…) va al momento; otro cambio, 5 s después del último envío; un progreso igual, 60 s después.
+   */
+  private instantePublicacionProgreso(clave: string, estado: HistoryImportState): number {
+    const ultimo = this.ultimoProgreso;
+    if (ultimo === null || ultimo.estado !== estado) return 0;
+    if (ultimo.clave === clave) return ultimo.enMs + PROGRESO_LATIDO_MS;
+    return ultimo.enMs + PROGRESO_INTERVALO_MIN_MS;
   }
 
   /**
@@ -1894,11 +1985,23 @@ export class HistoryService {
 
   /** Publicación de progreso con retraso corto para agrupar cambios seguidos. */
   private schedulePush(): void {
-    if (!this.running || this.pushDebounce) return;
+    this.programarPublicacion(PUBLICACION_DEBOUNCE_MS);
+  }
+
+  /**
+   * Pide una publicación dentro de `ms`. Un temporizador ya armado para antes no se toca; uno más tardío se adelanta.
+   * Así un cambio de estado no espera a una ventana de reintento que ya no hace falta.
+   */
+  private programarPublicacion(ms: number): void {
+    if (!this.running) return;
+    const cuando = this.now() + Math.max(ms, 0);
+    if (this.pushDebounce !== null && this.pushDebounceAt <= cuando) return;
+    if (this.pushDebounce !== null) clearTimeout(this.pushDebounce);
+    this.pushDebounceAt = cuando;
     this.pushDebounce = setTimeout(() => {
       this.pushDebounce = null;
       void this.pushProgress();
-    }, 2_000);
+    }, Math.max(ms, 0));
     this.pushDebounce.unref?.();
   }
 }

@@ -130,12 +130,15 @@ describe("estado de importación por chat hacia el núcleo", () => {
     expect(h.core.postChatStates).toHaveBeenCalledTimes(1);
   });
 
-  it("si el núcleo no responde, el estado queda pendiente y se reintenta en la siguiente publicación", async () => {
+  it("si el núcleo no responde, el estado queda pendiente y se reintenta cuando vence la espera de la publicación", async () => {
     const h = makeHarness();
     h.core.postChatStates.mockRejectedValueOnce(new Error("red caída"));
     h.service.captureSync(syncBatch({ messages: [], chats: [{ id: CONTACT, name: "Vacío" }], isLatest: true }));
     await h.service.drain();
     await h.service.pushProgress();
+    // Tras el fallo, la publicación espera 1 s (primera ventana de reintento): no se llama al núcleo antes.
+    await h.service.pushProgress();
+    h.advance(1_000);
     await h.service.pushProgress();
     expect(h.core.postChatStates.mock.calls.filter((c) => (c[0] as HistoryChatStateRequest[]).some((e) => e.chatJid === CONTACT))).toHaveLength(2);
   });

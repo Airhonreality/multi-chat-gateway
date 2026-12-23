@@ -71,14 +71,23 @@ describe("estado de chats de WhatsApp hacia el núcleo (H5)", () => {
     expect(h.core.postWaChatStates).not.toHaveBeenCalled();
   });
 
-  it("un fallo del núcleo no pierde el estado: se reenvía en el siguiente intento", async () => {
+  it("un fallo del núcleo no pierde el estado: se reenvía cuando vence la espera del primer reintento (30 s)", async () => {
     vi.useFakeTimers();
     const h = makeHarness();
     h.core.postWaChatStates.mockRejectedValueOnce(new Error("red caída"));
     h.service.captureWaChatState([{ id: A, archived: true }], false);
-    await vi.advanceTimersByTimeAsync(1_000);
+    // El reloj del arnés avanza con los temporizadores: la espera se mide con el reloj del servicio.
+    const avanzar = async (ms: number) => {
+      for (let t = 0; t < ms; t += 1_000) {
+        h.advance(1_000);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+    };
+    await avanzar(1_000);
     expect(h.core.waChatStates).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await avanzar(29_000);
+    expect(h.core.waChatStates).toHaveLength(0);
+    await avanzar(1_000);
     expect(h.core.waChatStates.flat().map((e) => [e.chatJid, e.archived])).toEqual([[A, true]]);
   });
 });

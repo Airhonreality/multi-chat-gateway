@@ -21,6 +21,7 @@ import { segundosDeMensaje } from "./message-time";
 import { SessionVault } from "./vault";
 import { resolveSyncMarker } from "./sync-marker";
 import { promises as fs } from "node:fs";
+import { ResincronizacionFijados } from "./app-state-resync";
 
 export interface IncomingMessage {
   jid: string;
@@ -148,6 +149,8 @@ export class BaileysClient {
   /** Cierres 500 seguidos sin conexión abierta entre ellos. */
   private status500 = 0;
   private stopping = false;
+  /** Resincronización de fijados del socket actual (una por conexión, ver app-state-resync.ts). */
+  private resincronizacion: ResincronizacionFijados | null = null;
 
   constructor(
     private readonly sessionDir: string,
@@ -222,6 +225,18 @@ export class BaileysClient {
       ...(this.waVersion !== undefined ? { version: this.waVersion } : {}),
     });
     this.socket = sock;
+    // La versión y las claves se leen/escriben por el mismo almacén que usa Baileys (sock.authState, con caché).
+    this.resincronizacion = new ResincronizacionFijados({
+      reiniciarVersion: async (coleccion) => {
+        await sock.authState.keys.set({ "app-state-sync-version": { [coleccion]: null } });
+      },
+      resincronizar: (colecciones, isInitialSync) =>
+        sock.resyncAppState(colecciones as Parameters<typeof sock.resyncAppState>[0], isInitialSync),
+      log: {
+        info: (obj, msg) => logger.info(obj, msg),
+        warn: (obj, msg) => logger.warn(obj, msg),
+      },
+    });
     try {
       this.handlers.onSocket?.(sock.ev as unknown as CaptureSource, state.creds);
     } catch (error) {
@@ -252,9 +267,11 @@ export class BaileysClient {
         this.status500 = 0;
         this.qr = "";
         this.handlers.onConnected?.();
+        this.resincronizacion?.iniciar();
       }
       if (connection === "close") {
         this.open = false;
+        this.resincronizacion?.cancelar();
         this.handlers.onDisconnected?.(lastDisconnect?.error);
         const code = whatsappStatusOf(lastDisconnect?.error);
         // 401 con desvinculación confirmada o 500 = sesión inválida: hay que borrar las credenciales y dejar
@@ -351,6 +368,8 @@ export class BaileysClient {
   private stopSocket(): void {
     this.clearReconnectTimer();
     this.open = false;
+    this.resincronizacion?.cancelar();
+    this.resincronizacion = null;
     if (this.socket !== null) {
       try {
         this.socket.end(undefined);

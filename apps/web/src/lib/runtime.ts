@@ -6,6 +6,7 @@ import { createMediaStorage } from "@agency/media-storage";
 import { startVoiceNoteWorkerFromEnv } from "@/lib/transcription/voice-note-worker";
 import { attachHistoryPorts, ensureLocalMediaSecret, historyWiringIdOf } from "./history/attach";
 import { createHistoryPorts, HISTORY_WIRING_ID } from "./history/wiring";
+import { resolveLivePgliteDir } from "./live-pglite-path";
 
 /**
  * Punto de entrada de la aplicación para el contenedor. Es el único lugar que lee DATA_MODE,
@@ -68,7 +69,7 @@ async function buildRuntime(): Promise<AppRuntime> {
     const database =
       resolveDbDriver(process.env) === "postgres"
         ? { databaseUrl: env.data.DATABASE_URL }
-        : { pglite: process.env.PGLITE_DATA_DIR?.trim() || "./.pglite" };
+        : { pglite: resolveLivePgliteDir(process.env) };
     const container = await createLiveContainer({
       ...database,
       // Secretos de nivel 1 cifrados en la tabla `secrets` (DrizzleSecretsPort, AES-256-GCM con la

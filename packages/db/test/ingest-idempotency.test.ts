@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { count, eq } from "drizzle-orm";
 import { type DbClient } from "../src/connection";
-import { ingestInboundText, type IngestTextInput } from "../src/transactions";
+import { ingestInboundText, type IngestTextInput } from "./ingesta-fixture";
 import * as schema from "../src/schema";
 import { type ConversationFixture, createConversation, openMigrated } from "./helpers";
 

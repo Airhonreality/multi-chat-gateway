@@ -11,7 +11,7 @@ import {
 } from "@agency/core";
 import type { InboundEventV1 } from "@agency/contracts";
 import { DevSecretsPort } from "@agency/mock";
-import { dispatchMessage as dispatchMessageCas } from "../src/transactions";
+import { dispatchMessage as dispatchMessageCas } from "./dispatch-referencia";
 import { createLiveContainer, type LiveContainer } from "../src/live-container";
 import * as schema from "../src/schema";
 import { createConversation, type ConversationFixture } from "./helpers";

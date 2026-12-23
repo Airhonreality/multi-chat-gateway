@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { and, count, eq } from "drizzle-orm";
 import { type DbClient, withTenant } from "../src/connection";
 import { casAdvanceConversation } from "../src/repositories";
-import { dispatchMessage } from "../src/transactions";
+import { dispatchMessage } from "./dispatch-referencia";
 import * as schema from "../src/schema";
 import { type ConversationFixture, createConversation, openMigrated } from "./helpers";
 

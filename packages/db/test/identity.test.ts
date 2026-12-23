@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { channelIdentityId, type Conversation } from "@agency/core";
 import { type DbClient } from "../src/connection";
 import { DrizzleConversationRepository } from "../src/repositories";
-import { ingestInboundText } from "../src/transactions";
+import { ingestInboundText } from "./ingesta-fixture";
 import * as schema from "../src/schema";
 import { eq } from "drizzle-orm";
 import { type ConversationFixture, createConversation, openMigrated } from "./helpers";

@@ -8,7 +8,7 @@ import { createLiveContainer } from "../src/live-container";
 import { DrizzleHistoryRepository, type HistoryMessageInput } from "../src/history-repo";
 import { DrizzleConversationRepository } from "../src/repositories";
 import * as schema from "../src/schema";
-import { ingestInboundText, type IngestTextInput } from "../src/transactions";
+import { ingestInboundText, type IngestTextInput } from "./ingesta-fixture";
 import { recalcularUltimoMensaje } from "../src/ultimo-mensaje";
 import { type ConversationFixture, createConversation, openMigrated } from "./helpers";
 

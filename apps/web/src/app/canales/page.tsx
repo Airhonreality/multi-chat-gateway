@@ -16,6 +16,7 @@ import { minutesSince } from "./sync-policy";
 import { leerEstadoBaileys, QR_EXPIRY_MS } from "./estado-canal-lectura";
 import { qrComoImagen } from "./qr-image";
 import { tiempoDesde, tipoActividad, type DispositivoPendiente } from "./tarjeta-estado";
+import { lineaDeSincronizacion } from "./sincronizacion-vista";
 
 /**
  * /canales: una tarjeta por canal. WhatsApp es la tarjeta principal (conectar, aprobar, sincronizar, historial
@@ -74,8 +75,12 @@ export default async function CanalesPage() {
   const pendientesRes = await listarDispositivosPendientesAction();
   const pendientes: ReadonlyArray<DispositivoPendiente> = pendientesRes.ok ? pendientesRes.dispositivos : [];
 
+  // Estado actual de la importación del historial (lo que dice el gateway). Sin contenedor en vivo, no hay importación.
+  const importacion = baileys && isLiveContainer(gate.container) ? await gate.container.historyImport.readProgress(organizationId, baileys.id) : null;
   const sync = baileys ? await readSyncRecord(instance, baileys.id) : null;
   const syncMinutos = sync ? minutesSince(sync.at, now) : null;
+  const syncTiempo = sync ? tiempoDesde(syncMinutos, strings.canales.sync.age) : null;
+  const sincronizacion = lineaDeSincronizacion(importacion, sync && syncTiempo !== null ? { ok: sync.ok, tiempo: syncTiempo } : null);
   const healthEvents = baileys ? await instance.channelHealthEvents(organizationId, baileys.id, 10) : [];
   const actividadEventos = healthEvents
     .filter((event) => tipoActividad(event.kind) !== null)
@@ -110,7 +115,7 @@ export default async function CanalesPage() {
         decision={decision}
         pendientes={pendientes}
         qr={latestQr && qrImagen ? { qr: qrImagen, occurredAt: latestQr.occurredAt, expired: (qrAgeSeconds ?? 0) > QR_EXPIRY_MS / 1000, ageSeconds: qrAgeSeconds } : null}
-        sync={{ tiempo: sync ? tiempoDesde(syncMinutos, strings.canales.sync.age) : null, ok: sync ? sync.ok : null }}
+        sincronizacion={sincronizacion}
         actividad={actividad}
         historial={baileys ? <HistoryImportPanel channelId={baileys.id} /> : null}
       />

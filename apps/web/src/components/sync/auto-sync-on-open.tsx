@@ -33,12 +33,17 @@ export function AutoSyncOnOpen() {
           setLabel(AUTO.done);
           hideLater();
         } else if (result === "error") {
+          // Indicador pasajero: la tarjeta de cada canal muestra su estado real. Un fallo antiguo no se queda fijo.
           setLabel(AUTO.failed);
+          hideLater();
         } else {
           setLabel(null);
         }
       })
-      .catch(() => setLabel(AUTO.failed));
+      .catch(() => {
+        setLabel(AUTO.failed);
+        hideLater();
+      });
     return () => {
       if (hideTimer) clearTimeout(hideTimer);
     };

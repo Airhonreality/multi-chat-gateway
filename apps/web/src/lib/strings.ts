@@ -443,7 +443,14 @@ export const strings = {
       allResult: "{ok} de {total} canales sincronizados.",
       allError: "Algún canal no se pudo sincronizar. Inténtalo de nuevo.",
       noChannel: "Conecta un canal para sincronizar.",
-      failed: "No se pudo sincronizar. Revisa el motivo e inténtalo de nuevo.",
+      /** Petición fallida sin motivo concreto: no se inventa una causa. */
+      errorPeticion: "No se pudo comprobar el canal. Inténtalo de nuevo.",
+      /** Línea de la tarjeta mientras el historial se importa (estado actual, no el último registro). */
+      importando: "Importando el historial: {porcentaje} %.",
+      importacionPausada: "La importación del historial está en pausa. Reanúdala desde el panel del historial.",
+      conErrores: "{n} mensajes del historial no se importaron. Usa «Reintentar fallidos» en el panel del historial.",
+      conErroresSinDetalle: "La importación del historial terminó con errores. Revisa el panel del historial.",
+      comprobacionAnterior: "Última comprobación hace {tiempo}. Pulsa «Sincronizar» para repetirla.",
       reason: {
         gateway_missing: "No encontramos este canal. Vuelve a conectarlo desde aquí.",
         gateway_never_connected: "Este canal todavía no está conectado. Pulsa «Conectar WhatsApp».",

@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useCallback, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { startTransition, useActionState, useCallback, useEffect, useRef, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -15,9 +15,9 @@ import { QrDisplay } from "./qr-display";
 import { INITIAL_CONNECT_STATE, INITIAL_CONTROL_STATE } from "./state";
 import type { EstadoDelCanal } from "./estado-canal";
 import { vistaDeTarjeta, vistaMuestraSincronizacion, type DispositivoPendiente, type VistaTarjeta } from "./tarjeta-estado";
+import { textoLineaSincronizacion, type LineaSincronizacion } from "./sincronizacion-vista";
 
 const T = strings.canales.baileys.tarjeta;
-const SYNC = strings.canales.sync;
 /** Refresca la vista del servidor mientras no está conectada: detecta equipos pendientes, latido y código. */
 const REFRESH_MS = 5000;
 
@@ -27,20 +27,14 @@ export interface TarjetaWhatsAppProps {
   decision: EstadoDelCanal;
   pendientes: ReadonlyArray<DispositivoPendiente>;
   qr: { qr: string; occurredAt: Date; expired: boolean; ageSeconds: number | null } | null;
-  /** Sincronización del canal: texto de "hace X" (null si nunca) y si la última fue correcta. */
-  sync: { tiempo: string | null; ok: boolean | null };
+  /** Línea de sincronización, derivada en el servidor del estado actual de la importación y del último registro. */
+  sincronizacion: LineaSincronizacion;
   /** Lista de actividad ya renderizada en el servidor (para el menú "⋯"). */
   actividad: ReactNode;
   /** Sí si la app puede arrancar el gateway (lanzador con MCG_REPO_DIR). Sin lanzador no hay arranque automático. */
   lanzador: boolean;
   /** Historial de mensajes (panel de importación), plegado dentro de la tarjeta. */
   historial: ReactNode;
-}
-
-/** Texto de "Sincronizado hace X", o de "Todavía no sincronizado" si no hay registro. */
-function lineaSincronizacion(sync: TarjetaWhatsAppProps["sync"]): string {
-  if (sync.tiempo === null) return SYNC.nunca;
-  return sync.ok === false ? SYNC.failed : SYNC.sincronizado.replace("{tiempo}", sync.tiempo);
 }
 
 /**
@@ -167,9 +161,7 @@ export function TarjetaWhatsApp(props: TarjetaWhatsAppProps) {
         <div className="space-y-3">
           <p className="text-sm">{T.conectado.texto}</p>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className={props.sync.ok === false ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-              {lineaSincronizacion(props.sync)}
-            </p>
+            <p className="text-sm text-muted-foreground">{textoLineaSincronizacion(props.sincronizacion)}</p>
             {props.channelId ? <SyncRowControl channelId={props.channelId} /> : null}
           </div>
         </div>

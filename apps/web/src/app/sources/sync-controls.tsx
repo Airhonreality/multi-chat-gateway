@@ -9,13 +9,15 @@ import { INITIAL_SYNC_STATE, type SyncState } from "./state";
 
 const SYNC = strings.canales.sync;
 
+/** Motivo de la última petición: el código del servidor si lo hay; si no, un error de la petición sin causa inventada. */
 function reasonText(state: SyncState): string {
   if (state.reason && state.reason !== "generic") return SYNC.reason[state.reason];
-  return SYNC.failed;
+  return SYNC.errorPeticion;
 }
 
 function allResultText(state: SyncState): string {
-  if (state.total === undefined || state.total === 0) return SYNC.failed;
+  if (state.total === 0) return SYNC.noChannel;
+  if (state.total === undefined) return SYNC.errorPeticion;
   const summary = SYNC.allResult.replace("{ok}", String(state.ok ?? 0)).replace("{total}", String(state.total));
   return state.status === "ok" ? summary : `${summary} ${SYNC.allError}`;
 }

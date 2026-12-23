@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { type DbClient, withTenant } from "../src/connection";
 import { DrizzleHistoryRepository, type HistoryMessageInput } from "../src/history-repo";
+import { crearUnidadDeTrabajo } from "../src/live-container";
+import { channelIdentityId, registrarEstadosImportacion, type EstadoImportacionChat } from "@agency/core";
 import * as schema from "../src/schema";
 import { createConversation, type ConversationFixture } from "./helpers";
 
@@ -43,6 +45,28 @@ function historyInput(f: ConversationFixture, providerMessageId: string, occurre
     senderJid: null,
     senderDisplayName: null,
   };
+}
+
+/** Estados de importación por chat a través del caso de uso de core (R6): la misma ruta que usa la API del gateway. */
+async function estadosChats(
+  env: HistoryContractEnv,
+  organizationId: string,
+  channelId: string,
+  estados: Array<{ chatJid: string; state: EstadoImportacionChat }>,
+): Promise<Array<{ chatJid: string; updated: boolean }>> {
+  const r = await registrarEstadosImportacion({ organizationId, channelId, estados }, { uow: crearUnidadDeTrabajo(env.client) });
+  if (!r.ok) throw new Error(r.error.code);
+  return r.value.resultados;
+}
+
+async function estadoChat(
+  env: HistoryContractEnv,
+  organizationId: string,
+  channelId: string,
+  chatJid: string,
+  state: EstadoImportacionChat,
+): Promise<boolean> {
+  return (await estadosChats(env, organizationId, channelId, [{ chatJid, state }]))[0]?.updated ?? false;
 }
 
 export function historyRepositoryContract(label: string, opts: HistoryContractOptions): void {
@@ -301,19 +325,19 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
         const conv = await repo.ensureConversation({
           organizationId: f.orgId,
           channelId: f.channelId,
-          identityId: randomUUID(),
+          identityId: channelIdentityId(f.orgId, "estado@s.whatsapp.net"),
           contactId: null,
           chatJid: "estado@s.whatsapp.net",
           chatKind: "individual",
           chatDisplayName: "Estado",
         });
-        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "estado@s.whatsapp.net", "complete")).toBe(true);
+        expect(await estadoChat(env, f.orgId, f.channelId, "estado@s.whatsapp.net", "complete")).toBe(true);
         const [row] = await withTenant(db, f.orgId, (tx) =>
           tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
         );
         expect(row?.state).toBe("complete");
-        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "ausente@s.whatsapp.net", "partial")).toBe(false);
-        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "estado@s.whatsapp.net", "partial")).toBe(true);
+        expect(await estadoChat(env, f.orgId, f.channelId, "ausente@s.whatsapp.net", "partial")).toBe(false);
+        expect(await estadoChat(env, f.orgId, f.channelId, "estado@s.whatsapp.net", "partial")).toBe(true);
         const [after] = await withTenant(db, f.orgId, (tx) =>
           tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
         );
@@ -329,13 +353,13 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
         const conv = await repo.ensureConversation({
           organizationId: f.orgId,
           channelId: f.channelId,
-          identityId: randomUUID(),
+          identityId: channelIdentityId(f.orgId, "lote-a@s.whatsapp.net"),
           contactId: null,
           chatJid: "lote-a@s.whatsapp.net",
           chatKind: "individual",
           chatDisplayName: "Lote A",
         });
-        const resultados = await repo.setHistoryStatesByChatJid(f.orgId, f.channelId, [
+        const resultados = await estadosChats(env, f.orgId, f.channelId, [
           { chatJid: "sin-conv@s.whatsapp.net", state: "partial" },
           { chatJid: "lote-a@s.whatsapp.net", state: "complete" },
         ]);
@@ -347,7 +371,7 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
           tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
         );
         expect(row?.state).toBe("complete");
-        expect(await repo.setHistoryStatesByChatJid(f.orgId, f.channelId, [])).toEqual([]);
+        expect(await estadosChats(env, f.orgId, f.channelId, [])).toEqual([]);
       } finally {
         await env.dispose();
       }
@@ -367,27 +391,27 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
         const conv = await repo.ensureConversation({
           organizationId: f.orgId,
           channelId: f.channelId,
-          identityId: randomUUID(),
+          identityId: channelIdentityId(f.orgId, "573000000003@s.whatsapp.net"),
           contactId: contacto!.id,
           chatJid: "573000000003@s.whatsapp.net",
           chatKind: "individual",
           chatDisplayName: "Alias estado",
         });
 
-        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, lid, "complete")).toBe(true);
+        expect(await estadoChat(env, f.orgId, f.channelId, lid, "complete")).toBe(true);
         const [row] = await withTenant(db, f.orgId, (tx) =>
           tx.select({ state: schema.conversations.historyState }).from(schema.conversations).where(eq(schema.conversations.id, conv.id)),
         );
         expect(row?.state).toBe("complete");
         // Un @lid sin alias ni conversación no actualiza nada.
-        expect(await repo.setHistoryStateByChatJid(f.orgId, f.channelId, "100200300999@lid", "complete")).toBe(false);
+        expect(await estadoChat(env, f.orgId, f.channelId, "100200300999@lid", "complete")).toBe(false);
       } finally {
         await env.dispose();
       }
     });
 
     it("progreso: contadores derivados de la base y estado por conversación", async () => {
-      const { env, f, repo } = await setup();
+      const { env, f, repo, db } = await setup();
       try {
         const conv = await repo.ensureConversation({
           organizationId: f.orgId,
@@ -407,7 +431,8 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
           chatsTotal: 1,
           chatsComplete: 0,
         });
-        await repo.setHistoryState(f.orgId, conv.id, "complete");
+        // Estado de importación fijado directamente en la fixture: la escritura de producción va por el caso de uso.
+        await withTenant(db, f.orgId, (tx) => tx.update(schema.conversations).set({ historyState: "complete" }).where(eq(schema.conversations.id, conv.id)));
         expect((await repo.historyCounters(f.orgId, f.channelId)).chatsComplete).toBe(1);
       } finally {
         await env.dispose();

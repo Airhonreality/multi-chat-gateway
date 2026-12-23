@@ -119,7 +119,7 @@ export class FakeConversations {
   async registrarEstadoChat(
     id: string,
     organizationId: string,
-    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null; historyState?: "pending" | "importing" | "complete" | "partial" | "paused" | "failed" },
   ): Promise<void> {
     const c = this.items.get(id);
     if (!c || c.organizationId !== organizationId) return;

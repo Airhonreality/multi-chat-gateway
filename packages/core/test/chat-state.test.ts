@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryChatState, HistoryEventV2 } from "@agency/contracts";
-import { channelIdentityId, ingestHistoryEvent, registrarEstadoChat, type UseCaseResult } from "../src";
+import { channelIdentityId, ingestHistoryEvent, registrarEstadoChat, registrarEstadosImportacion, type UseCaseResult } from "../src";
 import { CHANNEL, FixedClock, ORG, SequentialIds, T0, emptyPorts } from "./fakes";
 
 /*
@@ -104,5 +104,53 @@ describe("H5: estado de chat hacia la conversación", () => {
     );
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe("SCOPE_MISMATCH");
+  });
+});
+
+/*
+ * Estado de importación por chat (historyState) por el caso de uso: la ruta del gateway ya no escribe la base por su cuenta
+ * (R6). Un chat sin conversación responde updated: false; un lote conserva el orden de la entrada.
+ */
+describe("estado de importación de chats por el caso de uso (R6)", () => {
+  it("fija el estado de importación de la conversación del chat y responde updated: true", async () => {
+    const { ports, deps } = setup();
+    await conChatConMensaje(deps);
+    const conv = (await ports.conversations.findByChannelIdentity(CHANNEL, channelIdentityId(ORG, JID)))!;
+
+    const r = ok(await registrarEstadosImportacion(
+      { organizationId: ORG, channelId: CHANNEL, estados: [{ chatJid: JID, state: "complete" }] },
+      deps,
+    ));
+    expect(r.resultados).toEqual([{ chatJid: JID, updated: true }]);
+    const despues = (await ports.conversations.findById(conv.id, ORG)) as unknown as { historyState?: string };
+    expect(despues.historyState).toBe("complete");
+  });
+
+  it("un lote responde un resultado por chat, en orden: false para el chat sin conversación", async () => {
+    const { ports, deps } = setup();
+    await conChatConMensaje(deps);
+    const r = ok(await registrarEstadosImportacion(
+      {
+        organizationId: ORG,
+        channelId: CHANNEL,
+        estados: [
+          { chatJid: "ausente@s.whatsapp.net", state: "partial" },
+          { chatJid: JID, state: "importing" },
+        ],
+      },
+      deps,
+    ));
+    expect(r.resultados).toEqual([
+      { chatJid: "ausente@s.whatsapp.net", updated: false },
+      { chatJid: JID, updated: true },
+    ]);
+    const conv = (await ports.conversations.findByChannelIdentity(CHANNEL, channelIdentityId(ORG, JID)))!;
+    expect(((await ports.conversations.findById(conv.id, ORG)) as unknown as { historyState?: string }).historyState).toBe("importing");
+  });
+
+  it("un lote vacío no escribe nada", async () => {
+    const { deps } = setup();
+    const r = ok(await registrarEstadosImportacion({ organizationId: ORG, channelId: CHANNEL, estados: [] }, deps));
+    expect(r.resultados).toEqual([]);
   });
 });

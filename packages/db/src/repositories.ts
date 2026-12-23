@@ -156,18 +156,22 @@ export class DrizzleConversationRepository implements ConversationRepository {
   }
 
   /**
-   * Estado del chat en WhatsApp (H5). Solo escribe las columnas que llegan; no toca version, no leídas ni la hora del
-   * último mensaje (D97).
+   * Estado del chat en WhatsApp (H5) y estado de importación del historial. Solo escribe las columnas que llegan; no toca
+   * version, no leídas ni la hora del último mensaje (D97).
    */
   async registrarEstadoChat(
     id: string,
     organizationId: string,
-    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null; historyState?: "pending" | "importing" | "complete" | "partial" | "paused" | "failed" },
   ): Promise<void> {
     const set: Partial<typeof schema.conversations.$inferInsert> = {};
     if (estado.pinnedAt !== undefined) set.pinnedAt = estado.pinnedAt;
     if (estado.archived !== undefined) set.archived = estado.archived;
     if (estado.waConversationTimestamp !== undefined) set.waConversationTimestamp = estado.waConversationTimestamp;
+    if (estado.historyState !== undefined) {
+      set.historyState = estado.historyState;
+      set.updatedAt = new Date();
+    }
     if (Object.keys(set).length === 0) return;
     await withTenant(this.db, organizationId, async (tx) => {
       await tx

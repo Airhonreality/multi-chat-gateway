@@ -38,13 +38,13 @@ export interface ConversationRepository {
    */
   listBandeja(organizationId: string): Promise<Conversation[]>;
   /**
-   * Estado del chat en WhatsApp (H5): fijado, archivado y hora de su última actividad. Solo escribe los campos que llegan
+   * Estado del chat en WhatsApp (H5) y de su importación (historyState). Solo escribe los campos que llegan
    * (los ausentes no cambian). No toca version, no leídas, automode ni la hora del último mensaje.
    */
   registrarEstadoChat(
     id: string,
     organizationId: string,
-    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null },
+    estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null; historyState?: "pending" | "importing" | "complete" | "partial" | "paused" | "failed" },
   ): Promise<void>;
   findByChannelIdentity(
     channelId: string,

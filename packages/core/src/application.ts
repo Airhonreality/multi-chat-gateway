@@ -177,6 +177,16 @@ export interface HistoryMessageRepository {
     organizationId: string,
     instante: Date,
   ): Promise<Array<Pick<Message, "id" | "seq" | "occurredAt" | "createdAt" | "providerMessageId">>>;
+  /**
+   * Claves de orden de TODOS los mensajes de la conversación, por seq: id, seq, instante de orden y id de proveedor.
+   * No trae el contenido. El cierre de lote reconstruye el orden con estas claves; leer el chat completo con su
+   * contenido (findByConversation) en cada lote dejaba en memoria el chat entero y, con chats de miles de mensajes,
+   * picos de varios GB.
+   */
+  listOrderKeys(
+    conversationId: string,
+    organizationId: string,
+  ): Promise<Array<Pick<Message, "id" | "seq" | "occurredAt" | "createdAt" | "providerMessageId">>>;
   /** Reasigna `seq` a los mensajes de la conversación (reconstrucción de orden, ver orderHistoryMessages). */
   assignSeqs(
     conversationId: string,

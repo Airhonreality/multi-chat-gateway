@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { HistoryMessagePatch, HistoryMessageRepository, Message } from "@agency/core";
 import { type Db, withTenant } from "./connection";
 import { mapMessage } from "./repositories";
@@ -127,6 +127,31 @@ export class TxHistoryMessages implements HistoryMessageRepository {
             eq(schema.messages.organizationId, organizationId),
           ));
       }
+    });
+  }
+
+  /**
+   * Claves de orden de todos los mensajes del chat, por seq (id, seq, occurredAt, createdAt, providerMessageId). Sin el
+   * contenido: el cierre de lote (reorderConversationHistory) solo necesita estas columnas. Leer las filas completas
+   * materializaba el JSON de cada mensaje en cada lote y en cada chat tocado.
+   */
+  async listOrderKeys(
+    conversationId: string,
+    organizationId: string,
+  ): Promise<Array<Pick<Message, "id" | "seq" | "occurredAt" | "createdAt" | "providerMessageId">>> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const m = schema.messages;
+      return tx
+        .select({
+          id: m.id,
+          seq: m.seq,
+          occurredAt: m.occurredAt,
+          createdAt: m.createdAt,
+          providerMessageId: m.providerMessageId,
+        })
+        .from(m)
+        .where(and(eq(m.conversationId, conversationId), eq(m.organizationId, organizationId)))
+        .orderBy(asc(m.seq));
     });
   }
 

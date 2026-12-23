@@ -575,7 +575,8 @@ export async function reorderConversationHistory(
     const conversation = await tx.conversations.findById(conversationId, organizationId);
     if (!conversation) throw abortUseCase("NOT_FOUND", "Conversación no encontrada");
 
-    const messages = await tx.messages.findByConversation(conversationId, organizationId);
+    // Solo las claves de orden (sin contenido): el cierre de lote no debe cargar el chat completo en cada lote.
+    const messages = await history.listOrderKeys(conversationId, organizationId);
     const currentSeq = new Map(messages.map((m) => [m.id, m.seq]));
     // Clave de orden (R2): el instante del mensaje (occurredAt, o createdAt si no lo tiene), no la hora de recepción.
     const assignments = orderHistoryMessages(

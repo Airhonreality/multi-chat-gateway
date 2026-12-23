@@ -340,6 +340,21 @@ export class FakeHistoryMessages implements HistoryMessageRepository {
     }
     return cola;
   }
+  async listOrderKeys(conversationId: string, organizationId: string) {
+    const claves = [];
+    for (const m of this.messages.items.values()) {
+      if (m.conversationId === conversationId && m.organizationId === organizationId) {
+        claves.push({
+          id: m.id,
+          seq: m.seq,
+          occurredAt: m.occurredAt ?? null,
+          createdAt: m.createdAt,
+          providerMessageId: m.providerMessageId,
+        });
+      }
+    }
+    return claves.sort((a, b) => a.seq - b.seq);
+  }
   async assignSeqs(
     conversationId: string,
     organizationId: string,

@@ -191,6 +191,98 @@ else
   ko "util-linux 'script' no disponible: no se prueba el borrado confirmado"
 fi
 
+echo "== Ruta única =="
+# Ninguna fórmula de ruta fuera de rutas.sh: el instalador, el lanzador y el servicio leen la misma fuente.
+check "ninguna fórmula de ruta repetida fuera de rutas.sh (base, gateway, runtime, capturas)" \
+  bash -c "! cat '$REPO/scripts/launcher/instalar.sh' '$REPO/scripts/launcher/multichatgateway.sh' '$REPO/scripts/launcher/install-gateway-service.sh' | grep -Ev '^[[:space:]]*#' | grep -qE 'multichatgateway/pglite|gateway-baileys/data|mcg-run|captures-cold'"
+
+echo "== Desinstalar un perfil: no toca el uso diario ni otro perfil =="
+# Una marca en cada carpeta de datos: se comprueba qué se borra y qué queda.
+PA="$TMP/perfiles/a"
+PB="$TMP/perfiles/b"
+LIVE_BASE="$DATOS_XDG/multichatgateway/pglite"
+LIVE_ESTADO="$TMP/state/multichatgateway"
+instalar >/dev/null 2>&1
+for c in "$LIVE_BASE" "$GW_DATA" "$LIVE_ESTADO" "$PA/pglite" "$PA/gateway-data" "$PA/state" \
+  "$PB/pglite" "$PB/gateway-data" "$PB/state"; do
+  mkdir -p "$c" && echo "marca de $c" >"$c/MARCA"
+done
+echo "claves de prueba a" >"$PA/secretos.env"
+echo "claves de prueba b" >"$PB/secretos.env"
+for n in a b; do
+  for dir in "$TMP/prefix/.local/share/applications" "$TMP/prefix/Desktop"; do
+    mkdir -p "$dir" && echo "[Desktop Entry]" >"$dir/multichatgateway-$n.desktop"
+  done
+done
+# Sin --borrar-datos: solo se quita el acceso directo del perfil. Se pasa también la variable del gateway de uso diario
+# para comprobar que en un perfil se ignora (el perfil usa su propia carpeta).
+antes_systemctl="$(wc -l <"$TMP/systemctl.log")"
+env "${ENTORNO[@]}" MCG_PERFIL="$PA" MCG_GATEWAY_DATA_DIR="$GW_DATA" bash "$REPO/scripts/launcher/instalar.sh" --desinstalar </dev/null >/dev/null 2>&1; rc=$?
+check "desinstalar un perfil sale con 0" test "$rc" -eq 0
+check "desinstalar un perfil no llama a systemctl" test "$(wc -l <"$TMP/systemctl.log")" -eq "$antes_systemctl"
+check "desinstalar un perfil conserva la unidad y los accesos de uso diario" bash -c "test -f '$UNIT' && test -f '$DESK_APPS' && test -f '$DESK_ESC'"
+check "desinstalar un perfil quita solo su acceso directo" bash -c "test ! -e '$TMP/prefix/.local/share/applications/multichatgateway-a.desktop' && test ! -e '$TMP/prefix/Desktop/multichatgateway-a.desktop' && test -f '$TMP/prefix/.local/share/applications/multichatgateway-b.desktop'"
+check "sin --borrar-datos se conservan los datos del perfil" bash -c "test -f '$PA/pglite/MARCA' && test -f '$PA/gateway-data/MARCA' && test -f '$PA/state/MARCA'"
+
+if command -v script >/dev/null 2>&1; then
+  printf 'BORRAR\n' | env "${ENTORNO[@]}" MCG_PERFIL="$PA" MCG_GATEWAY_DATA_DIR="$GW_DATA" \
+    script -qec "bash '$REPO/scripts/launcher/instalar.sh' --desinstalar --borrar-datos" /dev/null >/dev/null 2>&1
+  check "con BORRAR se borra la base del perfil" test ! -d "$PA/pglite"
+  check "con BORRAR se borra la sesión del gateway del perfil" test ! -d "$PA/gateway-data"
+  check "con BORRAR se borra el estado del perfil" test ! -d "$PA/state"
+  check "con BORRAR se conservan las claves del perfil" test -f "$PA/secretos.env"
+  check "el perfil b queda intacto (base, sesión, estado y claves)" bash -c "test -f '$PB/pglite/MARCA' && test -f '$PB/gateway-data/MARCA' && test -f '$PB/state/MARCA' && test -f '$PB/secretos.env'"
+  check "la base y el estado de uso diario quedan intactos" bash -c "test -f '$LIVE_BASE/MARCA' && test -f '$LIVE_ESTADO/MARCA'"
+  check "la sesión de WhatsApp de uso diario queda intacta (MCG_GATEWAY_DATA_DIR no la alcanza desde un perfil)" test -f "$GW_DATA/MARCA"
+  check "la unidad y el acceso de uso diario siguen en su sitio" bash -c "test -f '$UNIT' && test -f '$DESK_APPS'"
+
+  # Un perfil que se solapa con el uso diario se niega antes de tocar nada, aunque se confirme el borrado.
+  printf 'BORRAR\n' | env "${ENTORNO[@]}" MCG_PERFIL="$DATOS_XDG/multichatgateway" \
+    script -qec "bash '$REPO/scripts/launcher/instalar.sh' --desinstalar --borrar-datos" /dev/null >"$TMP/salida-solape.txt" 2>&1; rc=$?
+  check "un perfil que se solapa con el uso diario se niega (código 3)" test "$rc" -eq 3
+  check "la negativa dice qué ruta se solapa" grep -q "se solapa con una ruta del stack vivo" "$TMP/salida-solape.txt"
+  check "la negativa no toca la base viva, la unidad ni el acceso" bash -c "test -f '$LIVE_BASE/MARCA' && test -f '$UNIT' && test -f '$DESK_APPS'"
+
+  # Sin --borrar-datos, un perfil no es un perfil de uso diario: el simulacro solo nombra sus rutas.
+  GW_ALT="$TMP/gw-alternativa"
+  mkdir -p "$GW_ALT" && echo "marca" >"$GW_ALT/MARCA"
+  printf 'BORRAR\n' | env "${ENTORNO[@]}" MCG_GATEWAY_DATA_DIR="$GW_ALT" \
+    script -qec "bash '$REPO/scripts/launcher/instalar.sh' --desinstalar --borrar-datos" /dev/null >/dev/null 2>&1
+  check "MCG_GATEWAY_DATA_DIR: el borrado de uso diario quita la carpeta que define" test ! -d "$GW_ALT"
+  check "MCG_GATEWAY_DATA_DIR: no se borra la carpeta por defecto del repositorio" test -f "$GW_DATA/MARCA"
+  check "el borrado de uso diario no toca el perfil b" test -f "$PB/pglite/MARCA"
+else
+  ko "util-linux 'script' no disponible: no se prueban los borrados de perfil confirmados"
+fi
+
+salida="$(env "${ENTORNO[@]}" MCG_PERFIL="$PB" bash "$REPO/scripts/launcher/instalar.sh" --desinstalar --borrar-datos --dry-run 2>&1)"
+check "el simulacro con perfil nombra las rutas del perfil y no las de uso diario" \
+  bash -c 'grep -qF "$2" <<<"$1" && ! grep -qF "$3" <<<"$1"' _ "$salida" "$PB/pglite" "$LIVE_BASE"
+
+antes_systemctl="$(wc -l <"$TMP/systemctl.log")"
+salida="$(env "${ENTORNO[@]}" MCG_PERFIL="$PA" bash "$REPO/scripts/launcher/instalar.sh" 2>&1)"; rc=$?
+check "instalar con perfil se niega (solo instala el uso diario)" \
+  bash -c 'test "$1" -eq 2 && grep -q "solo instala la app de uso diario" <<<"$2"' _ "$rc" "$salida"
+check "instalar con perfil no toca systemd" test "$(wc -l <"$TMP/systemctl.log")" -eq "$antes_systemctl"
+
+# Una ruta de datos que contiene la carpeta personal o el repositorio se rechaza antes de tocar nada.
+# Antes, la desinstalación de uso diario con borrado se llevó la base, la unidad y el acceso: se vuelven a poner.
+instalar >/dev/null 2>&1
+mkdir -p "$LIVE_BASE" "$LIVE_ESTADO" && echo "marca" >"$LIVE_BASE/MARCA" && echo "marca" >"$LIVE_ESTADO/MARCA"
+salida="$(env "${ENTORNO[@]}" MCG_DATA_DIR="$TMP" bash "$REPO/scripts/launcher/instalar.sh" --desinstalar --borrar-datos </dev/null 2>&1)"; rc=$?
+check "una ruta de datos que contiene la carpeta personal se rechaza sin tocar nada" \
+  bash -c 'test "$1" -eq 1 && grep -q "no es segura para borrar" <<<"$2" && test -f "$3/MARCA" && test -f "$4" && test -f "$5"' \
+  _ "$rc" "$salida" "$LIVE_BASE" "$UNIT" "$DESK_APPS"
+
+# Sin rutas.sh junto a los scripts, ni el instalador ni el lanzador siguen: no validan perfiles a ciegas ni borran nada.
+mkdir -p "$TMP/sin-rutas/scripts/launcher" && cp "$REPO/scripts/launcher/instalar.sh" "$REPO/scripts/launcher/multichatgateway.sh" "$TMP/sin-rutas/scripts/launcher/"
+salida="$(env "${ENTORNO[@]}" bash "$TMP/sin-rutas/scripts/launcher/instalar.sh" --desinstalar --borrar-datos </dev/null 2>&1)"; rc=$?
+check "sin rutas.sh el instalador se niega y no borra nada" \
+  bash -c 'test "$1" -ne 0 && grep -q "falta rutas.sh" <<<"$2" && test -f "$3/MARCA"' _ "$rc" "$salida" "$LIVE_BASE"
+salida="$(env "${ENTORNO[@]}" bash "$TMP/sin-rutas/scripts/launcher/multichatgateway.sh" --perfil "$PA" --dry-run 2>&1)"; rc=$?
+check "sin rutas.sh el lanzador se niega (no valida el perfil a ciegas)" \
+  bash -c 'test "$1" -ne 0 && grep -q "falta rutas.sh" <<<"$2"' _ "$rc" "$salida"
+
 echo
 echo "Resultado: $PASS pasan, $FAIL fallan."
 (( FAIL == 0 ))

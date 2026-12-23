@@ -180,6 +180,8 @@ export async function simularApagon(escenario: EscenarioApagon): Promise<Informe
       state: "partial",
       motivo: null,
       messagesImported: 0,
+      waConversationTs: null,
+      huecosNoVerificables: null,
     });
   }
   let conectado = true;

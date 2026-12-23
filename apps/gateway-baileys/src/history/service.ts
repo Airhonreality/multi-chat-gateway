@@ -23,6 +23,8 @@ import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
 import { sha256Hex, uploadMedia, type ObjectUploader, type UploadResult } from "./media";
+import { estadoPorCompletitud } from "./completitud";
+import { verificacionDeHuecos } from "./huecos";
 import { HistoryStore, tieneAnclaValida, type ChatKind, type ChatRow, type QueueItem, type QueueKind } from "./store";
 import { emparejarPeticiones, type BloqueOnDemand } from "./emparejamiento";
 import { nombresDeMensajes, observacionDeMensaje, type ContactName } from "./contact-names";
@@ -591,6 +593,12 @@ export class HistoryService {
       const estado = estadoDeChat(chat, completo);
       return estado ? [estado] : [];
     });
+    // Actividad de WhatsApp por chat (R5): se guarda local en segundos y se revisa si hay hueco.
+    for (const estado of estados) {
+      if (typeof estado.waConversationAt !== "number") continue;
+      this.store.setWaConversationTs(estado.chatJid, Math.floor(estado.waConversationAt / 1000));
+      this.revisarHuecos(estado.chatJid);
+    }
     if (estados.length === 0) return;
     this.waChatStates.add(estados);
     this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
@@ -714,14 +722,28 @@ export class HistoryService {
     }
   }
 
+  /** Mensaje propio en tiempo real: sube el mensaje más reciente conocido del chat (R5), sin tocar el cursor (D50). */
+  private avanzarMasRecienteSinCursor(message: WAMessage): void {
+    const result = mapWAMessage(message, this.mapContext("realtime"));
+    if (result.status === "skipped") return;
+    const seconds = messageSeconds(message);
+    if (seconds === null) return;
+    this.store.advanceNewest(result.event.chatJid, seconds);
+    this.revisarHuecos(result.event.chatJid);
+  }
+
   /**
    * Texto entrante en tiempo real. Su evento lo publica el núcleo por el flujo normal, así que aquí no se encola nada
    * de mensaje: solo su clave ancla el chat (cursor del backfill) y arranca su backfill si no tiene historial.
    */
   anchorRealtime(message: WAMessage): void {
     if (!this.deps.config.enabled) return;
-    // Solo un mensaje recibido ancla por esta vía: el propio no es ancla válida (D50) y no mueve el cursor aquí.
-    if (message.key.fromMe) return;
+    // Solo un mensaje recibido ancla por esta vía: el propio no es ancla válida (D50) y no mueve el cursor aquí. Sí cuenta
+    // como mensaje conocido del chat para la regla de huecos (R5): sin él, un chat escrito desde el teléfono daría un hueco falso.
+    if (message.key.fromMe) {
+      this.avanzarMasRecienteSinCursor(message);
+      return;
+    }
     this.observarRecibido(message);
     const result = mapWAMessage(message, this.mapContext("realtime"));
     if (result.status === "skipped") return;
@@ -793,6 +815,7 @@ export class HistoryService {
       this.store.advanceCursor(jid, keyJson, seconds);
       this.enqueueBackfillIfPending(jid, !key.fromMe);
       this.store.advanceNewest(jid, seconds);
+      this.revisarHuecos(jid);
     }
   }
 
@@ -1123,6 +1146,23 @@ export class HistoryService {
   private markChatState(jid: string, state: "complete" | "partial" | "pendiente_de_red", motivo: string | null = null): void {
     this.store.setChatState(jid, state, motivo);
     this.chatStateOutbox.set(jid, estadoDelNucleo(state));
+    // Un backfill que termina completo no da por bueno un chat cuya actividad en WhatsApp supera su último mensaje (R5).
+    if (state === "complete") this.revisarHuecos(jid);
+  }
+
+  /**
+   * Revisión de huecos de un chat (R5, D129). Guarda el motivo de no verificable y aplica el estado que da la regla de
+   * huecos.ts: un hueco pasa a partial con su causa, y un chat cuyo hueco ya se recuperó vuelve a complete. No cambia
+   * mensajes ni chats sin historial antiguo completo.
+   */
+  private revisarHuecos(jid: string): void {
+    const chat = this.store.getChat(jid);
+    if (!chat) return;
+    const noVerificable = verificacionDeHuecos(chat);
+    if (noVerificable !== chat.huecosNoVerificables) this.store.setHuecosNoVerificables(jid, noVerificable);
+    const decision = estadoPorCompletitud(chat, this.store.tieneIncidenciaHora(jid));
+    if (decision === null || (decision.state === chat.state && decision.motivo === chat.motivo)) return;
+    this.marcarRecuperacion(jid, decision.state, decision.motivo);
   }
 
   /**

@@ -36,7 +36,8 @@ import { emparejarPeticiones, type BloqueOnDemand } from "./emparejamiento";
 import { messageSeconds } from "./mapper";
 import type { ChatRow } from "./store";
 import { maskJid } from "./identity";
-import { estadoPorCompletitud, tieneTrafico, type MotivoRecuperacion } from "./completitud";
+import { estadoPorCompletitud, hayHuecoDetectado, tieneTrafico, type MotivoRecuperacion } from "./completitud";
+import { MOTIVO_HUECO_SIN_RECUPERAR } from "./huecos";
 
 export { MOTIVOS_RECUPERACION, type MotivoRecuperacion } from "./completitud";
 
@@ -125,7 +126,7 @@ export interface PuertosRecuperacion {
  * Resultado de recuperar un chat: "ok" (chat complete), "tramo_cerrado" (tramo reciente cerrado, pero el backfill antiguo no
  * estaba completo: el chat no sube), un motivo, o "sin_cambios" si la base y el gateway no tienen nada del chat.
  */
-export type ResultadoChat = "ok" | "tramo_cerrado" | MotivoRecuperacion | "sin_cambios";
+export type ResultadoChat = "ok" | "tramo_cerrado" | MotivoRecuperacion | typeof MOTIVO_HUECO_SIN_RECUPERAR | "sin_cambios";
 
 interface AnclaInferior {
   providerMessageId: string;
@@ -384,6 +385,13 @@ export class Recuperacion {
     if (this.puertos.tieneIncidenciaHora(jid)) {
       this.puertos.marcar(jid, "partial", "hora_invalida");
       return "hora_invalida";
+    }
+    // R5: la recuperación ha podido subir el mensaje más reciente conocido; si WhatsApp aún conoce actividad posterior, el
+    // tramo no cierra y el chat queda parcial con su causa.
+    const fresco = this.puertos.chat(jid) ?? chat;
+    if (hayHuecoDetectado(fresco)) {
+      this.puertos.marcar(jid, "partial", MOTIVO_HUECO_SIN_RECUPERAR);
+      return MOTIVO_HUECO_SIN_RECUPERAR;
     }
     this.puertos.marcar(jid, "complete", "completo_segun_whatsapp");
     return "ok";

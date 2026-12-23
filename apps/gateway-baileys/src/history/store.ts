@@ -66,6 +66,10 @@ export interface ChatRow {
    * apagón no lo cambia, así que cerrar el tramo reciente no puede dar por completo un chat cuyo historial antiguo es parcial.
    */
   completoBackfill: boolean;
+  /** Actividad del chat según WhatsApp (conversationTimestamp), en segundos (R5). Null si WhatsApp no la ha informado. */
+  waConversationTs: number | null;
+  /** Motivo por el que la regla de huecos no puede verificar el chat (R5). Null si verifica o no aplica. */
+  huecosNoVerificables: string | null;
   state: ChatState;
   /** Motivo de un estado que no es pending ni importing (§2.1), y de complete (completo_segun_whatsapp). Null si no hay. */
   motivo: string | null;
@@ -122,6 +126,8 @@ function definicionChats(nombre: string): string {
   ancla_superior_key TEXT,
   ancla_superior_ts INTEGER,
   completo_backfill INTEGER NOT NULL DEFAULT 0,
+  wa_conversation_ts INTEGER,
+  huecos_no_verificables TEXT,
   CHECK (state IN ('pending', 'importing', 'complete') OR motivo IS NOT NULL)
 );`;
 }
@@ -230,6 +236,9 @@ function toChat(row: Row): ChatRow {
     anclaSuperiorKey: row.ancla_superior_key === null || row.ancla_superior_key === undefined ? null : String(row.ancla_superior_key),
     anclaSuperiorTs: row.ancla_superior_ts === null || row.ancla_superior_ts === undefined ? null : Number(row.ancla_superior_ts),
     completoBackfill: Number(row.completo_backfill ?? 0) === 1,
+    waConversationTs: row.wa_conversation_ts === null || row.wa_conversation_ts === undefined ? null : Number(row.wa_conversation_ts),
+    huecosNoVerificables:
+      row.huecos_no_verificables === null || row.huecos_no_verificables === undefined ? null : String(row.huecos_no_verificables),
   };
 }
 
@@ -447,6 +456,9 @@ export class HistoryStore {
     if (!columnas("history_chats").includes("display_name_marca")) this.db.exec("ALTER TABLE history_chats ADD COLUMN display_name_marca INTEGER");
     if (!columnas("history_names").includes("rango")) this.db.exec("ALTER TABLE history_names ADD COLUMN rango INTEGER");
     if (!columnas("history_names").includes("marca")) this.db.exec("ALTER TABLE history_names ADD COLUMN marca INTEGER");
+    // R5: actividad del chat según WhatsApp y motivo de no verificable. Aditivo: las filas anteriores quedan a NULL.
+    if (!columnas("history_chats").includes("wa_conversation_ts")) this.db.exec("ALTER TABLE history_chats ADD COLUMN wa_conversation_ts INTEGER");
+    if (!columnas("history_chats").includes("huecos_no_verificables")) this.db.exec("ALTER TABLE history_chats ADD COLUMN huecos_no_verificables TEXT");
   }
 
   /**
@@ -514,6 +526,8 @@ export class HistoryStore {
         completoBackfill: chat.completoBackfill,
         anclaSuperiorKey: chat.anclaSuperiorKey,
         anclaSuperiorTs: chat.anclaSuperiorTs,
+        waConversationTs: chat.waConversationTs,
+        newestTs: chat.newestTs,
       };
       const nuevo = decidirRecalculoCompletitud(datos, this.tieneIncidenciaHora(chat.jid));
       if (nuevo.state === chat.state && nuevo.motivo === chat.motivo) continue;
@@ -1239,6 +1253,19 @@ export class HistoryStore {
     }
     if (!mueve) return;
     this.db.prepare("UPDATE history_chats SET oldest_key = ?, oldest_ts = ? WHERE jid = ?").run(keyJson, ts, jid);
+  }
+
+  /**
+   * Guarda la actividad del chat según WhatsApp (segundos, R5). Solo toca chats que ya tienen fila: el backfill crea las
+   * filas. Un chat sin fila no tiene historial que verificar, así que no pierde nada relevante.
+   */
+  setWaConversationTs(jid: string, ts: number | null): void {
+    this.db.prepare("UPDATE history_chats SET wa_conversation_ts = ? WHERE jid = ?").run(ts, jid);
+  }
+
+  /** Guarda el motivo de no verificable de la regla de huecos (R5). Null si el chat se verifica o no aplica. */
+  setHuecosNoVerificables(jid: string, motivo: string | null): void {
+    this.db.prepare("UPDATE history_chats SET huecos_no_verificables = ? WHERE jid = ?").run(motivo, jid);
   }
 
   /**

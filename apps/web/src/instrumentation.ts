@@ -22,6 +22,9 @@ export async function register(): Promise<void> {
 /** Errores de peticiones no capturados por las rutas. Sin reporte activo, no hace nada. */
 export async function onRequestError(error: unknown, request: { path?: string; method?: string }): Promise<void> {
   if (process.env.NEXT_RUNTIME === "edge") return;
+  // El cliente (p. ej. el gateway) cerró la conexión a mitad: no es un fallo de la aplicación.
+  const { esCancelacionDelCliente } = await import("@/lib/log/cancelacion-cliente");
+  if (esCancelacionDelCliente(error)) return;
   const { getErrorReporter } = await import("@/lib/log/error-reporting");
   // Solo la ruta: el query string puede llevar tokens.
   getErrorReporter().captureException(error, { path: request.path?.split("?")[0], method: request.method });

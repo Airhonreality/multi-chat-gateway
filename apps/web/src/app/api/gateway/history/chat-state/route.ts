@@ -6,7 +6,8 @@ import {
 } from "@agency/contracts";
 import { authenticateGateway, gatewayAuthErrorResponse, type GatewayAuthContext } from "@/lib/gateway-auth";
 import { getRuntime, isLiveContainer } from "@/lib/runtime";
-import { historyError } from "@/lib/history/responses";
+import { historyError, HISTORY_NOT_WIRED } from "@/lib/history/responses";
+import { historyPortsOf } from "@/lib/history/ports";
 import { logger } from "@/lib/log/logger";
 
 const PATH = "/api/gateway/history/chat-state";
@@ -19,8 +20,8 @@ const PATH = "/api/gateway/history/chat-state";
  *  - Lote (`{ chats: [{ chatJid, state }, ...] }`, hasta HISTORY_CHAT_STATE_BATCH_MAX). Respuesta: `{ results }`, un
  *    resultado por chat, en el mismo orden, con `updated` y `motivo` cuando el chat no tiene conversación.
  * El chat no tiene conversación en el canal si nunca llegó un mensaje suyo: no es un error. Un @lid se resuelve por su
- * alias, como en la ingesta. Un lote se aplica en una sola transacción. Autenticación HMAC del gateway. Usa el
- * repositorio directamente (`historyRepo`): el puerto `HistoryPorts` aún no expone esta operación.
+ * alias, como en la ingesta. Un lote se aplica en una sola transacción. Autenticación HMAC del gateway. Escribe por el
+ * puerto `HistoryPorts.setChatStates`, para que la huella del cableado cubra la operación (ver wiring.ts).
  */
 export async function POST(request: Request): Promise<Response> {
   let auth: GatewayAuthContext;
@@ -35,6 +36,8 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   if (!auth.channelId) return historyError(409, "GATEWAY_NOT_LINKED", "El gateway no está vinculado a un canal.");
+  const ports = historyPortsOf(auth.container);
+  if (!ports) return HISTORY_NOT_WIRED();
 
   let json: unknown;
   try {
@@ -47,7 +50,7 @@ export async function POST(request: Request): Promise<Response> {
     const lote = HistoryChatStateBatchRequest.safeParse(json);
     if (!lote.success) return historyError(400, "BAD_REQUEST", lote.error.issues.map((i) => i.message).join("; "));
     try {
-      const resultados = await auth.container.historyRepo.setHistoryStatesByChatJid(auth.organizationId, auth.channelId, lote.data.chats);
+      const resultados = await ports.setChatStates({ organizationId: auth.organizationId, channelId: auth.channelId, states: lote.data.chats });
       const sinConversacion = resultados.filter((r) => !r.updated).length;
       if (sinConversacion > 0) {
         // Un chat sin conversación no es error: queda contado, sin un aviso por chat.
@@ -68,12 +71,12 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    const updated = await auth.container.historyRepo.setHistoryStateByChatJid(
-      auth.organizationId,
-      auth.channelId,
-      parsed.data.chatJid,
-      parsed.data.state,
-    );
+    const [resultado] = await ports.setChatStates({
+      organizationId: auth.organizationId,
+      channelId: auth.channelId,
+      states: [{ chatJid: parsed.data.chatJid, state: parsed.data.state }],
+    });
+    const updated = resultado?.updated ?? false;
     if (!updated) {
       // El núcleo no puede aplicar el estado sin conversación: queda con causa, no en silencio.
       logger.warn("history.gateway.chat_state_sin_conversacion", { gatewayId: auth.gatewayId });

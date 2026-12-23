@@ -1,3 +1,4 @@
+import type { HistoryImportStateValue } from "@agency/db";
 import type {
   HistoryAnchor,
   HistoryChatState,
@@ -75,6 +76,16 @@ export interface HistoryPorts {
     channelId: string;
     state: HistoryChatState;
   }): Promise<HistoryChatStateResult>;
+
+  /**
+   * Estado de importación (`historyState`) de varios chats del gateway, en una sola transacción. Devuelve `updated` por
+   * chat, en el mismo orden: false si el chat aún no tiene conversación en el canal (no es un error).
+   */
+  setChatStates(input: {
+    organizationId: string;
+    channelId: string;
+    states: ReadonlyArray<{ chatJid: string; state: HistoryImportStateValue }>;
+  }): Promise<Array<{ chatJid: string; updated: boolean }>>;
 
   /**
    * Cierre de un lote de historial (etapa g, D97): reordena cada conversación que tocó el lote, una vez por chat.

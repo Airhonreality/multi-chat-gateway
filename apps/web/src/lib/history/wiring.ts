@@ -11,7 +11,7 @@ import {
   type Clock,
 } from "@agency/core";
 import type { HistoryProgress } from "@agency/contracts";
-import type { LiveContainer } from "@agency/db";
+import { createHistoryRepository, type LiveContainer } from "@agency/db";
 import { esEstadoWhatsapp } from "@/lib/estados-whatsapp";
 import { logger } from "@/lib/log/logger";
 import type { MediaStorageAdapter } from "@agency/media-storage";
@@ -89,6 +89,10 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
   const now = (): Date => (clock ?? container.clock).now();
   const deps = { media: storage, mediaObjects: container.mediaObjects };
   const importState = container.historyImport;
+  // Repositorio propio de la fábrica, no `container.historyRepo`: un contenedor que arrancó con otra versión del código
+  // conserva el repositorio de entonces (sin los métodos nuevos) y el lote de estados respondía 503 (TypeError). Así la
+  // huella del cableado (HISTORY_WIRING_ID) cubre también esta operación.
+  const historyRepo = createHistoryRepository(container.client.db, { clock: container.clock, ids: container.ids });
 
   return {
     async planMediaUpload({ organizationId, request }) {
@@ -168,6 +172,10 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       } catch {
         return false;
       }
+    },
+
+    async setChatStates({ organizationId, channelId, states }) {
+      return historyRepo.setHistoryStatesByChatJid(organizationId, channelId, states);
     },
 
     async verifyChats({ organizationId, channelId, chats }) {

@@ -57,7 +57,10 @@ esac
 EOF
 chmod +x "$TMP/bin/pnpm" "$TMP/bin/systemctl"
 
-ENTORNO=(HOME="$TMP/home" XDG_STATE_HOME="$TMP/state" MCG_INSTALL_PREFIX="$TMP/prefix"
+# Aislamiento: ninguna variable del usuario puede redirigir la base o la sesión a datos reales.
+DATOS_XDG="$TMP/datos"
+ENTORNO=(-u MCG_DATA_DIR -u MCG_PERFIL -u MCG_GATEWAY_DATA_DIR
+  HOME="$TMP/home" XDG_STATE_HOME="$TMP/state" XDG_DATA_HOME="$DATOS_XDG" MCG_INSTALL_PREFIX="$TMP/prefix"
   MCG_SYSTEMCTL="$TMP/bin/systemctl" MCG_NO_NOTIFY=1 MCG_NO_BROWSER=1 MCG_NO_WAIT=1
   PATH="$TMP/bin:/usr/bin:/bin:/usr/local/bin")
 instalar() { env "${ENTORNO[@]}" bash "$REPO/scripts/launcher/instalar.sh" "$@"; }
@@ -66,7 +69,7 @@ UNIT="$TMP/prefix/.config/systemd/user/multichatgateway-gateway.service"
 DESK_APPS="$TMP/prefix/.local/share/applications/multichatgateway.desktop"
 DESK_ESC="$TMP/prefix/Desktop/multichatgateway.desktop"
 ENV_LOCAL="$REPO/apps/web/.env.local"
-PGLITE="$REPO/.pglite-data"
+PGLITE="$DATOS_XDG/multichatgateway/pglite"
 GW_DATA="$REPO/apps/gateway-baileys/data"
 
 echo "== Sintaxis =="

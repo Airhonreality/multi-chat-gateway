@@ -87,7 +87,11 @@ escritorio). Antes de crearlo, el instalador ejecuta `--perfil DIR --dry-run`: s
 nada. Ojo: el instalador escribe `Path` y `Exec` con el lanzador de **la copia del repo desde la que se ejecuta**.
 Un icono de perfil debe instalarse desde un worktree (no desde el repo vivo), o el lanzador lo rechazará.
 
-`instalar.sh --desinstalar` quita solo el icono principal; los iconos de perfil se quitan con el comando de arriba.
+`instalar.sh --desinstalar` quita solo el servicio y el icono principal, y no toca ningún perfil. Para desinstalar un
+perfil: `MCG_PERFIL=DIR bash scripts/launcher/instalar.sh --desinstalar` (o `--perfil DIR`). Quita su icono y, con
+`--borrar-datos` y la confirmación `BORRAR`, su base, su sesión y su estado. No toca el servicio, los iconos, la base ni la
+sesión de uso diario, ni los de otro perfil. Si las carpetas del perfil se solapan con las de uso diario, se niega y no
+borra nada. Lo comprueba la prueba «Desinstalar un perfil» de `scripts/launcher/pruebas-instalador.sh`.
 
 ## Cómo se prueba
 

@@ -25,7 +25,10 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 GW_DIR="$ROOT/apps/gateway-baileys"
 RUNNER="$SCRIPT_DIR/gateway-servicio.sh"
-DATA_DIR="${MCG_GATEWAY_DATA_DIR:-$GW_DIR/data}"
+# Carpeta de datos del gateway: la de rutas.sh (MCG_GATEWAY_DATA_DIR si está definida; si no, la del repositorio).
+# shellcheck source=rutas.sh
+source "$SCRIPT_DIR/rutas.sh" || { echo "ERROR: falta rutas.sh junto a install-gateway-service.sh." >&2; exit 1; }
+fijar_rutas_datos "$ROOT" ""
 BASE="${MCG_INSTALL_PREFIX:-$HOME}"
 UNIT_DIR="$BASE/.config/systemd/user"
 UNIT="$UNIT_DIR/$SERVICE_NAME"
@@ -81,7 +84,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 Environment="PATH=$(esc "$path_servicio")"
-Environment="GATEWAY_DATA_DIR=$(esc "$DATA_DIR")"
+Environment="GATEWAY_DATA_DIR=$(esc "$GATEWAY_DATA_DIR")"
 Environment="APP_URL=$(esc "$APP_URL_UNIDAD")"
 WorkingDirectory=$(esc "$GW_DIR")
 ExecStart=/bin/bash "$(esc "$RUNNER")"

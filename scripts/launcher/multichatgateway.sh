@@ -17,6 +17,9 @@ umask 077
 export PATH="$HOME/.local/bin:$HOME/.local/share/pnpm:/usr/local/bin:$PATH"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Sin rutas.sh no hay validación de perfiles ni rutas: se niega a seguir antes que arrancar a ciegas.
+# shellcheck source=rutas.sh
+source "$SCRIPT_DIR/rutas.sh" || { echo "ERROR: falta rutas.sh junto a multichatgateway.sh. No se arranca." >&2; exit 1; }
 SERVICIO_GATEWAY="multichatgateway-gateway.service"
 # Puertos del stack de uso diario (app, gateway y el Chromium de depuración 9223). Un perfil de prueba no los puede usar.
 PUERTOS_VIVOS="8080 50298 9223"
@@ -84,51 +87,9 @@ rechazar_configuracion() {
 }
 
 # ---------------------------------------------------------------- rutas y perfil
-ruta_real() { realpath -m -- "$1" 2>/dev/null || printf '%s\n' "$1"; }
-
-# Ruta absoluta y normalizada a partir de lo que escribió el usuario (admite ~ y rutas relativas).
-ruta_absoluta() {
-  local r="$1"
-  case "$r" in
-    "~") r="$HOME" ;;
-    "~/"*) r="$HOME/${r#"~/"}" ;;
-  esac
-  case "$r" in
-    /*) ;;
-    *) r="$PWD/$r" ;;
-  esac
-  ruta_real "$r"
-}
-
-# Sí si las dos rutas absolutas (ya reales) son la misma, o una está dentro de la otra.
-solapan() {
-  [[ "$1" == "$2" || "$1" == "$2"/* || "$2" == "$1"/* ]]
-}
-
+# Rutas de datos, normalización de la carpeta del perfil y reglas de seguridad: en rutas.sh (fuente única, también
+# la usan instalar.sh e install-gateway-service.sh).
 puerto_valido() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
-
-# Repositorio del stack de uso diario: el repositorio principal del que cuelga este lanzador (su carpeta común de git).
-# Un git worktree apunta al mismo repositorio principal. Vacío si esta copia del lanzador no está en un repositorio git.
-calcular_repo_vivo() {
-  local comun
-  REPO_VIVO=""
-  comun="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  [[ -n "$comun" ]] && REPO_VIVO="$(ruta_real "$(dirname -- "$comun")")"
-  return 0
-}
-
-# Rutas del stack de uso diario que un perfil no puede tocar: la base, el estado, el runtime, las capturas y los
-# datos y el .env.local del repositorio vivo. Se listan ya resueltas.
-rutas_vivas() {
-  local datos="${XDG_DATA_HOME:-$HOME/.local/share}" estado="${XDG_STATE_HOME:-$HOME/.local/state}" ruta
-  for ruta in "$datos/multichatgateway/pglite" "$estado/multichatgateway" "$HOME/.cache/mcg-run" \
-    "$HOME/.local/share/multi_chat_gateway/captures" "$HOME/.cache/mcg-backups/captures"; do
-    ruta_real "$ruta"
-  done
-  if [[ -n "$REPO_VIVO" ]]; then
-    printf '%s\n' "$REPO_VIVO/apps/gateway-baileys/data" "$REPO_VIVO/apps/web/.env.local"
-  fi
-}
 
 # perfil.env: solo MCG_APP_PORT y MCG_GATEWAY_PORT. Se lee línea a línea, nunca se ejecuta.
 leer_perfil_env() {
@@ -168,34 +129,17 @@ resolver_rutas() {
   GW_PORT="${MCG_GATEWAY_PORT:-${PERFIL_GW_PORT:-$gw_defecto}}"
   APP_URL="http://localhost:${APP_PORT}"
   APP_HOME="$APP_URL/"
-  if [[ -n "$PERFIL" ]]; then
-    DATA_DIR="$PERFIL/pglite"
-    STATE_DIR="$PERFIL/state"
-    RUN_DIR="$PERFIL/run"
-    GATEWAY_DATA_DIR="$PERFIL/gateway-data"
-    CAPTURE_DIR="$PERFIL/captures"
-    CAPTURE_COLD_DIR="$PERFIL/captures-cold"
-    WEB_ENV="$PERFIL/secretos.env"
-  else
-    DATA_DIR="${MCG_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/multichatgateway/pglite}"
-    STATE_DIR="${MCG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/multichatgateway}"
-    RUN_DIR="${MCG_RUN_DIR:-$HOME/.cache/mcg-run}"
-    GATEWAY_DATA_DIR="${MCG_GATEWAY_DATA_DIR:-$ROOT/apps/gateway-baileys/data}"
-    CAPTURE_DIR="${MCG_CAPTURE_DIR:-$HOME/.local/share/multi_chat_gateway/captures}"
-    CAPTURE_COLD_DIR="${MCG_CAPTURE_COLD_DIR:-$HOME/.cache/mcg-backups/captures}"
-    WEB_ENV="$WEB/.env.local"
-  fi
+  fijar_rutas_datos "$ROOT" "$PERFIL"
   LOG_FILE="$STATE_DIR/app.log"
   PID_FILE="$STATE_DIR/app.pid"
   LOCK_FILE="$STATE_DIR/launcher.lock"
-  calcular_repo_vivo
+  REPO_VIVO="$(repo_vivo_de "$SCRIPT_DIR")"
 }
 
 # Comprueba la configuración resuelta. Sin perfil: solo puertos válidos y distintos. Con perfil: además, que no toque
 # el stack vivo (puertos, rutas, árbol de código, .env.local). Deja los motivos en MOTIVOS; no escribe nada.
 validar_perfil() {
-  local ok_app=0 ok_gw=0 p d v real_d
-  local -a vivas=() derivadas=()
+  local ok_app=0 ok_gw=0 p motivo
   if puerto_valido "$APP_PORT"; then ok_app=1; else MOTIVOS+=("MCG_APP_PORT no es un puerto válido (de 1 a 65535)."); fi
   if puerto_valido "$GW_PORT"; then ok_gw=1; else MOTIVOS+=("MCG_GATEWAY_PORT no es un puerto válido (de 1 a 65535)."); fi
   if (( ok_app && ok_gw )) && (( 10#$APP_PORT == 10#$GW_PORT )); then
@@ -203,27 +147,13 @@ validar_perfil() {
   fi
   [[ -z "$PERFIL" ]] && return 0
 
-  case "$PERFIL" in
-    / | "$HOME")
-      MOTIVOS+=("El perfil no puede ser la raíz del disco ni tu carpeta personal.")
-      return 0
-      ;;
-  esac
+  # Raíz, carpeta personal y solapes con el stack vivo: la misma regla que usa instalar.sh (rutas.sh).
+  while IFS= read -r motivo; do
+    [[ -n "$motivo" ]] && MOTIVOS+=("$motivo")
+  done < <(motivos_perfil_vivo "$ROOT" "$SCRIPT_DIR" "$PERFIL")
   for p in $PUERTOS_VIVOS; do
     if (( ok_app )) && (( 10#$APP_PORT == p )); then MOTIVOS+=("MCG_APP_PORT $APP_PORT es un puerto del stack vivo ($p)."); fi
     if (( ok_gw )) && (( 10#$GW_PORT == p )); then MOTIVOS+=("MCG_GATEWAY_PORT $GW_PORT es un puerto del stack vivo ($p)."); fi
-  done
-
-  mapfile -t vivas < <(rutas_vivas)
-  derivadas=("$PERFIL" "$DATA_DIR" "$STATE_DIR" "$RUN_DIR" "$GATEWAY_DATA_DIR" "$CAPTURE_DIR" "$CAPTURE_COLD_DIR" "$WEB_ENV")
-  for d in "${derivadas[@]}"; do
-    real_d="$(ruta_real "$d")"
-    for v in "${vivas[@]}"; do
-      if solapan "$real_d" "$v"; then
-        MOTIVOS+=("La carpeta del perfil ($real_d) se solapa con una ruta del stack vivo ($v).")
-        break
-      fi
-    done
   done
 
   # El perfil necesita su propio árbol de código: dos "next dev" sobre la misma carpeta se pisan (.next).

@@ -22,7 +22,7 @@ check() { local desc="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else
 # ---------------------------------------------------------------- repositorio falso
 mkdir -p "$REPO/scripts/launcher" "$REPO/apps/web/node_modules" "$REPO/node_modules" \
   "$REPO/apps/gateway-baileys/node_modules/.bin" "$TMP/home" "$TMP/state" "$TMP/prefix/Desktop" "$TMP/bin"
-for f in instalar.sh multichatgateway.sh install-desktop.sh install-gateway-service.sh gateway-servicio.sh multichatgateway.desktop; do
+for f in instalar.sh multichatgateway.sh rutas.sh install-desktop.sh install-gateway-service.sh gateway-servicio.sh multichatgateway.desktop; do
   cp -- "$SRC/$f" "$REPO/scripts/launcher/$f"
 done
 

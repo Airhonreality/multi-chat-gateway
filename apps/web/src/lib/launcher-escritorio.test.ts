@@ -12,7 +12,8 @@ import { afterEach, describe, expect, it } from "vitest";
    apuntando a una carpeta de prueba: no se toca tu menú de aplicaciones ni tu escritorio. */
 
 const REPO_SCRIPTS = resolve(fileURLToPath(new URL("../../../../scripts/launcher/", import.meta.url)));
-const FICHEROS = ["install-desktop.sh", "multichatgateway.sh", "multichatgateway.desktop"];
+// rutas.sh es la fuente de las rutas del lanzador: el lanzador copiado no arranca sin él.
+const FICHEROS = ["install-desktop.sh", "multichatgateway.sh", "rutas.sh", "multichatgateway.desktop"];
 const WORK = join(homedir(), ".cache", "mcg-work");
 const cajas: string[] = [];
 

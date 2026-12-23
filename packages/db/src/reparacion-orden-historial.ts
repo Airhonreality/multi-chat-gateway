@@ -26,6 +26,32 @@ export interface InformeReparacionOrden {
   despues: InvariantesHistorial;
 }
 
+/**
+ * Línea de registro de uso de la reparación de orden (excepción de emergencia de R6, ver la prueba de escrituras
+ * externas). Es JSON de una línea para el log del operador: fecha, base, si se aplicó y el alcance. No contiene datos de
+ * mensajes ni identificadores de chat.
+ */
+export function lineaAuditoriaReparacion(
+  informe: Pick<InformeReparacionOrden, "dryRun" | "reparacion">,
+  contexto: { fecha: Date; base: string; organizationId?: string },
+): string {
+  const suma = (campo: "mensajesRenumerados" | "occurredAtRellenados" | "lastSeqCorregidos" | "lastMessageAtCorregidos" | "fallidos") =>
+    informe.reparacion.reduce((total, r) => total + r[campo], 0);
+  return JSON.stringify({
+    evento: "reparar-orden.uso",
+    fecha: contexto.fecha.toISOString(),
+    base: contexto.base,
+    aplicado: !informe.dryRun,
+    alcance: contexto.organizationId ? "una organización" : "todas las organizaciones",
+    organizaciones: informe.reparacion.length,
+    mensajesRenumerados: suma("mensajesRenumerados"),
+    occurredAtRellenados: suma("occurredAtRellenados"),
+    lastSeqCorregidos: suma("lastSeqCorregidos"),
+    lastMessageAtCorregidos: suma("lastMessageAtCorregidos"),
+    fallidos: suma("fallidos"),
+  });
+}
+
 export async function repararOrdenHistorialEnBase(
   client: DbClient,
   opciones: OpcionesReparacionOrden,

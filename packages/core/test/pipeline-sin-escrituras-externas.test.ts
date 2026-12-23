@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { escanearEscriturasExternas } from "./escrituras-externas";
 
 /* D9 (D49, §5) y unidad 6 de F3 de docs/diseno-pipeline.md: ningún script fuera del pipeline escribe en la base.
-   Las excepciones son las de la misión y cada una tiene su razón. El detector marca exactamente estas cinco. */
+   Las excepciones son las de la misión y cada una tiene su razón. El detector marca exactamente estas seis. */
 
 const RAIZ = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -16,6 +16,8 @@ const EXCEPCIONES: Readonly<Record<string, string>> = {
   "apps/web/scripts/launcher-bootstrap.ts": "arranque del lanzador: crea la organización en PGlite (D49)",
   "packages/db/scripts/migrate.ts": "migraciones (D39)",
   "packages/db/scripts/run-seed.ts": "seed de desarrollo (D39)",
+  "packages/db/scripts/reparar-orden.ts":
+    "reparación de emergencia del orden del historial (D106, D131, D135): importa la base, pero escribe solo por el caso de uso repararOrdenHistorial de core (R6); sin --aplicar no escribe y con --aplicar registra su uso",
 };
 
 describe("pipeline-sin-escrituras-externas", () => {

@@ -1,3 +1,7 @@
 /test-results/
 /playwright-report/
 /blob-report/
+
+# Generado por Next (next dev, build y typegen): su contenido depende del distDir y del comando,
+# así que no se versiona. tsc pasa sin él; next dev, build o typegen lo vuelven a generar.
+/next-env.d.ts

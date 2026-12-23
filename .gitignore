@@ -17,6 +17,8 @@ dist-ssr/
 
 # Next.js
 .next/
+# Directorios de compilación alternos (NEXT_DIST_DIR de verificaciones y sondas, p. ej. .next-b, .next-verify)
+.next-*/
 out/
 
 # Build outputs

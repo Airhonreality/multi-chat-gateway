@@ -215,6 +215,9 @@ const CHAT_STATE_FLUSH_MS = 1_000;
 const CHAT_STATE_RETRY_BASE_MS = 30_000;
 /** Lote máximo de estados de chat por petición (contrato HISTORY_CHAT_STATES_MAX). */
 const CHAT_STATE_BATCH_MAX = 100;
+/** Estados de chat de WhatsApp (H5) que sobreviven a un reinicio: pendientes de enviar y diferidos (sin conversación). */
+const CLAVE_ESTADOS_WA_PENDIENTES = "estados_wa_pendientes";
+const CLAVE_ESTADOS_WA_DIFERIDOS = "estados_wa_diferidos";
 const DEFAULT_SYNC_IDLE_MS = 30_000;
 const EARLY_ON_DEMAND_TTL_MS = 10 * 60_000;
 /** Intervalo del barrido de etapas del historial (D142): red de seguridad, no el camino normal. */
@@ -259,10 +262,13 @@ export class HistoryService {
   private readonly waChatStates = new EstadosDeChatPendientes();
   /**
    * Estados de chats que el núcleo aún no puede aplicar (sin conversación: `aplicado: false`). No son un error: se guardan
-   * aquí y vuelven a la cola cuando llega un mensaje del chat (liberarEstadosWaDiferidos). Se pierden si el gateway se
-   * reinicia; la siguiente sincronización de Baileys los vuelve a informar.
+   * aquí y vuelven a la cola cuando llega un mensaje del chat (liberarEstadosWaDiferidos). Se guardan en la base (ver
+   * persistirEstadosWa): Baileys no vuelve a informar de los chats al reconectar con la sincronización ya hecha, así que
+   * un reinicio no puede depender de ello.
    */
   private readonly waChatDiferidos = new Map<string, EstadoChatWa>();
+  /** Lote de estados de chat que se está enviando ahora: sigue contando como pendiente hasta que el núcleo responde. */
+  private waChatEnVuelo: EstadoChatWa[] = [];
   private waChatStateTimer: ReturnType<typeof setTimeout> | null = null;
   private waChatStateSending = false;
   /** Estados complete/partial pendientes de comunicar al núcleo (último estado por JID). Se vacía al enviarlos. Solo los que el núcleo conoce (DP13). */
@@ -301,6 +307,7 @@ export class HistoryService {
 
   constructor(private readonly deps: HistoryServiceDeps) {
     this.store = deps.store;
+    this.restaurarEstadosWa();
     this.now = deps.now ?? (() => Date.now());
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.random = deps.random ?? Math.random;
@@ -471,13 +478,16 @@ export class HistoryService {
 
   private async laneLoop(kinds: Lane, name: string, batch: number): Promise<void> {
     while (this.running) {
-      if (this.pause.paused) {
+      // D140: la pausa frena la importación de historial, no el tiempo real. Un carril de mensajes o medios sigue
+      // drenando lo que llegó en vivo; el de backfill se detiene del todo.
+      const soloTiempoReal = this.pause.paused;
+      if (soloTiempoReal && !kinds.some((kind) => kind !== "backfill_chat")) {
         await this.sleep(1_000);
         continue;
       }
       let outcome: Outcome;
       try {
-        outcome = await this.processBatch(kinds, batch);
+        outcome = await this.processBatch(kinds, batch, soloTiempoReal ? "realtime" : undefined);
       } catch (error) {
         // Un fallo inesperado (p. ej. base cerrada al apagar) no debe tumbar el proceso.
         this.deps.logger.error({ lane: name, error: errorMessage(error) }, "history.lane_error");
@@ -607,6 +617,7 @@ export class HistoryService {
     }
     if (estados.length === 0) return;
     this.waChatStates.add(estados);
+    this.persistirEstadosWa();
     this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
   }
 
@@ -637,6 +648,7 @@ export class HistoryService {
     const lote = this.waChatStates.take(CHAT_STATE_BATCH_MAX);
     if (lote.length === 0) return;
     this.waChatStateSending = true;
+    this.waChatEnVuelo = lote;
     try {
       const contexto = { organizationId: this.deps.organizationId, channelId: this.deps.channelId };
       const resultados = await this.deps.core.postWaChatStates(lote.map((estado) => comoContratoEstado(estado, contexto)));
@@ -654,6 +666,8 @@ export class HistoryService {
       this.scheduleWaChatState(siguienteMs - ahora);
     } finally {
       this.waChatStateSending = false;
+      this.waChatEnVuelo = [];
+      this.persistirEstadosWa();
     }
   }
 
@@ -668,6 +682,7 @@ export class HistoryService {
       this.waChatDiferidos.set(enviado.chatJid, { ...this.waChatDiferidos.get(enviado.chatJid), ...enviado });
       this.store.increment("chat_state_sin_conversacion");
     }
+    this.persistirEstadosWa();
   }
 
   /** Un mensaje del chat se aceptó: el núcleo ya tiene su conversación y sus estados diferidos vuelven a la cola. */
@@ -682,7 +697,42 @@ export class HistoryService {
       this.waChatStates.restore([estado]);
       liberado = true;
     }
-    if (liberado) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
+    if (liberado) {
+      this.persistirEstadosWa();
+      this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
+    }
+  }
+
+  /**
+   * Guarda en la base los estados de chat (H5) que aún no están en el núcleo: los pendientes, el lote en vuelo y los
+   * diferidos. Un fallo de la base no para la ingesta: queda un aviso y el estado sigue en memoria.
+   */
+  private persistirEstadosWa(): void {
+    try {
+      const pendientes = [...this.waChatEnVuelo, ...this.waChatStates.snapshot()];
+      this.store.setMeta(CLAVE_ESTADOS_WA_PENDIENTES, JSON.stringify(pendientes));
+      this.store.setMeta(CLAVE_ESTADOS_WA_DIFERIDOS, JSON.stringify([...this.waChatDiferidos.values()]));
+    } catch (error) {
+      this.deps.logger.warn({ error: errorMessage(error) }, "history.chat_state_persist_failed");
+    }
+  }
+
+  /** Al arrancar, recupera los estados de chat (H5) guardados antes de un reinicio. */
+  private restaurarEstadosWa(): void {
+    const leer = (clave: string): EstadoChatWa[] => {
+      const raw = this.store.getMeta(clave);
+      if (raw === null) return [];
+      try {
+        const lista = JSON.parse(raw) as unknown;
+        return Array.isArray(lista) ? (lista as EstadoChatWa[]) : [];
+      } catch {
+        return [];
+      }
+    };
+    const pendientes = leer(CLAVE_ESTADOS_WA_PENDIENTES);
+    if (pendientes.length > 0) this.waChatStates.add(pendientes);
+    for (const estado of leer(CLAVE_ESTADOS_WA_DIFERIDOS)) this.waChatDiferidos.set(estado.chatJid, estado);
+    if (this.waChatStates.size > 0) this.scheduleWaChatState(CHAT_STATE_FLUSH_MS);
   }
 
   /** Mensaje en tiempo real que no es texto entrante (salientes y medios). */
@@ -1694,11 +1744,11 @@ export class HistoryService {
    * Reclama hasta `size` elementos vencidos de los tipos indicados y los procesa a la vez. Un lote de
    * mensajes deja que el CoreClient los envíe en un solo lote HTTP.
    */
-  async processBatch(kinds: Lane, size: number): Promise<Outcome> {
+  async processBatch(kinds: Lane, size: number, origen?: "realtime"): Promise<Outcome> {
     const now = this.now();
     const items: QueueItem[] = [];
     for (let i = 0; i < size; i += 1) {
-      const item = this.store.claim(kinds, now);
+      const item = this.store.claim(kinds, now, origen);
       if (!item) break;
       items.push(item);
     }

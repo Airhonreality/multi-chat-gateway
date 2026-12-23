@@ -127,6 +127,11 @@ export class EstadosDeChatPendientes {
     return lote;
   }
 
+  /** Copia de los estados pendientes (sin sacarlos de la cola): para guardarlos y sobrevivir a un reinicio. */
+  snapshot(): EstadoChatWa[] {
+    return [...this.porChat].map(([chatJid, campos]) => ({ chatJid, ...campos }));
+  }
+
   /** Devuelve estados que no se pudieron enviar. Un campo que llegó después gana sobre el devuelto. */
   restore(estados: readonly EstadoChatWa[]): void {
     for (const estado of estados) {

@@ -622,7 +622,7 @@ describe("HistoryService: errores, reintentos y límites", () => {
 });
 
 describe("HistoryService: lanes en marcha", () => {
-  it("con start(), los lanes procesan la cola; la pausa la detiene y reanudar la retoma", async () => {
+  it("con start(), los lanes procesan la cola; la pausa frena la importación y reanudar la retoma", async () => {
     const h = makeHarness({ realSleep: true });
     h.service.start();
     try {
@@ -630,14 +630,17 @@ describe("HistoryService: lanes en marcha", () => {
       await waitFor(() => h.core.posted.length === 1);
       expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["L1"]);
 
+      // D140: con la importación pausada, el tiempo real sigue llegando a la base; el historial espera.
       await h.service.control({ action: "pause" });
-      h.service.captureRealtime(waMessage({ id: "L2", fromMe: true, message: { conversation: "dos" } }));
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      expect(h.core.posted).toHaveLength(1);
-
-      await h.service.control({ action: "resume" });
+      h.service.captureSync(syncBatch({ messages: [waMessage({ id: "H2", message: { conversation: "dos" } })] }));
+      h.service.captureRealtime(waMessage({ id: "L2", fromMe: true, message: { conversation: "dos en vivo" } }));
       await waitFor(() => h.core.posted.length === 2);
       expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["L1", "L2"]);
+      expect(h.store.itemByKey(`${CONTACT}|H2|msg`)?.status).toBe("pending");
+
+      await h.service.control({ action: "resume" });
+      await waitFor(() => h.core.posted.length === 3);
+      expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["L1", "L2", "H2"]);
     } finally {
       h.service.stop();
     }

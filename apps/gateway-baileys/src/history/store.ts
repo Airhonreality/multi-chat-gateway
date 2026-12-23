@@ -695,20 +695,22 @@ export class HistoryStore {
    * acaparaba el backfill y el resto no avanzaba).
    * Incrementa `attempts`: cada reclamación cuenta como un intento.
    */
-  claim(kinds: readonly QueueKind[], now: number): QueueItem | null {
+  claim(kinds: readonly QueueKind[], now: number, origen?: "realtime"): QueueItem | null {
     if (kinds.length === 0) return null;
     const placeholders = kinds.map(() => "?").join(", ");
+    // `origen`: solo los elementos de ese origen (el tiempo real, D140, se reclama aunque la importación esté pausada).
+    const filtroOrigen = origen ? "AND json_extract(payload, '$.event.origin') = ?" : "";
     const row = this.db
       .prepare(
         `UPDATE history_queue SET status = 'running', attempts = attempts + 1
          WHERE id = (
            SELECT id FROM history_queue
-           WHERE status = 'pending' AND next_attempt_at <= ? AND kind IN (${placeholders})
+           WHERE status = 'pending' AND next_attempt_at <= ? AND kind IN (${placeholders}) ${filtroOrigen}
            ORDER BY next_attempt_at, id LIMIT 1
          )
          RETURNING *`,
       )
-      .get(now, ...kinds) as Row | undefined;
+      .get(now, ...kinds, ...(origen ? [origen] : [])) as Row | undefined;
     return row ? toItem(row) : null;
   }
 

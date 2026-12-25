@@ -336,6 +336,15 @@ async function planIngestInTx(
     }
   }
 
+  // Mismo mensaje de WhatsApp ya guardado (p. ej. llegó antes por historial). La clave de deduplicación de un mensaje
+  // es su id de WhatsApp (índice único canal + id; el historial guarda clientRef = id de WhatsApp), no el id del evento
+  // (clientRef = providerEventId). Sin esta comprobación la inserción choca con el índice (23505) en vez de ser un
+  // duplicado. Misma búsqueda por organización que usa la ingesta de historial.
+  if (event.providerMessageId !== null) {
+    const yaGuardado = await tx.receipts.findByProviderMessageId(event.providerMessageId, organizationId);
+    if (yaGuardado) return { output: duplicate, aiRun: null, markProcessedId: inserted.id };
+  }
+
   if (!conversation) {
     // Un contacto que ya es de este teléfono o de este @lid (el participante de un grupo, unidad 2g) se reutiliza: no se crea
     // otra fila. Sin él, el contacto se crea como antes.

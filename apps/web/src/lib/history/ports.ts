@@ -7,6 +7,7 @@ import type {
   HistoryProgress,
   HistoryVerifyChat,
   HistoryVerifyResult,
+  HistoryWindowAnchor,
   MediaUploadAbort,
   MediaUploadComplete,
   MediaUploadPlan,
@@ -124,6 +125,12 @@ export interface HistoryPorts {
    * El gateway la usa para resincronizar cada chat tras un apagón.
    */
   listLastAnchors(input: { organizationId: string; channelId: string }): Promise<HistoryAnchor[]>;
+
+  /**
+   * Ancla superior por chat de una recuperación de ventana (disparador manual del gateway): por conversación, el mensaje
+   * más antiguo con id de WhatsApp y hora igual o posterior a `desde`. Solo lectura.
+   */
+  listWindowAnchors(input: { organizationId: string; channelId: string; desde: Date }): Promise<HistoryWindowAnchor[]>;
 
   /** Progreso agregado para la UI. `channelId` null = todos los canales de la organización. */
   progress(input: { organizationId: string; channelId: string | null }): Promise<HistoryProgress>;

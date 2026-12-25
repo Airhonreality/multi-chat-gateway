@@ -143,7 +143,8 @@ function claveDeMensaje(key: WAMessageKey): string {
   return JSON.stringify({ remoteJid: key.remoteJid, fromMe: key.fromMe ?? false, id: key.id, participant: key.participant ?? undefined });
 }
 
-function idsDeMensaje(message: WAMessage): string[] {
+/** JIDs y alias de chat de un mensaje (remoteJid y remoteJidAlt): para emparejar una página con su petición (D38). */
+export function idsDeMensaje(message: WAMessage): string[] {
   const clave = message.key as { remoteJid?: string | null; remoteJidAlt?: string | null };
   return [clave.remoteJid, clave.remoteJidAlt].filter((jid): jid is string => typeof jid === "string" && jid.length > 0);
 }

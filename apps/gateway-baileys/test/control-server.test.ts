@@ -151,4 +151,45 @@ describe("servidor de control", () => {
     expect(tokensMatch(TOKEN, `${TOKEN}x`)).toBe(false);
     expect(tokensMatch(TOKEN, "")).toBe(false);
   });
+
+  describe("recuperación de ventana (POST /api/gateway/history/recuperar-ventana)", () => {
+    const RUTA = "/api/gateway/history/recuperar-ventana";
+
+    it("sin token de control responde 401 y no arranca nada", async () => {
+      const { server, base, h } = await start(TOKEN);
+      running = server;
+      const response = await fetch(`${base}${RUTA}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(response.status).toBe(401);
+      expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    });
+
+    it("un cuerpo con una clave desconocida responde 400 y no arranca nada", async () => {
+      const { server, base, h } = await start(TOKEN);
+      running = server;
+      const response = await fetch(`${base}${RUTA}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ maxPorchat: 3 }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "parametros_invalidos" });
+      expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    });
+
+    it("con dryRun responde 200 con el plan (sin chats con ancla: el informe va vacío) y sin llamadas a WhatsApp", async () => {
+      const { server, base, h } = await start(TOKEN);
+      running = server;
+      const response = await fetch(`${base}${RUTA}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ dryRun: true }),
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { ok: boolean; informe: { dryRun: boolean; chats: unknown[] } };
+      expect(body.ok).toBe(true);
+      expect(body.informe.dryRun).toBe(true);
+      expect(body.informe.chats).toEqual([]);
+      expect(h.net.fetchOlder).not.toHaveBeenCalled();
+    });
+  });
 });

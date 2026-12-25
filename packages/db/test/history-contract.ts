@@ -563,5 +563,48 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
         await env.dispose();
       }
     });
+
+    it("ancla superior de una ventana (recuperación manual): el mensaje más antiguo desde `desde` por chat, con fromMe y participante; solo lectura", async () => {
+      const { env, f, repo, db } = await setup();
+      try {
+        const ensure = (chatJid: string) =>
+          repo.ensureConversation({
+            organizationId: f.orgId,
+            channelId: f.channelId,
+            identityId: randomUUID(),
+            contactId: null,
+            chatJid,
+            chatKind: "individual",
+            chatDisplayName: chatJid,
+          });
+        const chatA = await ensure("ventana-a@s.whatsapp.net");
+        const chatB = await ensure("ventana-b@s.whatsapp.net");
+        const chatC = await ensure("ventana-c@s.whatsapp.net");
+        // A: T1 (antes de desde), T2 (desde, inclusive: es la ancla), T3 saliente. La ancla de A es A-2, no A-3.
+        await repo.upsertHistoryMessage({ ...historyInput(f, "A-1", T1), conversationId: chatA.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "A-2", T2), conversationId: chatA.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "A-3", T3), direction: "outbound", conversationId: chatA.id });
+        // B: mismo instante (T3): desempata el providerMessageId menor; el remitente entrante viaja con la ancla.
+        await repo.upsertHistoryMessage({ ...historyInput(f, "B-2", T3), senderJid: "5215599@s.whatsapp.net", conversationId: chatB.id });
+        await repo.upsertHistoryMessage({ ...historyInput(f, "B-1", T3), senderJid: "5215599@s.whatsapp.net", conversationId: chatB.id });
+        // C: solo mensajes anteriores a desde: no tiene ancla de ventana.
+        await repo.upsertHistoryMessage({ ...historyInput(f, "C-1", T1), conversationId: chatC.id });
+
+        const contar = async () => ({
+          mensajes: (await db.select().from(schema.messages)).length,
+          conversaciones: (await db.select().from(schema.conversations)).length,
+        });
+        const antes = await contar();
+        const anclas = await repo.listWindowAnchorsForGateway(f.orgId, f.channelId, T2);
+        expect(await contar()).toEqual(antes);
+
+        expect(anclas.sort((x, y) => x.chatKey.localeCompare(y.chatKey))).toEqual([
+          { chatKey: "ventana-a@s.whatsapp.net", providerMessageId: "A-2", occurredAt: T2, fromMe: false, senderJid: null },
+          { chatKey: "ventana-b@s.whatsapp.net", providerMessageId: "B-1", occurredAt: T3, fromMe: false, senderJid: "5215599@s.whatsapp.net" },
+        ]);
+      } finally {
+        await env.dispose();
+      }
+    });
   });
 }

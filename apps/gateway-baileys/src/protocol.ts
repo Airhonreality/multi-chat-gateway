@@ -18,6 +18,8 @@ import type {
   HistoryProgress,
   HistoryVerifyChat,
   HistoryVerifyResponse,
+  HistoryWindowAnchor,
+  HistoryWindowAnchorsResponse,
   InboundEventV1,
   MediaUploadComplete,
   MediaUploadPlan,
@@ -42,6 +44,8 @@ export const CORE_PATHS = {
   historyVerify: "/api/gateway/history/verify",
   /** Anclas inferiores por chat (último mensaje con id de proveedor de la base). Solo lectura. Ver recuperacion.ts (U4). */
   historyAnchors: "/api/gateway/history/anclas",
+  /** Anclas superiores de una ventana (recuperación manual de un rango de fechas). Solo lectura. Ver recuperacion-ventana.ts. */
+  historyWindowAnchors: "/api/gateway/history/anclas-ventana",
   /** Estado de importación de uno o varios chats (complete / partial) identificados por JID; un lote o un solo chat. */
   historyChatState: "/api/gateway/history/chat-state",
   /** Lote de eventos de historial (HistoryEventV2). Ver apps/web/src/app/api/gateway/events. */
@@ -95,6 +99,11 @@ export interface HistoryCore {
   verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]>;
   /** Anclas inferiores de la base por chat (último mensaje con id de proveedor). Solo lectura. Lanza si la base no responde. */
   listAnchors(): Promise<HistoryAnchor[]>;
+  /**
+   * Anclas superiores de una ventana por chat: el mensaje más antiguo de cada conversación con hora igual o posterior a
+   * `desde` (ISO 8601). Solo lectura. Lanza si la base no responde.
+   */
+  listWindowAnchors(desde: string): Promise<HistoryWindowAnchor[]>;
   /**
    * Informa del estado de importación de uno o varios chats (un lote de hasta HISTORY_CHAT_STATE_BATCH_MAX). Devuelve un
    * resultado por chat, en el mismo orden. Lanza si la red o el núcleo fallan: el llamador reintenta el lote.
@@ -251,6 +260,12 @@ export class CoreClient implements HistoryCore {
   async listAnchors(): Promise<HistoryAnchor[]> {
     const response = await this.fetchJson<HistoryAnchorsResponse>(CORE_PATHS.historyAnchors);
     if (!response || !Array.isArray(response.anclas)) throw new InfraError("anclas: respuesta sin lista");
+    return response.anclas;
+  }
+
+  async listWindowAnchors(desde: string): Promise<HistoryWindowAnchor[]> {
+    const response = await this.fetchJson<HistoryWindowAnchorsResponse>(`${CORE_PATHS.historyWindowAnchors}?desde=${encodeURIComponent(desde)}`);
+    if (!response || !Array.isArray(response.anclas)) throw new InfraError("anclas-ventana: respuesta sin lista");
     return response.anclas;
   }
 

@@ -282,3 +282,23 @@ export const HistoryAnchorsResponse = z.object({
   anclas: z.array(HistoryAnchor),
 });
 export type HistoryAnchorsResponse = z.infer<typeof HistoryAnchorsResponse>;
+
+/**
+ * Ancla superior de una ventana (recuperación manual de un rango de fechas): por conversación, el mensaje más antiguo con
+ * providerMessageId no nulo y hora igual o posterior al inicio de la ventana. `fromMe` y `senderJid` (participante en
+ * grupos) bastan para pedir la página anterior a WhatsApp con la clave correcta. Solo lectura.
+ */
+export const HistoryWindowAnchor = z.object({
+  chatKey: z.string().min(1),
+  providerMessageId: z.string().min(1),
+  occurredAt: z.string().datetime(),
+  fromMe: z.boolean(),
+  senderJid: z.string().min(1).nullable(),
+});
+export type HistoryWindowAnchor = z.infer<typeof HistoryWindowAnchor>;
+
+/** Respuesta de `GET /api/gateway/history/anclas-ventana?desde=<ISO>`: una ancla superior por conversación con mensajes desde `desde`. */
+export const HistoryWindowAnchorsResponse = z.object({
+  anclas: z.array(HistoryWindowAnchor),
+});
+export type HistoryWindowAnchorsResponse = z.infer<typeof HistoryWindowAnchorsResponse>;

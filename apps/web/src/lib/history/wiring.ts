@@ -197,6 +197,17 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       }));
     },
 
+    async listWindowAnchors({ organizationId, channelId, desde }) {
+      const filas = await container.historyRepo.listWindowAnchorsForGateway(organizationId, channelId, desde);
+      return filas.map((fila) => ({
+        chatKey: fila.chatKey,
+        providerMessageId: fila.providerMessageId,
+        occurredAt: fila.occurredAt.toISOString(),
+        fromMe: fila.fromMe,
+        senderJid: fila.senderJid,
+      }));
+    },
+
     async reportProgress({ organizationId, channelId, progress }) {
       return importState.saveProgress(organizationId, channelId, progress, now());
     },

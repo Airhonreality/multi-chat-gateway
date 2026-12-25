@@ -19,6 +19,15 @@ import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type Detal
 import { EsperaExponencial } from "./espera-exponencial";
 import { RateGuard } from "./rate-guard";
 import { CLAVE_ESTADO_RECUPERACION, Recuperacion, type EstadoRecuperacion, type OpcionesRecuperacion, type PuertosRecuperacion } from "./recuperacion";
+import {
+  PRESUPUESTO_VENTANA_POR_DEFECTO_MS,
+  RecuperacionVentana,
+  VentanaError,
+  type InformeVentana,
+  type ParametrosVentana,
+  type PuertosVentana,
+  type ResultadoIngesta,
+} from "./recuperacion-ventana";
 import { probeCursorKey, type ProbeRequest } from "./probe";
 import { checkHistoryIntegrity } from "./integrity";
 import { RECONCILE_INTERVAL_MS, reconcileChats, type ReconcileMode, type ReconcileSummary } from "./reconcile";
@@ -256,6 +265,13 @@ export class HistoryService {
   private readonly resendWaiters = new Map<string, (message: WAMessage) => void>();
   /** sessionId de las sondas. Nunca se borran: una respuesta tardía tras el timeout tampoco debe encolarse. */
   private readonly probeSessions = new Set<string>();
+  /**
+   * Sesiones ON_DEMAND de páginas de la recuperación de ventana. Su respuesta se entrega a la espera sin ingerirla aquí: la
+   * recuperación la ingiere con el filtro de fechas. Como en las sondas, se registra tras la petición; la respuesta llega
+   * como trama posterior al acuse, así que no se pierde. Una sesión que agota su espera queda aquí hasta su respuesta,
+   * para que esa respuesta tardía tampoco entre sin filtro.
+   */
+  private readonly sesionesVentana = new Set<string>();
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   private pushDebounce: ReturnType<typeof setTimeout> | null = null;
   /** Estados de chat (H5) pendientes de enviar al núcleo. Independientes de los lotes de mensajes. */
@@ -304,6 +320,8 @@ export class HistoryService {
   private reconcileRunning = false;
   /** Recuperación de los chats tras un apagón del gateway (U4, D115). */
   private readonly recuperacion: Recuperacion;
+  /** Recuperación manual de una ventana de fechas (disparador bajo demanda, recuperacion-ventana.ts). */
+  private readonly recuperacionVentana: RecuperacionVentana;
 
   constructor(private readonly deps: HistoryServiceDeps) {
     this.store = deps.store;
@@ -321,6 +339,11 @@ export class HistoryService {
     });
     this.pause = this.readPauseState();
     this.recuperacion = new Recuperacion(this.puertosDeRecuperacion(), { tamanoPagina: deps.config.blockSize, ...deps.recuperacion });
+    this.recuperacionVentana = new RecuperacionVentana(this.puertosDeVentana(), {
+      tamanoPagina: deps.config.blockSize,
+      timeoutPaginaMs: deps.config.responseTimeoutMs,
+      presupuestoMs: PRESUPUESTO_VENTANA_POR_DEFECTO_MS,
+    });
   }
 
   /** Puertos del servicio que usa la recuperación tras un apagón (recuperacion.ts). */
@@ -330,18 +353,7 @@ export class HistoryService {
       listAnchors: () => this.deps.core.listAnchors(),
       isConnected: () => this.deps.net.isConnected,
       resolverJid: (jid) => resolveRequestJid(jid, (lid) => this.deps.net.resolvePn(lid)),
-      pedirPagina: async (key, cursorTs, count) => {
-        try {
-          return await this.deps.net.fetchOlder(key, cursorTs, count);
-        } catch (error) {
-          const reason = this.rateGuard.recordWhatsAppStatus(whatsappStatusOf(error));
-          if (reason) {
-            this.autoPause(`Pausa automática: ${reason}`);
-            throw new InfraError(reason);
-          }
-          throw error;
-        }
-      },
+      pedirPagina: (key, cursorTs, count) => this.pedirPaginaHistorial(key, cursorTs, count),
       esperarPagina: (sessionId, timeoutMs) => this.awaitOnDemand(sessionId, timeoutMs),
       ingerir: (message) => {
         this.enqueueMessage(message, "history", true);
@@ -376,6 +388,64 @@ export class HistoryService {
   /** Corre la recuperación tras un apagón ahora (el servicio la programa al reconectar). Para pruebas y para el control. */
   async recuperar(): Promise<void> {
     await this.recuperacion.ejecutar();
+  }
+
+  /**
+   * Recuperación manual de una ventana de fechas (disparador bajo demanda, recuperacion-ventana.ts): pide a WhatsApp el
+   * historial anterior a la ancla superior de cada chat hasta el inicio de la ventana. Con el historial desactivado no
+   * arranca. Lanza VentanaError (en_curso, desactivado, socket_no_conectado, base_no_disponible).
+   */
+  async recuperarVentana(parametros: ParametrosVentana): Promise<InformeVentana> {
+    if (!this.deps.config.enabled) throw new VentanaError("desactivado", "el historial está desactivado (GATEWAY_HISTORY_SYNC=false)");
+    return this.recuperacionVentana.ejecutar(parametros);
+  }
+
+  /** Puertos del servicio que usa la recuperación de ventana (recuperacion-ventana.ts). */
+  private puertosDeVentana(): PuertosVentana {
+    return {
+      now: this.now,
+      listWindowAnchors: (desdeIso) => this.deps.core.listWindowAnchors(desdeIso),
+      chatJids: () => this.store.allChats().map((chat) => chat.jid),
+      isConnected: () => this.deps.net.isConnected,
+      resolverJid: (jid) => resolveRequestJid(jid, (lid) => this.deps.net.resolvePn(lid)),
+      pedirPagina: async (key, cursorTs, count) => {
+        const sessionId = await this.pedirPaginaHistorial(key, cursorTs, count);
+        this.sesionesVentana.add(sessionId);
+        return sessionId;
+      },
+      esperarPagina: (sessionId, timeoutMs) => this.awaitOnDemand(sessionId, timeoutMs),
+      ingerir: (message) => this.ingerirDeVentana(message),
+      retener: (jid) => this.store.retenerEtapa(jid, this.now()),
+      liberar: (jid) => {
+        this.store.liberarEtapa(jid);
+        this.volcarEtapaSiListo(jid);
+      },
+      logger: this.deps.logger,
+    };
+  }
+
+  /** Pide una página anterior al cursor. Aplica la pausa automática de WhatsApp (rate guard) y relanza InfraError. */
+  private async pedirPaginaHistorial(key: WAMessageKey, cursorTs: number, count: number): Promise<string> {
+    try {
+      return await this.deps.net.fetchOlder(key, cursorTs, count);
+    } catch (error) {
+      const reason = this.rateGuard.recordWhatsAppStatus(whatsappStatusOf(error));
+      if (reason) {
+        this.autoPause(`Pausa automática: ${reason}`);
+        throw new InfraError(reason);
+      }
+      throw error;
+    }
+  }
+
+  /** Ingesta de una página de la recuperación de ventana: la misma ruta que el historial, con el resultado para el informe. */
+  private ingerirDeVentana(message: WAMessage): ResultadoIngesta {
+    // Un mensaje no importable no entra en la cola; si su hora no es válida, la ingesta normal lo deja en cuarentena (D71).
+    if (mapWAMessage(message, this.mapContext("history")).status === "skipped") {
+      this.enqueueMessage(message, "history", true, true);
+      return "omitido";
+    }
+    return this.enqueueMessage(message, "history", true, true) ? "nuevo" : "existente";
   }
 
   /* ------------------------------------------------------------------ */
@@ -554,6 +624,13 @@ export class HistoryService {
     );
     if (isOnDemand && batch.peerDataRequestSessionId !== null && this.probeSessions.has(batch.peerDataRequestSessionId)) {
       // Respuesta de una sonda: se empareja por sessionId y no se encola (no mueve cursores ni estado de chats).
+      this.answerOnDemand(batch.peerDataRequestSessionId, batch.messages);
+      return;
+    }
+    if (isOnDemand && batch.peerDataRequestSessionId !== null && this.sesionesVentana.has(batch.peerDataRequestSessionId)) {
+      // Página de una recuperación de ventana: la recuperación la ingiere con su filtro de fechas (recuperacion-ventana.ts).
+      this.sesionesVentana.delete(batch.peerDataRequestSessionId);
+      for (const message of batch.messages) this.deliverResend(message);
       this.answerOnDemand(batch.peerDataRequestSessionId, batch.messages);
       return;
     }
@@ -932,7 +1009,7 @@ export class HistoryService {
    * se guardan en la etapa del chat hasta que el chat termina, para entregarlo ordenado (D142). Devuelve true si el
    * elemento es nuevo. El contador de importados suma una vez por mensaje, aunque llegue por historial y por tiempo real.
    */
-  private enqueueMessage(message: WAMessage, origin: "history" | "realtime", etapa = false): boolean {
+  private enqueueMessage(message: WAMessage, origin: "history" | "realtime", etapa = false, deVentana = false): boolean {
     const result = mapWAMessage(message, this.mapContext(origin));
     if (result.status === "skipped") {
       if (result.reason === "hora_invalida") return this.ponerEnCuarentena(message);
@@ -942,7 +1019,9 @@ export class HistoryService {
     const { event, variant, needsMedia } = result;
     const jid = event.chatJid;
     this.guardarNombreDeChatSeguro(jid, event.chatKind as ChatKind, event);
-    this.anchorCursor(message, jid, variant);
+    // Una recuperación de ventana solo añade mensajes: no mueve el cursor de backfill (que encolaría el historial completo
+    // del chat) ni revisa huecos (que puede cambiar el estado del chat).
+    if (!deVentana) this.anchorCursor(message, jid, variant);
 
     const naturalKey = `${jid}|${event.providerMessageId}|${variant}`;
     const now = this.now();

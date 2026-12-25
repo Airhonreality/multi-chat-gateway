@@ -10,7 +10,7 @@ import type { HistoryNetwork } from "../src/history/service";
 import { HistoryService } from "../src/history/service";
 import type { ObjectUploader } from "../src/history/media";
 import { HistoryStore } from "../src/history/store";
-import type { HistoryAnchor, HistoryChatState, HistoryChatStateRequest, HistoryEventV2, HistoryProgress } from "@agency/contracts";
+import type { HistoryAnchor, HistoryChatState, HistoryChatStateRequest, HistoryEventV2, HistoryProgress, HistoryWindowAnchor } from "@agency/contracts";
 
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const CHANNEL = "22222222-2222-4222-8222-222222222222";
@@ -79,6 +79,9 @@ export interface FakeCore extends HistoryCore {
   /** Anclas inferiores que devuelve listAnchors (la base). Las pruebas las rellenan. */
   anclas: HistoryAnchor[];
   listAnchors: M;
+  /** Anclas posteriores al rango de una recuperación de ventana (listWindowAnchors). Las pruebas las rellenan. */
+  windowAnchors: HistoryWindowAnchor[];
+  listWindowAnchors: M;
 }
 
 export function fakeCore(): FakeCore {
@@ -87,11 +90,14 @@ export function fakeCore(): FakeCore {
   const chatStateLotes: HistoryChatStateRequest[][] = [];
   const progress: HistoryProgress[] = [];
   const anclas: HistoryAnchor[] = [];
+  const windowAnchors: HistoryWindowAnchor[] = [];
   const core = {
     posted,
     progress,
     anclas,
     listAnchors: vi.fn(async () => anclas),
+    windowAnchors,
+    listWindowAnchors: vi.fn(async (_desde: string) => windowAnchors),
     postHistory: vi.fn(async (event: HistoryEventV2) => {
       posted.push(event);
     }),

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
 import { type Clock, type IdGenerator, phoneJidOfE164 } from "@agency/core";
 import { type Db, type Tx, withTenant } from "./connection";
 import * as schema from "./schema";
@@ -130,6 +130,17 @@ export interface HistoryAnchorRow {
   chatKey: string;
   providerMessageId: string;
   occurredAt: Date;
+}
+
+/** Ancla superior de una ventana por conversación (ver listWindowAnchorsForGateway). */
+export interface HistoryWindowAnchorRow {
+  chatKey: string;
+  providerMessageId: string;
+  occurredAt: Date;
+  /** Mensaje saliente (direction = outbound). */
+  fromMe: boolean;
+  /** Remitente del mensaje entrante (sender_jid), o null. */
+  senderJid: string | null;
 }
 
 /** Conversión segura de bigint (mode number) a número para seq y contadores. */
@@ -516,6 +527,50 @@ export class DrizzleHistoryRepository {
         // Los filtros de la consulta garantizan los tres valores; el control solo estrecha los tipos.
         if (fila.chatKey === null || fila.providerMessageId === null || fila.occurredAt === null) continue;
         out.push({ chatKey: fila.chatKey, providerMessageId: fila.providerMessageId, occurredAt: fila.occurredAt });
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Ancla superior por conversación para una recuperación de ventana (disparador manual): por cada conversación del canal
+   * con chat_jid, el mensaje más antiguo con providerMessageId no nulo y hora igual o posterior a `desde`. Orden:
+   * (occurred_at ASC, providerMessageId ASC). Conversaciones sin mensajes desde `desde` no aparecen. Solo SELECT.
+   */
+  async listWindowAnchorsForGateway(organizationId: string, channelId: string, desde: Date): Promise<HistoryWindowAnchorRow[]> {
+    return withTenant(this.db, organizationId, async (tx) => {
+      const filas = await tx
+        .selectDistinctOn([schema.messages.conversationId], {
+          chatKey: schema.conversations.chatJid,
+          providerMessageId: schema.messages.providerMessageId,
+          occurredAt: schema.messages.occurredAt,
+          direction: schema.messages.direction,
+          senderJid: schema.messages.senderJid,
+        })
+        .from(schema.messages)
+        .innerJoin(schema.conversations, eq(schema.messages.conversationId, schema.conversations.id))
+        .where(
+          and(
+            eq(schema.conversations.organizationId, organizationId),
+            eq(schema.conversations.channelId, channelId),
+            isNotNull(schema.conversations.chatJid),
+            isNotNull(schema.messages.providerMessageId),
+            isNotNull(schema.messages.occurredAt),
+            gte(schema.messages.occurredAt, desde),
+          ),
+        )
+        .orderBy(schema.messages.conversationId, asc(schema.messages.occurredAt), asc(schema.messages.providerMessageId));
+      const out: HistoryWindowAnchorRow[] = [];
+      for (const fila of filas) {
+        // Los filtros de la consulta garantizan los valores obligatorios; el control solo estrecha los tipos.
+        if (fila.chatKey === null || fila.providerMessageId === null || fila.occurredAt === null) continue;
+        out.push({
+          chatKey: fila.chatKey,
+          providerMessageId: fila.providerMessageId,
+          occurredAt: fila.occurredAt,
+          fromMe: fila.direction === "outbound",
+          senderJid: fila.senderJid,
+        });
       }
       return out;
     });

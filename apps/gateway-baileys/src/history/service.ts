@@ -15,6 +15,7 @@ import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } fr
 import { comoContratoEstado, EstadosDeChatPendientes, estadoDeChat, type ChatBaileys, type EstadoChatWa } from "./chat-estado";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
 import { lidDeTelefono, telefonoDeLid } from "../lid-resolution";
+import { enviarMapeosLid, recolectarMapeosLid } from "../lid-identidades";
 import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
 import { EsperaExponencial } from "./espera-exponencial";
@@ -686,6 +687,33 @@ export class HistoryService {
    * Los @lid van también como número (si se conoce) y como id original: el núcleo no desfija un chat guardado por uno de
    * los dos. Lanza si el núcleo falla: la resincronización entera se reintenta.
    */
+  /**
+   * Identidades LID (sesión 3): envía al núcleo los pares teléfono ↔ @lid que el almacén de Baileys ya conoce para los chats
+   * con número del gateway. Solo lee el almacén (sin red) y no llama al núcleo si no hay pares. Nunca lanza: un fallo se
+   * registra y la próxima resincronización lo vuelve a intentar (el núcleo es idempotente).
+   */
+  async registrarIdentidadesLid(): Promise<void> {
+    try {
+      const pares = await recolectarMapeosLid(this.store.allChats().map((chat) => chat.jid), (telefono) =>
+        lidDeTelefono(telefono, (pn) => this.deps.net.resolveLid(pn)),
+      );
+      let aplicados = 0;
+      const enviados = await enviarMapeosLid(pares, async (lote) => {
+        const respuesta = await this.deps.core.postLidIdentities({
+          schemaVersion: 1,
+          organizationId: this.deps.organizationId,
+          channelId: this.deps.channelId,
+          provider: "baileys-gateway",
+          mapeos: lote,
+        });
+        aplicados += respuesta.aplicados;
+      });
+      this.deps.logger.info({ pares: pares.length, enviados, aplicados }, "gateway.identidades_lid.ok");
+    } catch (error) {
+      this.deps.logger.warn({ error: String(error) }, "gateway.identidades_lid.fallo");
+    }
+  }
+
   async enviarFijadosCompletos(chatJids: readonly string[]): Promise<void> {
     const resueltos = await this.resolverLidsDeEstados(chatJids.map((chatJid) => ({ chatJid })));
     const pinnedChatJids = [...new Set([...chatJids, ...resueltos.map((estado) => estado.chatJid)])];

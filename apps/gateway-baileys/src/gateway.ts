@@ -112,6 +112,7 @@ export class Gateway {
       }
     };
     this.client.handlers.onFijadosCompletos = (chatJids) => this.history.enviarFijadosCompletos(chatJids);
+    this.client.handlers.onIdentidadesLid = () => this.history.registrarIdentidadesLid();
     this.client.handlers.onChatState = (chats, completo) => {
       try {
         this.history.captureWaChatState(chats, completo);

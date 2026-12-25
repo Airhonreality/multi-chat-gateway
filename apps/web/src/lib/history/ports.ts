@@ -89,6 +89,17 @@ export interface HistoryPorts {
   }): Promise<{ ok: true; desfijados: number } | { ok: false; code: string }>;
 
   /**
+   * Caso de uso `registrarIdentidadesLid` (sesión 3): pares teléfono ↔ @lid del almacén de Baileys. Guarda el @lid como
+   * identidad del contacto de la conversación de ese número en el canal. Sin conversación no crea nada. Devuelve cuántos
+   * pares llegaron a una conversación.
+   */
+  registrarIdentidadesLid(input: {
+    organizationId: string;
+    channelId: string;
+    mapeos: readonly { telefono: string; lid: string }[];
+  }): Promise<{ ok: true; aplicados: number } | { ok: false; code: string }>;
+
+  /**
    * Estado de importación (`historyState`) de varios chats del gateway, en una sola transacción. Devuelve `updated` por
    * chat, en el mismo orden: false si el chat aún no tiene conversación en el canal (no es un error).
    */

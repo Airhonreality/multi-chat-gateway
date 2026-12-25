@@ -138,6 +138,35 @@ export const HistoryChatPinsResponse = z.object({
 });
 export type HistoryChatPinsResponse = z.infer<typeof HistoryChatPinsResponse>;
 
+/** Tope de pares teléfono ↔ @lid por envío (un lote). El gateway parte la lista en lotes de este tamaño. */
+export const HISTORY_LID_IDENTITIES_MAX = 500;
+
+/** Un par del almacén de Baileys: el número del chat y el @lid de su mismo contacto. */
+export const HistoryLidIdentityPair = z.object({
+  telefono: z.string().regex(/@s\.whatsapp\.net$/),
+  lid: z.string().regex(/@lid$/),
+});
+export type HistoryLidIdentityPair = z.infer<typeof HistoryLidIdentityPair>;
+
+/**
+ * Pares teléfono ↔ @lid que el almacén de Baileys ya conoce para chats con número (sesión 3). El núcleo guarda el @lid
+ * como identidad del contacto solo si el número tiene conversación en el canal; sin conversación no crea nada. Repetirlo
+ * no duplica identidades.
+ */
+export const HistoryLidIdentitiesSnapshot = z.object({
+  schemaVersion: z.literal(1),
+  organizationId: UUID,
+  channelId: UUID,
+  provider: z.literal("baileys-gateway"),
+  mapeos: z.array(HistoryLidIdentityPair).min(1).max(HISTORY_LID_IDENTITIES_MAX),
+});
+export type HistoryLidIdentitiesSnapshot = z.infer<typeof HistoryLidIdentitiesSnapshot>;
+
+export const HistoryLidIdentitiesResponse = z.object({
+  aplicados: z.number().int().nonnegative(),
+});
+export type HistoryLidIdentitiesResponse = z.infer<typeof HistoryLidIdentitiesResponse>;
+
 /** Respuesta por estado, en el mismo orden. `aplicado: false` = el chat no tiene conversación todavía (no es error). */
 export type HistoryChatStateResult =
   | { chatJid: string; ok: true; aplicado: boolean }

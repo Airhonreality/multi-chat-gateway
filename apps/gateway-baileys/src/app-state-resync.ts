@@ -110,6 +110,11 @@ export interface DependenciasResync {
   recolector: RecolectorFijados;
   /** Envía al núcleo la lista completa de fijados. Si lanza, el intento entero se reintenta. */
   enviarFijados: (chatJids: string[]) => Promise<void>;
+  /**
+   * Tras enviar los fijados de una instantánea completa: identidades LID de los contactos con conversación (sesión 3).
+   * Un fallo se registra y no reintenta la resincronización (la lista de fijados ya está en la base).
+   */
+  identidadesLid?: () => Promise<void>;
   log: RegistroResync;
   programar?: (fn: () => void, ms: number) => unknown;
   cancelar?: (handle: unknown) => void;
@@ -154,6 +159,7 @@ export class ResincronizacionFijados {
       await this.deps.enviarFijados(fijados);
       if (!this.parado) {
         this.deps.log.info({ coleccion: COLECCION_FIJADOS, intento: this.intentos, fijados: fijados.length }, "gateway.fijados.resync_ok");
+        await this.ejecutarIdentidadesLid();
       }
     } catch (error) {
       if (this.parado) return;
@@ -169,6 +175,17 @@ export class ResincronizacionFijados {
         this.timer = null;
         void this.intentar();
       }, esperaMs);
+    }
+  }
+
+  /** Ejecuta el hook de identidades LID fuera del reintento: su fallo no repite la resincronización ni el envío de fijados. */
+  private async ejecutarIdentidadesLid(): Promise<void> {
+    if (!this.deps.identidadesLid) return;
+    try {
+      await this.deps.identidadesLid();
+    } catch (error) {
+      const motivo = error instanceof Error ? error.message : String(error);
+      this.deps.log.warn({ motivo }, "gateway.identidades_lid.fallo");
     }
   }
 

@@ -11,6 +11,8 @@ import type {
   HistoryAnchorsResponse,
   HistoryChatPinsResponse,
   HistoryChatPinsSnapshot,
+  HistoryLidIdentitiesResponse,
+  HistoryLidIdentitiesSnapshot,
   HistoryChatState,
   HistoryChatStateBatchItem,
   HistoryChatStateBatchResponse,
@@ -55,6 +57,8 @@ export const CORE_PATHS = {
   /** Lote de estados de chat de WhatsApp (fijado, archivado, última actividad; H5). Ver apps/web/src/app/api/gateway/chat-states. */
   historyChatStates: "/api/gateway/chat-states",
   historyChatPins: "/api/gateway/chat-pins",
+  /** Pares teléfono ↔ @lid del almacén de Baileys (sesión 3). Ver apps/web/src/app/api/gateway/lid-identities. */
+  historyLidIdentities: "/api/gateway/lid-identities",
 } as const;
 
 /** Error HTTP del núcleo con el código de estado (para clasificar reintentos). */
@@ -123,6 +127,11 @@ export interface HistoryCore {
    * llamador reintenta la resincronización entera.
    */
   postWaPinsSnapshot(snapshot: HistoryChatPinsSnapshot): Promise<HistoryChatPinsResponse>;
+  /**
+   * Pares teléfono ↔ @lid del almacén de Baileys para chats con número (un lote de hasta HISTORY_LID_IDENTITIES_MAX).
+   * Lanza si la red o el núcleo fallan; el llamador no reintenta dentro de la misma resincronización.
+   */
+  postLidIdentities(snapshot: HistoryLidIdentitiesSnapshot): Promise<HistoryLidIdentitiesResponse>;
 }
 
 /**
@@ -265,6 +274,15 @@ export class CoreClient implements HistoryCore {
       body: snapshot,
     });
     if (!respuesta || typeof respuesta.desfijados !== "number") throw new InfraError("fijados: respuesta sin desfijados");
+    return respuesta;
+  }
+
+  async postLidIdentities(snapshot: HistoryLidIdentitiesSnapshot): Promise<HistoryLidIdentitiesResponse> {
+    const respuesta = await this.fetchJson<HistoryLidIdentitiesResponse | undefined>(CORE_PATHS.historyLidIdentities, {
+      method: "POST",
+      body: snapshot,
+    });
+    if (!respuesta || typeof respuesta.aplicados !== "number") throw new InfraError("identidades LID: respuesta sin aplicados");
     return respuesta;
   }
 

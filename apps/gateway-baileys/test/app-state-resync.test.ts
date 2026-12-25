@@ -37,7 +37,11 @@ function registro() {
   return { info: vi.fn(), warn: vi.fn() };
 }
 
-function piezas(resincronizar: (...a: unknown[]) => Promise<void> = async () => undefined, versionGuardada = 1) {
+function piezas(
+  resincronizar: (...a: unknown[]) => Promise<void> = async () => undefined,
+  versionGuardada = 1,
+  identidadesLid?: () => Promise<void>,
+) {
   const log = registro();
   const resync = vi.fn(resincronizar);
   const reiniciarVersion = vi.fn(async (_coleccion: string) => undefined);
@@ -47,6 +51,7 @@ function piezas(resincronizar: (...a: unknown[]) => Promise<void> = async () => 
   const esperarVaciado = vi.fn(async () => undefined);
   const version = vi.fn(async (_coleccion: string) => versionGuardada);
   const enviarFijados = vi.fn(async (_chatJids: string[]) => undefined);
+  const identidades = vi.fn(identidadesLid ?? (async () => undefined));
   const r = new ResincronizacionFijados({
     reiniciarVersion,
     resincronizar: resync,
@@ -57,8 +62,9 @@ function piezas(resincronizar: (...a: unknown[]) => Promise<void> = async () => 
     esperarVaciado,
     recolector,
     enviarFijados,
+    identidadesLid: identidades,
   });
-  return { r, log, resync, reiniciarVersion, programar, cancelar, recolector, esperarVaciado, version, enviarFijados };
+  return { r, log, resync, reiniciarVersion, programar, cancelar, recolector, esperarVaciado, version, enviarFijados, identidades };
 }
 
 function socketFalso(versionGuardada = 5) {
@@ -215,6 +221,41 @@ describe("ResincronizacionFijados: la lista de fijados solo se envía tras una i
     await vi.advanceTimersByTimeAsync(0);
 
     expect(p.enviarFijados).not.toHaveBeenCalled();
+  });
+});
+
+describe("ResincronizacionFijados: identidades LID tras enviar los fijados (sesión 3)", () => {
+  it("(i) con instantánea completa, ejecuta las identidades LID una vez y después de enviar los fijados", async () => {
+    const p = piezas(async () => {
+      p.recolector.observar([{ id: A, pinned: PIN_MS }]);
+    });
+    p.r.iniciar();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(p.identidades).toHaveBeenCalledTimes(1);
+    const orden = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0]!;
+    expect(orden(p.enviarFijados)).toBeLessThan(orden(p.identidades));
+  });
+
+  it("(ii) con instantánea incompleta no ejecuta las identidades LID (no hay lista de fijados que enviar)", async () => {
+    const p = piezas(undefined, 0);
+    p.r.iniciar();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(p.identidades).not.toHaveBeenCalled();
+  });
+
+  it("si las identidades LID fallan, se registra y no se reintenta ni se reenvía la resincronización", async () => {
+    const p = piezas(undefined, 1, async () => {
+      throw new Error("núcleo caído");
+    });
+    p.r.iniciar();
+    await vi.advanceTimersByTimeAsync(ESPERA_BASE_RESYNC_MS * 2);
+
+    expect(p.identidades).toHaveBeenCalledTimes(1);
+    expect(p.resync).toHaveBeenCalledTimes(1);
+    expect(p.enviarFijados).toHaveBeenCalledTimes(1);
+    expect(p.log.warn).toHaveBeenCalledWith(expect.objectContaining({ motivo: "núcleo caído" }), "gateway.identidades_lid.fallo");
   });
 });
 

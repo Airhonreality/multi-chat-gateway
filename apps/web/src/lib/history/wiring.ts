@@ -8,6 +8,7 @@ import {
   ingestHistoryEvent,
   planMediaUpload,
   reconciliarFijados,
+  registrarIdentidadesLid,
   registrarEstadoChat,
   registrarEstadosImportacion,
   type Clock,
@@ -139,6 +140,12 @@ export function createHistoryPorts({ container, storage, clock }: HistoryWiringO
       const result = await reconciliarFijados({ organizationId, channelId, chatJids }, { uow: container.uow });
       if (!result.ok) return { ok: false, code: result.error.code };
       return { ok: true, desfijados: result.value.desfijados };
+    },
+
+    async registrarIdentidadesLid({ organizationId, channelId, mapeos }) {
+      const result = await registrarIdentidadesLid({ organizationId, channelId, mapeos }, { uow: container.uow, clock: { now } });
+      if (!result.ok) return { ok: false, code: result.error.code };
+      return { ok: true, aplicados: result.value.aplicados };
     },
 
     async cerrarLoteHistorial({ organizationId, conversationIds }) {

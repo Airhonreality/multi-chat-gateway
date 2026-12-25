@@ -10,3 +10,4 @@ export * from "./media";
 export * from "./operators";
 export * from "./export";
 export * from "./chat-state";
+export * from "./identidad-lid";

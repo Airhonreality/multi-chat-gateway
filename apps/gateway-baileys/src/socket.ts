@@ -78,6 +78,11 @@ export interface BaileysHandlers {
    */
   onFijadosCompletos?: (chatJids: string[]) => Promise<void>;
   /**
+   * Tras enviar los fijados de una instantánea completa: identidades LID de los contactos con conversación (sesión 3).
+   * Un fallo no reintenta la resincronización (ver app-state-resync.ts).
+   */
+  onIdentidadesLid?: () => Promise<void>;
+  /**
    * Cada socket nuevo (también en las reconexiones), con sus credenciales de apertura. La captura cruda de la primera
    * conexión se engancha aquí (src/raw-capture-session.ts). Un fallo en este hook no impide abrir el socket.
    */
@@ -269,6 +274,7 @@ export class BaileysClient {
         if (!this.handlers.onFijadosCompletos) throw new Error("sin receptor de fijados");
         await this.handlers.onFijadosCompletos(chatJids);
       },
+      identidadesLid: () => this.handlers.onIdentidadesLid?.() ?? Promise.resolve(),
       log: {
         info: (obj, msg) => logger.info(obj, msg),
         warn: (obj, msg) => logger.warn(obj, msg),

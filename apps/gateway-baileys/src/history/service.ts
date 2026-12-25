@@ -677,6 +677,23 @@ export class HistoryService {
   }
 
   /**
+   * Reconciliación de fijados (R3): envía al núcleo la lista completa de fijados del canal, tras una instantánea completa.
+   * Los @lid van también como número (si se conoce) y como id original: el núcleo no desfija un chat guardado por uno de
+   * los dos. Lanza si el núcleo falla: la resincronización entera se reintenta.
+   */
+  async enviarFijadosCompletos(chatJids: readonly string[]): Promise<void> {
+    const resueltos = await this.resolverLidsDeEstados(chatJids.map((chatJid) => ({ chatJid })));
+    const pinnedChatJids = [...new Set([...chatJids, ...resueltos.map((estado) => estado.chatJid)])];
+    await this.deps.core.postWaPinsSnapshot({
+      schemaVersion: 1,
+      organizationId: this.deps.organizationId,
+      channelId: this.deps.channelId,
+      provider: "baileys-gateway",
+      pinnedChatJids,
+    });
+  }
+
+  /**
    * Estado de chats de WhatsApp (H5). `completo`: lista completa de un lote de historial (un fijado o archivado ausente
    * significa "no"); false en chats.upsert/update (ausente = sin cambio). No crea chats ni toca la cola de mensajes.
    */

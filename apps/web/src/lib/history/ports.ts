@@ -79,6 +79,16 @@ export interface HistoryPorts {
   }): Promise<HistoryChatStateResult>;
 
   /**
+   * Caso de uso `reconciliarFijados` (R3): con la lista completa de fijados del canal tras una instantánea completa,
+   * desfija las conversaciones que no están en ella. Devuelve cuántas se desfijaron.
+   */
+  reconciliarFijados(input: {
+    organizationId: string;
+    channelId: string;
+    chatJids: readonly string[];
+  }): Promise<{ ok: true; desfijados: number } | { ok: false; code: string }>;
+
+  /**
    * Estado de importación (`historyState`) de varios chats del gateway, en una sola transacción. Devuelve `updated` por
    * chat, en el mismo orden: false si el chat aún no tiene conversación en el canal (no es un error).
    */

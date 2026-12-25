@@ -111,6 +111,7 @@ export class Gateway {
         this.logger.warn({ error: String(error) }, "gateway.contacts_capture_failed");
       }
     };
+    this.client.handlers.onFijadosCompletos = (chatJids) => this.history.enviarFijadosCompletos(chatJids);
     this.client.handlers.onChatState = (chats, completo) => {
       try {
         this.history.captureWaChatState(chats, completo);

@@ -100,3 +100,53 @@ export async function registrarEstadosImportacion(
     return { resultados };
   });
 }
+
+export interface ReconciliarFijadosInput {
+  organizationId: string;
+  channelId: string;
+  /**
+   * Lista COMPLETA de chats fijados del canal, tal como WhatsApp los tiene tras una instantánea completa del app state.
+   * Vacía si WhatsApp no tiene ninguno. Nunca se llama con una lista parcial: el gateway solo la envía tras una
+   * instantánea completa (ver apps/gateway-baileys/src/app-state-resync.ts).
+   */
+  chatJids: readonly string[];
+}
+
+export interface ReconciliarFijadosOutput {
+  /** Conversaciones del canal que estaban fijadas y se desfijan porque no están en la lista. */
+  desfijados: number;
+}
+
+/**
+ * Reconciliación de fijados (R3). Un desfijado en WhatsApp mientras el gateway estaba desconectado no llega nunca como
+ * evento: la instantánea completa sí lo trae (el fijado ausente significa "no fijado"). Deja `pinned_at = null` en las
+ * conversaciones del canal con fijado que no están en la lista, y no toca las demás. Lee todas las conversaciones
+ * fijadas antes de escribir, y escribe por el mismo puerto que el resto del estado de chat (R6). Idempotente.
+ *
+ * Un chat de la lista se compara también por su id original (además del enrutado de su @lid): ante la duda, un fijado no
+ * se quita.
+ */
+export async function reconciliarFijados(
+  input: ReconciliarFijadosInput,
+  deps: UowPorts,
+): Promise<UseCaseResult<ReconciliarFijadosOutput>> {
+  return inUnitOfWork(deps, async (tx) => {
+    const { organizationId, channelId, chatJids } = input;
+    const fijadas = await tx.conversations.listPinnedByChannel(organizationId, channelId);
+
+    const enLista = new Set<string>();
+    for (const jid of new Set(chatJids)) {
+      const routedJid = await routedPhoneJidOfLid(tx, { organizationId, channelId, externalId: jid, alternate: null });
+      enLista.add(channelIdentityId(organizationId, jid));
+      if (routedJid !== null) enLista.add(channelIdentityId(organizationId, routedJid));
+    }
+
+    let desfijados = 0;
+    for (const conversation of fijadas) {
+      if (conversation.identityId === null || enLista.has(conversation.identityId)) continue;
+      await tx.conversations.registrarEstadoChat(conversation.id, organizationId, { pinnedAt: null });
+      desfijados += 1;
+    }
+    return { desfijados };
+  });
+}

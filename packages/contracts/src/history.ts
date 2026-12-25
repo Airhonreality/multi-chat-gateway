@@ -117,6 +117,27 @@ export const HistoryChatStateBatch = z.object({
 });
 export type HistoryChatStateBatch = z.infer<typeof HistoryChatStateBatch>;
 
+/** Tope de chats fijados en una instantánea. WhatsApp admite pocos fijados; el tope solo evita un lote desbocado. */
+export const HISTORY_CHAT_PINS_MAX = 1000;
+
+/**
+ * Lista COMPLETA de chats fijados del canal, tras una instantánea completa del app state (R3). Un fijado de la base que
+ * no está en la lista se desfija. El gateway no la envía nunca con eventos parciales: solo tras una instantánea completa.
+ */
+export const HistoryChatPinsSnapshot = z.object({
+  schemaVersion: z.literal(1),
+  organizationId: UUID,
+  channelId: UUID,
+  provider: z.literal("baileys-gateway"),
+  pinnedChatJids: z.array(z.string().min(1)).max(HISTORY_CHAT_PINS_MAX),
+});
+export type HistoryChatPinsSnapshot = z.infer<typeof HistoryChatPinsSnapshot>;
+
+export const HistoryChatPinsResponse = z.object({
+  desfijados: z.number().int().nonnegative(),
+});
+export type HistoryChatPinsResponse = z.infer<typeof HistoryChatPinsResponse>;
+
 /** Respuesta por estado, en el mismo orden. `aplicado: false` = el chat no tiene conversación todavía (no es error). */
 export type HistoryChatStateResult =
   | { chatJid: string; ok: true; aplicado: boolean }

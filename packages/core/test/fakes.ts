@@ -117,6 +117,12 @@ export class FakeConversations {
       .map((c) => ({ ...c }));
   }
 
+  async listPinnedByChannel(organizationId: string, channelId: string): Promise<Conversation[]> {
+    return [...this.items.values()]
+      .filter((c) => c.organizationId === organizationId && c.channelId === channelId && c.pinnedAt != null)
+      .map((c) => ({ ...c }));
+  }
+
   async registrarEstadoChat(
     id: string,
     organizationId: string,

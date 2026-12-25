@@ -159,6 +159,20 @@ export class DrizzleConversationRepository implements ConversationRepository {
   }
 
   /**
+   * Conversaciones del canal con fijado (pinned_at no nulo), archivadas o no. Una sola lectura dentro del tenant.
+   */
+  async listPinnedByChannel(organizationId: string, channelId: string): Promise<Conversation[]> {
+    const c = schema.conversations;
+    return withTenant(this.db, organizationId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(c)
+        .where(and(eq(c.organizationId, organizationId), eq(c.channelId, channelId), sql`${c.pinnedAt} is not null`));
+      return rows.map(mapConversation);
+    });
+  }
+
+  /**
    * Estado del chat en WhatsApp (H5) y estado de importación del historial. Solo escribe las columnas que llegan; no toca
    * version, no leídas ni la hora del último mensaje (D97).
    */

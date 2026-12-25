@@ -523,6 +523,23 @@ export function repositoryContract(
         expect(trasDesfijar).toEqual(porActividad.filter((c) => c.id !== masReciente.id).map((c) => c.id));
       });
 
+      it("conversations.listPinnedByChannel devuelve solo las fijadas del canal y de la organización, archivadas o no", async () => {
+        // El fijado se escribe como en el resto del estado de chat (registrarEstadoChat), no con save.
+        const fijadaActiva = conversation(w);
+        const fijadaArchivada = conversation(w);
+        const sinFijar = conversation(w);
+        const otroCanal = conversation(w, { channelId: w.channelB });
+        const otraOrg = conversation(w, { organizationId: w.orgB, channelId: w.channelA });
+        for (const c of [fijadaActiva, fijadaArchivada, sinFijar, otroCanal, otraOrg]) await r.conversations.save(c);
+        await r.conversations.registrarEstadoChat(fijadaActiva.id, w.orgA, { pinnedAt: new Date(1_900_000_000_000) });
+        await r.conversations.registrarEstadoChat(fijadaArchivada.id, w.orgA, { pinnedAt: new Date(1_900_000_100_000), archived: true });
+        await r.conversations.registrarEstadoChat(otroCanal.id, w.orgA, { pinnedAt: new Date(1_900_000_000_000) });
+        await r.conversations.registrarEstadoChat(otraOrg.id, w.orgB, { pinnedAt: new Date(1_900_000_000_000) });
+
+        const fijadas = (await r.conversations.listPinnedByChannel(w.orgA, w.channelA)).map((c) => c.id).sort();
+        expect(fijadas).toEqual([fijadaActiva.id, fijadaArchivada.id].sort());
+      });
+
       it("conversations.listByOrganization con cursor recorre todo sin repetir ni saltar elementos", async () => {
         const seeded = await seedBoard();
         const all = (await r.conversations.listByOrganization(w.orgA)).map((c) => c.id);

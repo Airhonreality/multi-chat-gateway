@@ -97,6 +97,12 @@ export class MemoryConversationRepository implements ConversationRepository {
     return null;
   }
 
+  async listPinnedByChannel(organizationId: string, channelId: string): Promise<Conversation[]> {
+    return [...this.items.values()]
+      .filter((c) => c.organizationId === organizationId && c.channelId === channelId && c.pinnedAt != null)
+      .map((c) => ({ ...c }));
+  }
+
   async findByChannelIdentity(
     channelId: string,
     identityId: string,

@@ -67,6 +67,8 @@ export interface FakeCore extends HistoryCore {
   /** Lotes de estados de chat (H5) recibidos por postWaChatStates, en orden. */
   waChatStates: HistoryChatState[][];
   postWaChatStates: M;
+  /** Listas completas de fijados (R3) recibidas por postWaPinsSnapshot, en orden. */
+  postWaPinsSnapshot: M;
   postHistory: M;
   planMedia: M;
   completeMedia: M;
@@ -126,6 +128,8 @@ export function fakeCore(): FakeCore {
       waChatStates.push(states);
       return states.map((estado) => ({ chatJid: estado.chatJid, ok: true, aplicado: true }));
     }),
+    // Por defecto el núcleo acepta la lista completa de fijados (R3) y no desfija nada.
+    postWaPinsSnapshot: vi.fn(async (_snapshot: unknown) => ({ desfijados: 0 })),
     // Por defecto la base da por buenos todos los chats (anclas presentes y mensajes suficientes).
     verifyChats: vi.fn(async (chats: Array<{ chatJid: string; expectedMessages: number }>) =>
       chats.map((chat) => ({

@@ -21,7 +21,7 @@ import { segundosDeMensaje } from "./message-time";
 import { SessionVault } from "./vault";
 import { resolveSyncMarker } from "./sync-marker";
 import { promises as fs } from "node:fs";
-import { ResincronizacionFijados } from "./app-state-resync";
+import { RecolectorFijados, ResincronizacionFijados, esperarFinDeBuffer } from "./app-state-resync";
 import { EsperaExponencial } from "./history/espera-exponencial";
 
 export interface IncomingMessage {
@@ -72,6 +72,11 @@ export interface BaileysHandlers {
    * lotes de historial llegan por `onHistorySync` con su propio estado.
    */
   onChatState?: (chats: ChatBaileys[], completo: boolean) => void;
+  /**
+   * Lista COMPLETA de chats fijados tras una instantánea completa del app state (R3). Solo se llama con una instantánea
+   * aplicada; si lanza, la resincronización entera se reintenta.
+   */
+  onFijadosCompletos?: (chatJids: string[]) => Promise<void>;
   /**
    * Cada socket nuevo (también en las reconexiones), con sus credenciales de apertura. La captura cruda de la primera
    * conexión se engancha aquí (src/raw-capture-session.ts). Un fallo en este hook no impide abrir el socket.
@@ -246,12 +251,24 @@ export class BaileysClient {
     });
     this.socket = sock;
     // La versión y las claves se leen/escriben por el mismo almacén que usa Baileys (sock.authState, con caché).
+    const recolector = new RecolectorFijados();
     this.resincronizacion = new ResincronizacionFijados({
       reiniciarVersion: async (coleccion) => {
         await sock.authState.keys.set({ "app-state-sync-version": { [coleccion]: null } });
       },
       resincronizar: (colecciones, isInitialSync) =>
         sock.resyncAppState(colecciones as Parameters<typeof sock.resyncAppState>[0], isInitialSync),
+      // Una instantánea aplicada deja la versión guardada en un número mayor que 0 (una que falla la deja en 0).
+      versionGuardada: async (coleccion) => {
+        const { [coleccion]: estado } = await sock.authState.keys.get("app-state-sync-version", [coleccion]);
+        return Number(estado?.version ?? 0);
+      },
+      esperarVaciado: () => esperarFinDeBuffer(sock.ev),
+      recolector,
+      enviarFijados: async (chatJids) => {
+        if (!this.handlers.onFijadosCompletos) throw new Error("sin receptor de fijados");
+        await this.handlers.onFijadosCompletos(chatJids);
+      },
       log: {
         info: (obj, msg) => logger.info(obj, msg),
         warn: (obj, msg) => logger.warn(obj, msg),
@@ -330,8 +347,14 @@ export class BaileysClient {
       const names = contactNamesOf(contacts, this.ahora());
       if (names.length > 0) this.handlers.onContacts?.(names);
     });
-    sock.ev.on("chats.upsert", (chats) => this.handlers.onChatState?.(chats, false));
-    sock.ev.on("chats.update", (updates) => this.handlers.onChatState?.(updates, false));
+    sock.ev.on("chats.upsert", (chats) => {
+      recolector.observar(chats);
+      this.handlers.onChatState?.(chats, false);
+    });
+    sock.ev.on("chats.update", (updates) => {
+      recolector.observar(updates);
+      this.handlers.onChatState?.(updates, false);
+    });
     sock.ev.on("messaging-history.set", (set) => {
       this.handlers.onHistorySync?.({
         syncType: set.syncType ?? null,

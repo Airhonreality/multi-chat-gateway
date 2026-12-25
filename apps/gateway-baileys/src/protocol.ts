@@ -9,6 +9,8 @@ import { HISTORY_CHAT_STATE_BATCH_MAX } from "@agency/contracts";
 import type {
   HistoryAnchor,
   HistoryAnchorsResponse,
+  HistoryChatPinsResponse,
+  HistoryChatPinsSnapshot,
   HistoryChatState,
   HistoryChatStateBatchItem,
   HistoryChatStateBatchResponse,
@@ -52,6 +54,7 @@ export const CORE_PATHS = {
   historyEvents: "/api/gateway/events",
   /** Lote de estados de chat de WhatsApp (fijado, archivado, última actividad; H5). Ver apps/web/src/app/api/gateway/chat-states. */
   historyChatStates: "/api/gateway/chat-states",
+  historyChatPins: "/api/gateway/chat-pins",
 } as const;
 
 /** Error HTTP del núcleo con el código de estado (para clasificar reintentos). */
@@ -115,6 +118,11 @@ export interface HistoryCore {
    * fallan; el llamador lo reintenta.
    */
   postWaChatStates(states: HistoryChatState[]): Promise<WaChatStateResult[]>;
+  /**
+   * Lista COMPLETA de fijados del canal tras una instantánea completa (R3). Lanza si la red o el núcleo fallan; el
+   * llamador reintenta la resincronización entera.
+   */
+  postWaPinsSnapshot(snapshot: HistoryChatPinsSnapshot): Promise<HistoryChatPinsResponse>;
 }
 
 /**
@@ -249,6 +257,15 @@ export class CoreClient implements HistoryCore {
     });
     if (!respuesta || !Array.isArray(respuesta.results)) throw new InfraError("estados de chat: respuesta sin resultados");
     return respuesta.results;
+  }
+
+  async postWaPinsSnapshot(snapshot: HistoryChatPinsSnapshot): Promise<HistoryChatPinsResponse> {
+    const respuesta = await this.fetchJson<HistoryChatPinsResponse | undefined>(CORE_PATHS.historyChatPins, {
+      method: "POST",
+      body: snapshot,
+    });
+    if (!respuesta || typeof respuesta.desfijados !== "number") throw new InfraError("fijados: respuesta sin desfijados");
+    return respuesta;
   }
 
   async verifyChats(chats: HistoryVerifyChat[]): Promise<HistoryVerifyResponse["results"]> {

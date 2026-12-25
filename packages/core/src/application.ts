@@ -46,6 +46,11 @@ export interface ConversationRepository {
     organizationId: string,
     estado: { pinnedAt?: Date | null; archived?: boolean; waConversationTimestamp?: Date | null; historyState?: "pending" | "importing" | "complete" | "partial" | "paused" | "failed" },
   ): Promise<void>;
+  /**
+   * Conversaciones del canal con fijado (pinned_at no nulo), de cualquier estado de archivo. Lo usa la reconciliación de
+   * fijados (R3): lee todas antes de escribir nada.
+   */
+  listPinnedByChannel(organizationId: string, channelId: string): Promise<Conversation[]>;
   findByChannelIdentity(
     channelId: string,
     identityId: string,

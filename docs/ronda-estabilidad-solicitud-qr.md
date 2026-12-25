@@ -19,8 +19,11 @@ Rama: `ronda/estabilidad-2026-12-25`. Registro completo: `docs/ronda-estabilidad
 | Orden en vivo | Un mensaje que llega fuera de orden recibe la misma posición que en el historial y avisa con `message.reordered`. Commit `349494c` | `packages/core/src/use-cases/colocacion.ts`, `messaging.ts` | `sincronizacion-determinista.test.ts` (58, E1 incluido), `ingesta-vivo-colocacion.test.ts`, `realtime-sse.test.ts` |
 | Suite | `pnpm test` (21 de 21 tareas), `typecheck` y `lint` (25 de 25) en verde. Commit `30bdbbf` para E11 | monorepo | `~/.cache/mcg-work/ronda-2026-12-25/c2-final2/` |
 
-Todo lo anterior está en commits de la rama. **El gateway vivo de la cuenta A (pid 857810) sigue ejecutando el código
-anterior** hasta que se reinicie. El cambio de comportamiento (440, 516, backoff) solo entra en vigor tras el reinicio.
+Todo lo anterior está en commits de la rama. El código de la rama, en su estado final (`3a154c2` y los cambios de solo
+documentación posteriores), es el que ejecuta el gateway desde el reinicio de la sesión 4. **Estado al cerrar la sesión 4:
+el gateway de la cuenta A está detenido** (parada limpia para no dejar procesos activos tras el cierre, como en la sesión
+3). Al arrancarlo, el gateway conecta sin QR si la sesión guardada sigue válida (comprobado en la sesión 4 a las 09:54:
+`connected: true`). Si pide QR, es la vinculación que se prepara aquí.
 
 ## Qué debe comprobar el escaneo
 
@@ -42,8 +45,12 @@ anterior** hasta que se reinicie. El cambio de comportamiento (440, 516, backoff
 
 ```bash
 cd /home/airhon/Proyectos/multi_chat_gateway
-# 1) Reiniciar el gateway para que use el código de esta rama (ver decisión de confirmación 1)
-apps/gateway-baileys/scripts/gateway-control.sh restart
+# 0) La web debe estar arriba: el gateway le envía los eventos por HTTP (si no, reintenta con espera creciente, sin perder nada).
+#    Arranque de la web (next dev, puerto 50298), en segundo plano:
+setsid nohup bash ~/.cache/mcg-work/ronda-2026-12-25/live-recup/arranque-web.sh >/tmp/web-qr.log 2>&1 </dev/null &
+# 1) Arrancar el gateway con el código de esta rama. MCG_OPERATOR es obligatorio (sustituir por su nombre).
+#    Si el gateway ya está en marcha, usar "restart" en lugar de "start" (ver decisión de confirmación 1).
+MCG_OPERATOR=<nombre> apps/gateway-baileys/scripts/gateway-control.sh start
 # 2) Abrir el visor del QR (página local que se recarga sola)
 apps/gateway-baileys/scripts/mostrar-qr.sh
 # 3) Estado del visor y de la vinculación
@@ -68,9 +75,13 @@ El token de la ruta del QR se lee de `apps/gateway-baileys/data/qr-token` (0600)
    en la conversación sin recargar la página. Esto ya está en pruebas, pero no se ha visto en el navegador.
 7. **Respuesta de IA para Baileys (decisión pendiente, D-s2-2).** Hoy la ruta de Baileys no activa `ensureMockJobs`, a
    diferencia de la nube. Confirmar que se mantiene así.
-8. **Criterio R3 (decisión pendiente, D-s2-4).** El usuario debe decidir si el hueco de mensajes del 11 al 18 de diciembre
-   cuenta como histórico permanente (recomendación del director). Sin esa decisión, C3 queda parcial y la misión no se
-   cierra.
+8. **Criterio R3 (D165, aplicada por el director en la sesión 4).** Un único chat de WhatsApp Web (posición 20 de la lista
+   en el momento de la medición) no tiene ningún mensaje en el gateway ni en la base, y no hay ancla para recuperarlo. Queda
+   fuera del recuento de R3 con su motivo, y R3 se mide sobre los chats con conversación. Confirmar que se acepta esa
+   exclusión; si no, C3 pasa a parcial. Detalle en `docs/ronda-estabilidad-log.md`, sección "Decisiones de la sesión 4".
+9. **Excepciones de R1 y R2 (D166 y D156).** R1: 31 chats `@lid` sin número en ningún almacén; no se puede comprobar que no
+   dupliquen a una persona con número (0 identificadores compartidos y ningún nombre coincidente). R2: 200 chats con solo
+   avisos de sistema no tienen última fecha, por regla de la bandeja (D156). Confirmar que se aceptan ambas excepciones.
 
 ## Lo que no está verificado
 

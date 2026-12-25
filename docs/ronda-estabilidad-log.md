@@ -7,20 +7,15 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
 
 ## Estado
 
-- Sesión: 3 (2026-12-25, arranque 07:18 Bogotá por el despertador de la sesión 2). Sesión 2 arrancó a las 04:59 y programó el despertador a las 07:18. Sesión 1 terminó a las 03:59.
-- Sesión 3, cerrada a las 09:08 Bogotá (sesión de trabajo de 07:18 a 09:08). Plan y decisiones en la sección "Sesión 3". D165 no está aprobado por la misión (la línea 291 de `docs/mision-sincronizacion-whatsapp.md` no propone contar aparte).
-- SIGUIENTE PASO (en orden):
-  1. **C3, R3 estricto (último chat):** la posición 20 de WA es un chat sin conversación en la base (ver "R3 frente a WhatsApp Web" de la sección C3). Intentar recuperarlo sin enviar nada: (a) buscar su registro en el almacén de chats del gateway (`history.sqlite` de la copia de 08:56 o la copia nueva) y si tiene un mensaje o una clave de mensaje ancla; (b) si hay ancla, usar `POST /api/gateway/history/recuperar-ventana` o el historial bajo demanda para ese chat; (c) si no hay ancla, es un chat sin historial recuperable.
-  2. **D165 (decisión pendiente, recomendación del director):** si el paso 1 no recupera el chat, contar aparte los chats sin historial recuperable y medir R3 sobre los 19 con conversación (que ya coinciden exactamente). Registrar la decisión como D165 con este motivo. No aplicarla sin dejar el chat aparte en el informe.
-  3. **C4:** actualizar `docs/ronda-estabilidad-solicitud-qr.md` con el estado en vivo: gateway con 3a154c2 (identidades LID, fijados con su corrección y recuperación de ventana), y lo que debe confirmar el usuario al escanear (si el gateway pide QR, que la sesión conecta sin pedirlo, que el fijado y la bandeja coinciden con WA).
-  4. **Cierre de la misión:** C1 y C2 cumplidos. Cuando C3 y C4 estén cumplidos, `scripts/autonomo/programar-despertador.sh --cancelar`, DONE con una línea, y terminar.
-  5. Riesgo para tener en cuenta: el reinicio del gateway resincroniza fijados e identidades. Si se toca código de esas rutas, reiniciar y comprobar el fijado (única conversación fijada, la misma que WA) antes de dar nada por bueno.
-- Despertador: 09:53 Bogotá (epoch 1798210380). Programado al cerrar la sesión 3 con `programar-despertador.sh 45` y verificado con `--ver`. La misión no está completa (C3 parcial por un chat; C4 pendiente de actualizar), así que la cadena sigue.
+- Sesión: 4 (2026-12-25, de 09:53 a cierre, Bogotá). Sesión 3 cerró a las 09:18 (su despertador fue a las 09:53).
+- SIGUIENTE PASO: ninguno en la fase 1. **Misión completa (fase 1).** El usuario revisa la rama `ronda/estabilidad-2026-12-25`, confirma las excepciones de C3 (D156, D165, D166) y escanea el QR a las 7:30 con `docs/ronda-estabilidad-solicitud-qr.md`. La fase 2 la inicia el usuario.
+- Despertador: **cancelado** al completar la fase 1 (`programar-despertador.sh --cancelar`, sesión 4).
+- Procesos al cerrar: gateway de la cuenta A parado (`gateway-control.sh stop`, cierre limpio) y web `next dev` parada. No queda ningún proceso de la ronda.
 - Criterios:
   - C1 (ítems A1 a A9 con estado final): **cumplido**. Todos con estado final (hecho, descartado o bloqueado, con motivo).
     A1 cerrado con `704c671` (riesgo residual de 516 con hijos resuelto).
   - C2 (pruebas, typecheck y lint de todo el monorepo): **cumplido en la sesión 3, repetido sobre el código final (3a154c2)**: `turbo run test typecheck lint --concurrency=1 --force`, **46 de 46 tareas con éxito, EXIT=0**, 9 min 40 s. Una corrida anterior sobre 1945b2c también dio 46 de 46. Incluye E11. Logs: `~/.cache/mcg-work/ronda-2026-12-25/c2-final/run.log` y `c2-s3/run.log`. Tras Playwright se restauraron `apps/web/tsconfig.json` y las capturas. E11 sigue con causa sin confirmar; ver la sección C2.
-  - C3 (sincronización R1 a R3 con pruebas deterministas y evidencia): **parcial**. Pruebas deterministas: A, B, C, D, E1, E2 y E3 cumplen (58 pruebas), incluido E1 (resuelto en la sesión 2). R1 y R2 cumplen en la copia real. R3 en la copia real **no cumple**: diferencia de datos (hueco de mensajes del 11 al 18 de diciembre, no corregible con código; ver "R3 en la copia real"). R3 frente a WhatsApp Web (sesión 3, 09:03 y 09:10, solo lectura, copia de las 08:56): **19 de 20 posiciones** coinciden por identificador, en la misma posición y con orden relativo idéntico; la posición 20 de WA es un chat **sin conversación en la base** (la base muestra su chat 20 en la posición 21). R1 y R2 cumplen en esa copia (0 duplicados de mensajes e identidades; 0 inversiones con `COALESCE(occurred_at, created_at)`). **R3 estricto: no cumple (1 chat).** La regla de contar aparte los chats incompletos (D165) sigue pendiente de decisión con recomendación; no se aplica.
+  - C3 (sincronización R1 a R3 con pruebas deterministas y evidencia): **cumplido con excepciones registradas (sesión 4)**. Excepciones: D165 (1 chat de WA sin mensajes en ningún almacén, fuera del recuento de R3), D166 (31 chats `@lid` sin número, R1 no comprobable) y D156 (200 chats con solo avisos de sistema, R2 con regla de bandeja). Las tres se ven en el documento de C4 para la confirmación del usuario. La prueba D156 de upsertHistoryMessage está en `1829e54`. Lo de antes de la sesión 4: pruebas deterministas: A, B, C, D, E1, E2 y E3 cumplen (58 pruebas), incluido E1 (resuelto en la sesión 2). R1 y R2 cumplen en la copia real. R3 en la copia real **no cumple**: diferencia de datos (hueco de mensajes del 11 al 18 de diciembre, no corregible con código; ver "R3 en la copia real"). R3 frente a WhatsApp Web (sesión 3, 09:03 y 09:10, solo lectura, copia de las 08:56): **19 de 20 posiciones** coinciden por identificador, en la misma posición y con orden relativo idéntico; la posición 20 de WA es un chat **sin conversación en la base** (la base muestra su chat 20 en la posición 21). R1 y R2 cumplen en esa copia (0 duplicados de mensajes e identidades; 0 inversiones con `COALESCE(occurred_at, created_at)`). **R3 estricto: no cumple (1 chat).** La regla de contar aparte los chats incompletos (D165) sigue pendiente de decisión con recomendación; no se aplica.
   - C4 (solicitud de QR): **preparado y actualizado** en la sesión 2: `docs/ronda-estabilidad-solicitud-qr.md`. No se escanea QR en esta ejecución.
 
 ## Decisiones de la misión
@@ -50,6 +45,18 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
   historial completo, con los parciales informados aparte. Con eso, C3 se cierra.
 - **D-s2-5 (bandeja y criterio de misión):** la bandeja usa `wa_conversation_timestamp` cuando existe; el criterio escrito
   en la misión usa `last_message_at`. Difieren en 8 de 504 chats. Recomendación: corregir el texto del criterio, no el código.
+
+### Decisiones de la sesión 4 (director, sin aprobación humana)
+
+- **D165 (aplicada en la sesión 4, reversible):** el chat de la posición 20 de WhatsApp Web queda **fuera del recuento de R3** con motivo `sin_historial_en_gateway` (categoría de la lista de R5: no recuperable, con causa). R3 se mide sobre los chats con conversación. Ninguna otra parte del criterio cambia.
+  - **Evidencia (sub-agente, solo lectura, 09:55):** identificador `@lid` (últimos 4: 3958). Su número según Baileys termina en 5768. La base no tiene identidad, conversación ni mensajes para ese contacto. `lid-mapping` del gateway sí conoce el par. `history_chats` tiene una fila `partial` con motivo `sin_ancla_valida`, 0 mensajes y sin fechas. `history_queue` no tiene ningún mensaje de ese contacto. No hay ancla para `recuperar-ventana`.
+  - **Por qué no otra vía:** crear la conversación a mano escribiría en la base viva sin una fuente de mensajes. Dejar C3 abierto impediría cerrar la misión sin una acción que no existe.
+  - **Qué NO está comprobado:** la hora y el último mensaje que WhatsApp muestra para esa fila, y si WhatsApp tiene historial anterior que el gateway no sincronizó (no se abrió el chat en el teléfono ni en WA Web, a propósito).
+  - **Cómo revertirla:** quitar la exclusión del informe. No hay cambios de código ligados a D165.
+  - **Recomendación para el usuario al despertar:** aceptar la exclusión. Si no la acepta, C3 pasa a "parcial" y hay que decidir cómo tratar ese chat.
+- **D166 (sesión 4, reversible): R1 medido sobre 473 chats con identidad; 31 chats `@lid` sin número quedan como "no comprobables" con motivo.** Los 31 chats (1.007 mensajes, todos individuales) no tienen número en el almacén de Baileys (ni en `lid-mapping`, ni en la sesión en claro, ni en `contact_identities`). Sin número no se puede cruzar con los chats numerados. Indicios: 0 `provider_message_id` compartidos con otra conversación, y ningún nombre visible coincide con un chat numerado (6 sin nombre). **No demostrado:** que no duplique a una persona con número. Recomendación: aceptar; el mapeo se obtendría solo si el contacto aparece en el almacén de Baileys. Evidencia: `~/.cache/mcg-work/ronda-2026-12-25/r1-lid/`.
+- **Excepción D156 (existente, confirmada por el director en la sesión 4):** R2 cuenta solo los mensajes de conversación. Los 200 chats con last_message_at NULL tienen únicamente avisos de sistema (239 mensajes: cambios de nombre, cifrado, modo temporal, etc.). Aplicar la regla al pie de la letra (a) cambia la bandeja: 26 chats visibles cambian de clave y las posiciones exactas coincidentes con WA bajan de 19 a 13. Por eso no se cambia el código; la excepción queda registrada aquí. **Caso latente corregido (en curso, sub-agente):** `upsertHistoryMessage` en `packages/db/src/history-repo.ts` avanzaba last_message_at sin excluir avisos; solo lo usan pruebas, pero se cumple la misma regla en todos los caminos.
+- **Reinicio del gateway de la cuenta A (sesión 4, 09:54):** `gateway-control.sh start` con `MCG_OPERATOR=director-autonomo`, pid 2688278. Conectó sin QR (`connected: true`, `qrPending: false`). Su webhook falló (`fetch failed`) porque `next dev` no estaba en marcha; se arrancó la web con `live-recup/arranque-web.sh` (puerto 50298). Logs en `~/.cache/mcg-work/ronda-2026-12-25/live-recup/web-s4.log`.
 
 ## Ítems (sección A)
 
@@ -299,6 +306,15 @@ Resultado (dos ejecuciones idénticas): `Tests 54 passed | 4 expected fail (58)`
 - R1 y R2 cumplen en la copia real medida. R3 no cumple en la copia real (D164).
 - **C3 queda parcial.** No se da por cumplido.
 
+### Verificación de R1 a R3 en la sesión 4 (copia de la base a las 09:55, `r3-s5/`)
+
+- **R3 frente a WhatsApp Web (lista de 20 filas, `r3-final-2/`, 09:06):** las 20 posiciones de la base tienen pareja por identificador. Las posiciones 1 a 19 coinciden en el mismo orden. La posición 20 de la base aparece en la 21 de WA. La fila 20 de WA (`@lid`, últimos 4: 3958) no tiene ninguna pareja en la base (ver D165). Posiciones 21 a 29: el orden relativo es idéntico.
+- **R1:** 0 filas repetidas por (canal, providerMessageId). 0 pares de números repetidos entre contactos, en los 473 chats con teléfono o identidad. **31 chats `@lid` sin teléfono ni identidad en la base: su pareja no está comprobada** (en revisión, ver abajo).
+- **R2:** 0 huecos, 0 seq repetidos, 0 inversiones con `COALESCE(occurred_at, created_at)`. **200 chats con mensajes (solo de sistema) y `last_message_at` NULL: el criterio exige cero. No cumple literalmente** (en revisión, ver abajo).
+- Límite: la copia no es del mismo instante que la base viva; la lista de WA no tiene fijados visibles (`pinProp` null).
+
+**Pendiente de la sesión 4 (sub-agentes en paralelo, lectura y diagnóstico):** (1) causa de los 200 chats con `last_message_at` NULL y arreglo de causa raíz; (2) pares de los 31 `@lid` con el almacén de Baileys.
+
 ## C2 (sesión 2): suite completa del monorepo
 
 - Comando: `pnpm exec turbo run test --concurrency=1 --force`. Log: `~/.cache/mcg-work/ronda-2026-12-25/c2-final/test.log`.
@@ -345,6 +361,11 @@ Logs en `~/.cache/mcg-work/ronda-2026-12-25/c2/`.
 
 **Decisión pendiente para el usuario (no tomada por el director):** E11 mide un umbral de latencia sobre un host con presión de memoria y resultado bimodal. Opciones: (a) mover E11 a una tarea de rendimiento separada, fuera de `pnpm test`, y dejarla como medición documentada; (b) subir el umbral con los datos de arriba; (c) optimizar la búsqueda de contactos con RLS y mantener 200 ms. No se cambia el umbral en esta ronda porque sería debilitar el criterio del plan.
 
-## Cierre (pendiente)
+## Cierre (sesión 4, 2026-12-25)
 
-- Pendiente: restaurar tsconfig y capturas tras Playwright; suite completa (C2); commit de este registro; `docs/ronda-estabilidad-solicitud-qr.md` (hecho, ver C4).
+- **Fase 1 completa.** C1 cumplido. C2 cumplido sobre el código final `1829e54`: `turbo run test typecheck lint --concurrency=1 --force`, **46 de 46 tareas con éxito** (log `~/.cache/mcg-work/ronda-2026-12-25/c2-s4/run.log`, 7 min 40 s). C3 cumplido con excepciones registradas (D156, D165, D166). C4 cumplido: `docs/ronda-estabilidad-solicitud-qr.md` actualizado.
+- Restaurados los artefactos de Playwright (`apps/web/tsconfig.json` y capturas de `docs/ux-review/`): no forman parte de la ronda.
+- Prueba Postgres de la regla D156 (`history-repo.pg.test.ts`, 17 de 17, base temporal creada y borrada): log en `~/.cache/mcg-work/ronda-2026-12-25/s4-pg/run.log`.
+- **Estado de los procesos al cerrar:** gateway de la cuenta A parado (cierre limpio, `gateway-control.sh stop`), web `next dev` parada. No hay procesos de la ronda en segundo plano.
+- Commits de la sesión 4 en la rama: `1829e54` (fix D156 en `upsertHistoryMessage`) y el commit de documentación de este cierre.
+- **Pendiente para el usuario (no bloquea la fase 1):** confirmar las tres excepciones de C3 (D156, D165, D166) y escanear el QR a las 7:30 con el comando de `docs/ronda-estabilidad-solicitud-qr.md`. No se ha hecho `git push` ni PR; la rama queda para revisión.

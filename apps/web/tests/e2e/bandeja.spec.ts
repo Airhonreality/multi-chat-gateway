@@ -48,8 +48,13 @@ test.describe("Envío y estados de entrega", () => {
   });
 
   test("fallo de envío muestra Fallido y Reintentar; cada reintento crea un intento nuevo", async ({ page }) => {
+    // Plazo propio: el primer envío y cada reintento compilan la ruta en next dev a demanda, y con los 11
+    // servidores en marcha ese primer POST supera los 30 s del plazo por defecto de la prueba.
+    test.setTimeout(120_000);
     // envio-fallido: 1.er y 2.º envío permanentes, 3.º correcto (los transitorios se prueban en packages/mock).
     await page.goto(`${E2E_SERVERS.envioFallido}/inbox`);
+    // Calentamiento: la página está hidratada (lista cargada) antes de pulsar Enviar.
+    await expect(conversationList(page).locator("[data-conversation-id]")).toHaveCount(6);
     await composer(page).fill("Mensaje que fallará");
     const posted = sendResponse(page);
     await sendButton(page).click();
@@ -77,7 +82,12 @@ test.describe("Envío y estados de entrega", () => {
   // Intención ajustada (CG-01): ya no hay botón "Comprobar estado" en un mensaje que el servidor no puede
   // consultar. Se comprueba que el aviso explica qué hacer y que el mensaje no se reenvía ni se duplica.
   test("resultado desconocido no se reenvía: el aviso pide comprobarlo y no hay botón de reenvío", async ({ page }) => {
+    // Mismo motivo que la prueba anterior: el POST de envío lo compila next dev a demanda y supera el plazo
+    // por defecto de 30 s bajo carga. Se amplía solo esta prueba; la aserción no cambia.
+    test.setTimeout(120_000);
     await page.goto(`${E2E_SERVERS.envioDesconocido}/inbox`);
+    // Calentamiento: la página está hidratada (lista cargada) antes de pulsar Enviar.
+    await expect(conversationList(page).locator("[data-conversation-id]")).toHaveCount(6);
     await composer(page).fill("Mensaje sin confirmar");
     const posted = sendResponse(page);
     await sendButton(page).click();

@@ -11,7 +11,7 @@
   "types": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude test/crm-search-volume.test.ts && vitest run test/crm-search-volume.test.ts",
     "test:pg": "PG_REQUIRED=1 vitest run pg.test.ts",
     "lint": "eslint .",
     "db:generate": "drizzle-kit generate",

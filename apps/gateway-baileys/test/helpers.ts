@@ -148,6 +148,7 @@ export interface FakeNet extends HistoryNetwork {
   isConnected: boolean;
   fetchOlder: M;
   resolvePn: M;
+  resolveLid: M;
   downloadMedia: M;
   requestPlaceholderResend: M;
 }
@@ -159,6 +160,7 @@ export function fakeNet(): FakeNet {
     downloadMedia: vi.fn(async () => Buffer.from("contenido de prueba")),
     requestPlaceholderResend: vi.fn(async () => undefined),
     resolvePn: vi.fn(async () => null),
+    resolveLid: vi.fn(async () => null),
   } as unknown as FakeNet;
 }
 

@@ -14,6 +14,7 @@ import { CoreHttpError, HISTORY_BATCH_MAX, InfraError, type HistoryCore, type Wa
 import { esEstado, SYNC_TYPE_ON_DEMAND, whatsappStatusOf, type HistoryBatch } from "../socket";
 import { comoContratoEstado, EstadosDeChatPendientes, estadoDeChat, type ChatBaileys, type EstadoChatWa } from "./chat-estado";
 import { LID_SUFFIX, maskJid, PN_SUFFIX, resolveRequestJid } from "./identity";
+import { lidDeTelefono, telefonoDeLid } from "../lid-resolution";
 import { mapWAMessage, messageSeconds, tamanoDeclarado, tieneClaveDeCifrado, tieneUrlDeDescarga, type MapContext } from "./mapper";
 import { CuotaReenvios, faseInicial, pasarAPidiendo, type CausaMedio, type DetalleMedio, type FaseMedio } from "./medios";
 import { EsperaExponencial } from "./espera-exponencial";
@@ -71,6 +72,8 @@ export interface HistoryNetwork {
   fetchOlder(key: WAMessageKey, oldestTs: number, count: number): Promise<string>;
   /** Número (@s.whatsapp.net) de un @lid según el almacén de mapeos de Baileys; null si no se conoce. */
   resolvePn(lid: string): Promise<string | null>;
+  /** @lid de un número (@s.whatsapp.net) según el mismo almacén, en sentido inverso; null si no se conoce. Sin red. */
+  resolveLid(telefono: string): Promise<string | null>;
   /** `signal` cancela la descarga HTTP. El servicio aplica además su propio límite (ver conLimite). */
   downloadMedia(message: WAMessage, signal?: AbortSignal): Promise<Buffer>;
   requestPlaceholderResend(key: WAMessageKey): Promise<void>;
@@ -408,13 +411,15 @@ export class HistoryService {
       chatJids: () => this.store.allChats().map((chat) => chat.jid),
       isConnected: () => this.deps.net.isConnected,
       resolverJid: (jid) => resolveRequestJid(jid, (lid) => this.deps.net.resolvePn(lid)),
+      resolverLid: (telefono) => lidDeTelefono(telefono, (pn) => this.deps.net.resolveLid(pn)),
+      resolverPn: (lid) => telefonoDeLid(lid, null, (l) => this.deps.net.resolvePn(l)),
       pedirPagina: async (key, cursorTs, count) => {
         const sessionId = await this.pedirPaginaHistorial(key, cursorTs, count);
         this.sesionesVentana.add(sessionId);
         return sessionId;
       },
       esperarPagina: (sessionId, timeoutMs) => this.awaitOnDemand(sessionId, timeoutMs),
-      ingerir: (message) => this.ingerirDeVentana(message),
+      ingerir: (message, chatJid) => this.ingerirDeVentana(message, chatJid),
       retener: (jid) => this.store.retenerEtapa(jid, this.now()),
       liberar: (jid) => {
         this.store.liberarEtapa(jid);
@@ -439,13 +444,13 @@ export class HistoryService {
   }
 
   /** Ingesta de una página de la recuperación de ventana: la misma ruta que el historial, con el resultado para el informe. */
-  private ingerirDeVentana(message: WAMessage): ResultadoIngesta {
+  private ingerirDeVentana(message: WAMessage, chatJid: string): ResultadoIngesta {
     // Un mensaje no importable no entra en la cola; si su hora no es válida, la ingesta normal lo deja en cuarentena (D71).
     if (mapWAMessage(message, this.mapContext("history")).status === "skipped") {
-      this.enqueueMessage(message, "history", true, true);
+      this.enqueueMessage(message, "history", true, true, chatJid);
       return "omitido";
     }
-    return this.enqueueMessage(message, "history", true, true) ? "nuevo" : "existente";
+    return this.enqueueMessage(message, "history", true, true, chatJid) ? "nuevo" : "existente";
   }
 
   /* ------------------------------------------------------------------ */
@@ -1026,7 +1031,11 @@ export class HistoryService {
    * se guardan en la etapa del chat hasta que el chat termina, para entregarlo ordenado (D142). Devuelve true si el
    * elemento es nuevo. El contador de importados suma una vez por mensaje, aunque llegue por historial y por tiempo real.
    */
-  private enqueueMessage(message: WAMessage, origin: "history" | "realtime", etapa = false, deVentana = false): boolean {
+  /**
+   * `chatEtapa`: el chat que se recupera. Solo la recuperación de ventana lo pasa: su etapa, su retención y su contador van
+   * por ese chat aunque el mensaje llegue con @lid (el evento conserva su JID y la publicación lo lleva a su número).
+   */
+  private enqueueMessage(message: WAMessage, origin: "history" | "realtime", etapa = false, deVentana = false, chatEtapa: string | null = null): boolean {
     const result = mapWAMessage(message, this.mapContext(origin));
     if (result.status === "skipped") {
       if (result.reason === "hora_invalida") return this.ponerEnCuarentena(message);
@@ -1035,7 +1044,8 @@ export class HistoryService {
 
     const { event, variant, needsMedia } = result;
     const jid = event.chatJid;
-    this.guardarNombreDeChatSeguro(jid, event.chatKind as ChatKind, event);
+    // La fila de chat es la del chat que se recupera (no la del @lid del mensaje): así no nace un chat @lid aparte.
+    this.guardarNombreDeChatSeguro(chatEtapa ?? jid, event.chatKind as ChatKind, event);
     // Una recuperación de ventana solo añade mensajes: no mueve el cursor de backfill (que encolaría el historial completo
     // del chat) ni revisa huecos (que puede cambiar el estado del chat).
     if (!deVentana) this.anchorCursor(message, jid, variant);
@@ -1052,13 +1062,13 @@ export class HistoryService {
       const payload = needsMedia
         ? ({ event, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies MediaPayload)
         : ({ event } satisfies MessagePayload);
-      inserted = this.etapaDeHistorial(jid, naturalKey, ordenable, event.providerMessageId, needsMedia ? "media" : "message", payload, now);
+      inserted = this.etapaDeHistorial(chatEtapa ?? jid, naturalKey, ordenable, event.providerMessageId, needsMedia ? "media" : "message", payload, now);
     } else {
       inserted = needsMedia
         ? this.store.enqueue("media", naturalKey, { event, rawJson: JSON.stringify(message, BufferJSON.replacer) } satisfies MediaPayload, now)
         : this.store.enqueue("message", naturalKey, { event } satisfies MessagePayload, now);
     }
-    if (inserted && variant === "msg" && !yaEnEtapa) this.store.addChatImported(jid, 1);
+    if (inserted && variant === "msg" && !yaEnEtapa) this.store.addChatImported(chatEtapa ?? jid, 1);
     return inserted;
   }
 

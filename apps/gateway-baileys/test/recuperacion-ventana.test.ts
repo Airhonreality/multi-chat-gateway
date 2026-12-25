@@ -285,3 +285,120 @@ describe("recuperación de una ventana (disparador manual)", () => {
     await expect(h.service.recuperarVentana(parametros())).rejects.toMatchObject({ code: "desactivado" });
   });
 });
+
+const LID_CONTACT = "100000000000001@lid";
+const LID_TERCERO = "100000000000002@lid";
+
+/** Almacén de mapeos de Baileys de la prueba: pares número <-> @lid conocidos. Solo lectura local (sin red). */
+function almacenLid(h: ReturnType<typeof makeHarness>, pares: Array<[pn: string, lid: string]>, opciones: { sentidoLid?: boolean } = {}) {
+  if (opciones.sentidoLid !== false) h.net.resolveLid.mockImplementation(async (pn: string) => pares.find(([p]) => p === pn)?.[1] ?? null);
+  h.net.resolvePn.mockImplementation(async (lid: string) => pares.find(([, l]) => l === lid)?.[0] ?? null);
+}
+
+/** Responde cada petición con las páginas del chat que la pide (remoteJid de la clave), en orden. */
+function responderPorChat(h: ReturnType<typeof makeHarness>, porChat: Record<string, Array<ReturnType<typeof mensaje>[]>>) {
+  const indice = new Map<string, number>();
+  h.net.fetchOlder.mockImplementation(async (key: { remoteJid?: string | null }) => {
+    const chat = key.remoteJid ?? "";
+    const n = indice.get(chat) ?? 0;
+    indice.set(chat, n + 1);
+    const sid = `sid-${chat}-${n + 1}`;
+    const messages = porChat[chat]?.[n] ?? [];
+    setImmediate(() => h.service.captureSync(syncBatch({ messages, onDemandSessionId: sid })));
+    return sid;
+  });
+}
+
+describe("recuperación de una ventana con chats cuyo alias es un @lid (emparejamiento D38, regla 1)", () => {
+  it("(i) un bloque @lid de un chat con ancla @s.whatsapp.net y alias conocido se empareja y se inserta", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    almacenLid(h, [[CONTACT, LID_CONTACT]]);
+    h.core.windowAnchors.push(ancla(CONTACT, "POST-1", FIN + 7200));
+    responderPaginas(h, [
+      [mensaje("V-3", FIN - 3600, LID_CONTACT), mensaje("V-2", FIN - 7200, LID_CONTACT)],
+      [mensaje("V-1", DESDE + 7200, LID_CONTACT), mensaje("V-0", DESDE + 3600, LID_CONTACT)],
+      [mensaje("ANTES", DESDE - 3600, LID_CONTACT)],
+    ]);
+
+    const informe = await h.service.recuperarVentana(parametros({ maxPorChat: 100 }));
+    await h.service.drain();
+
+    expect(informe.chats).toEqual([
+      expect.objectContaining({ chatKey: CONTACT, estado: "recuperado", motivo: "ventana_cubierta", paginas: 3, recibidos: 5, nuevos: 4, existentes: 0 }),
+    ]);
+    expect(h.core.posted.map((e) => e.providerMessageId).sort()).toEqual(["V-0", "V-1", "V-2", "V-3"]);
+    // El núcleo recibe el @lid con el número como alias: la identidad canónica la decide él (postHistoryAlCore).
+    expect(h.core.posted.every((e) => e.chatAlternateJid === CONTACT)).toBe(true);
+  });
+
+  it("(ii) sin alias conocido, el bloque @lid se descarta y el chat queda con motivo sin_alias_lid", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    almacenLid(h, []);
+    h.core.windowAnchors.push(ancla(CONTACT, "POST-1", FIN + 7200));
+    responderPaginas(h, [[mensaje("V-3", FIN - 3600, LID_CONTACT), mensaje("V-2", FIN - 7200, LID_CONTACT)]]);
+
+    const informe = await h.service.recuperarVentana(parametros());
+    await h.service.drain();
+
+    expect(informe.chats[0]).toMatchObject({ estado: "sin_respuesta", motivo: "sin_alias_lid", paginas: 1, nuevos: 0 });
+    expect(h.core.posted).toHaveLength(0);
+  });
+
+  it("(iii) repetir la recuperación con alias conocido no inserta nada nuevo", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    almacenLid(h, [[CONTACT, LID_CONTACT]]);
+    h.core.windowAnchors.push(ancla(CONTACT, "POST-1", FIN + 7200));
+    const paginas = [
+      [mensaje("V-3", FIN - 3600, LID_CONTACT), mensaje("V-2", FIN - 7200, LID_CONTACT)],
+      [mensaje("V-1", DESDE + 7200, LID_CONTACT), mensaje("V-0", DESDE + 3600, LID_CONTACT)],
+      [mensaje("ANTES", DESDE - 3600, LID_CONTACT)],
+    ];
+    responderPaginas(h, paginas);
+    await h.service.recuperarVentana(parametros({ maxPorChat: 100 }));
+    await h.service.drain();
+    const tras1 = h.core.posted.length;
+
+    responderPaginas(h, paginas);
+    const segunda = await h.service.recuperarVentana(parametros({ maxPorChat: 100 }));
+    await h.service.drain();
+
+    expect(tras1).toBe(4);
+    expect(segunda.chats[0]).toMatchObject({ estado: "recuperado", nuevos: 0, existentes: 4 });
+    expect(h.core.posted.length).toBe(tras1);
+  });
+
+  it("(iv) el bloque de otro chat no se mezcla: el alias @lid de otro contacto no empareja este chat", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    almacenLid(h, [
+      [CONTACT, LID_CONTACT],
+      [CONTACT_TERCERO, LID_TERCERO],
+    ]);
+    h.core.windowAnchors.push(ancla(CONTACT, "POST-1", FIN + 7200), ancla(CONTACT_TERCERO, "POST-2", FIN + 7200));
+    responderPorChat(h, {
+      // Lo que WhatsApp devuelve para CONTACT son mensajes de CONTACT_TERCERO: no es su bloque.
+      [CONTACT]: [[mensaje("Y-1", FIN - 3600, LID_TERCERO), mensaje("Y-0", FIN - 7200, LID_TERCERO)]],
+      [CONTACT_TERCERO]: [[mensaje("X-1", FIN - 3600, LID_TERCERO), mensaje("X-0", DESDE - 3600, LID_TERCERO)]],
+    });
+
+    const informe = await h.service.recuperarVentana(parametros({ maxPorChat: 100 }));
+    await h.service.drain();
+
+    expect(informe.chats.find((c) => c.chatKey === CONTACT)).toMatchObject({ estado: "sin_respuesta", motivo: "sin_bloque_on_demand", nuevos: 0 });
+    expect(informe.chats.find((c) => c.chatKey === CONTACT_TERCERO)).toMatchObject({ estado: "recuperado", nuevos: 1 });
+    expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["X-1"]);
+    expect(h.core.posted[0]?.chatAlternateJid).toBe(CONTACT_TERCERO);
+  });
+
+  it("(v) el alias se conoce solo en sentido @lid -> número: el bloque se empareja igualmente", async () => {
+    const h = makeHarness({ config: { blockSize: 2 } });
+    almacenLid(h, [[CONTACT, LID_CONTACT]], { sentidoLid: false });
+    h.core.windowAnchors.push(ancla(CONTACT, "POST-1", FIN + 7200));
+    responderPaginas(h, [[mensaje("V-1", FIN - 3600, LID_CONTACT), mensaje("V-0", DESDE - 3600, LID_CONTACT)]]);
+
+    const informe = await h.service.recuperarVentana(parametros({ maxPorChat: 100 }));
+    await h.service.drain();
+
+    expect(informe.chats[0]).toMatchObject({ estado: "recuperado", motivo: "ventana_cubierta", nuevos: 1 });
+    expect(h.core.posted.map((e) => e.providerMessageId)).toEqual(["V-1"]);
+  });
+});

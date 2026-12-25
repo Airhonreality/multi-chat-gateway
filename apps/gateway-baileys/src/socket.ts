@@ -485,6 +485,17 @@ export class BaileysClient {
   }
 
   /**
+   * @lid de un número (@s.whatsapp.net) según el almacén de mapeos de Baileys: la búsqueda inversa de resolvePn.
+   * `useUSync: false` impide la consulta a WhatsApp: solo se lee lo que el almacén ya conoce.
+   */
+  async resolveLid(telefono: string): Promise<string | null> {
+    const repo = this.socket?.signalRepository;
+    if (!repo) return null;
+    const lid = await repo.lidMapping.getLIDForPN(telefono, { useUSync: false });
+    return lid ? jidNormalizedUser(lid) : null;
+  }
+
+  /**
    * Descarga el medio descifrado. Si la URL expiró, Baileys pide a WhatsApp que la regenere (reuploadRequest).
    * `signal` cancela la descarga HTTP (el servicio de historial pone el límite de tiempo, ver history/service.ts).
    */

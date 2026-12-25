@@ -22,7 +22,8 @@
  *                  sin_mas_historial (WhatsApp no tiene más historial anterior).
  *   parcial        se alcanzó un tope (tope_intentos, tope_mensajes, tope_tiempo) o la página no tenía ninguna hora válida.
  *   sin_ancla      el chat no tiene mensajes desde el fin de la ventana. No se pide nada.
- *   sin_respuesta  la página no llegó a tiempo o no se emparejó con su petición (sin_bloque_on_demand, sin_avance).
+ *   sin_respuesta  la página no llegó a tiempo o no se emparejó con su petición (sin_bloque_on_demand, sin_avance). Motivo
+ *                  sin_alias_lid: la página trae mensajes con @lid y el almacén de Baileys no conoce el @lid del chat.
  *   error          la conexión se cayó a mitad (motivo: la causa), o fallo interno. Los chats que quedaban se informan
  *                  con motivo no_intentado.
  *   planificado    solo con dryRun: el chat tiene ancla y se recorrería. No se pide nada a WhatsApp.
@@ -34,7 +35,7 @@ import type { Logger } from "pino";
 import { InfraError } from "../protocol";
 import { emparejarPeticiones, type BloqueOnDemand } from "./emparejamiento";
 import { messageSeconds } from "./mapper";
-import { maskJid } from "./identity";
+import { LID_SUFFIX, maskJid, PN_SUFFIX } from "./identity";
 import { idsDeMensaje } from "./recuperacion";
 
 export const VENTANA_DESDE_POR_DEFECTO = "2026-12-11";
@@ -111,12 +112,19 @@ export interface PuertosVentana {
   isConnected(): boolean;
   /** JID con el que se pide el historial y su número, si lo hay (igual que la recuperación tras un apagón). */
   resolverJid(jid: string): Promise<{ requestJid: string; pnJid: string | null }>;
+  /** @lid del número, según el almacén de Baileys (búsqueda inversa); null si no se conoce. Solo lectura local. */
+  resolverLid(telefono: string): Promise<string | null>;
+  /** Número del @lid, según el almacén de Baileys; null si no se conoce. Solo lectura local. */
+  resolverPn(lid: string): Promise<string | null>;
   /** Pide una página anterior al cursor. Lanza InfraError si no se puede pedir (conexión, pausa de WhatsApp). */
   pedirPagina(key: WAMessageKey, cursorTs: number, count: number): Promise<string>;
   /** Espera la respuesta de una página. Rechaza si no llega en `timeoutMs`. */
   esperarPagina(sessionId: string, timeoutMs: number): Promise<WAMessage[]>;
-  /** Ingesta normal de un mensaje de historial. */
-  ingerir(message: WAMessage): ResultadoIngesta;
+  /**
+   * Ingesta normal de un mensaje de historial. `chatJid` es el chat que se recupera: la etapa y el contador van por él,
+   * aunque el mensaje llegue con el @lid de su número.
+   */
+  ingerir(message: WAMessage, chatJid: string): ResultadoIngesta;
   /** Retiene la etapa del chat mientras su recorrido corre (D142). */
   retener(jid: string): void;
   /** Libera la retención y vuelca la etapa del chat si ya puede. */
@@ -315,9 +323,28 @@ export class RecuperacionVentana {
     if (!Number.isFinite(cursorInicial)) return cerrar("error", "ancla_invalida");
 
     const { requestJid, pnJid } = await this.puertos.resolverJid(jid).catch(() => ({ requestJid: jid, pnJid: null }));
-    const chats = [jid, requestJid, pnJid].filter((id): id is string => id !== null);
+    // Identificadores del chat (D38, regla 1): el bloque trae sus mensajes con @lid cuando el teléfono lo responde así, y
+    // el ancla de la base es el número. Por eso el conjunto incluye el @lid del número si el almacén de Baileys lo conoce.
+    const telefonoDelChat = jid.endsWith(PN_SUFFIX) ? jid : pnJid;
+    const lidDelChat = jid.endsWith(LID_SUFFIX)
+      ? jid
+      : telefonoDelChat !== null
+        ? await this.puertos.resolverLid(telefonoDelChat).catch(() => null)
+        : null;
+    const chats = [...new Set([jid, requestJid, pnJid, lidDelChat].filter((id): id is string => id !== null))];
     let cursorKey = claveDePeticion(ancla, requestJid);
     let cursorTs = cursorInicial;
+
+    // Consultas al almacén de un @lid, una vez por chat y por cada @lid de su recorrido.
+    const pnPorLid = new Map<string, Promise<string | null>>();
+    const pnDeLid = (lid: string): Promise<string | null> => {
+      let pn = pnPorLid.get(lid);
+      if (pn === undefined) {
+        pn = this.puertos.resolverPn(lid).catch(() => null);
+        pnPorLid.set(lid, pn);
+      }
+      return pn;
+    };
 
     this.puertos.retener(jid);
     try {
@@ -343,12 +370,25 @@ export class RecuperacionVentana {
         if (mensajes.length === 0) return cerrar("recuperado", "sin_mas_historial");
 
         // Emparejamiento (D38): la página debe ser de este chat y no posterior a la marca del cursor.
-        const bloque: BloqueOnDemand = {
-          id: sessionId,
-          mensajes: mensajes.map((mensaje) => ({ jids: idsDeMensaje(mensaje), segundos: messageSeconds(mensaje) })),
+        const jidsDe = async (mensaje: WAMessage): Promise<string[]> => {
+          const ids = idsDeMensaje(mensaje);
+          if (telefonoDelChat === null) return ids;
+          // Sentido @lid -> número: un mensaje con el @lid de otro contacto cuenta con su número si el almacén lo conoce.
+          const numeros = await Promise.all(
+            ids.filter((id) => id.endsWith(LID_SUFFIX) && !chats.includes(id)).map((lid) => pnDeLid(lid)),
+          );
+          return [...ids, ...numeros.filter((pn): pn is string => pn !== null)];
         };
+        const mensajesDeBloque = await Promise.all(
+          mensajes.map(async (mensaje) => ({ jids: await jidsDe(mensaje), segundos: messageSeconds(mensaje) })),
+        );
+        const bloque: BloqueOnDemand = { id: sessionId, mensajes: mensajesDeBloque };
         const [emparejada] = emparejarPeticiones([{ chats, tAncla: cursorTs }], [bloque]);
-        if (emparejada?.tipo !== "emparejada") return cerrar("sin_respuesta", "sin_bloque_on_demand");
+        if (emparejada?.tipo !== "emparejada") {
+          // Sin @lid conocido para el chat, una página con @lid no puede emparejarse: el motivo queda registrado.
+          const conLid = mensajes.some((mensaje) => idsDeMensaje(mensaje).some((id) => id.endsWith(LID_SUFFIX)));
+          return cerrar("sin_respuesta", lidDelChat === null && conLid ? "sin_alias_lid" : "sin_bloque_on_demand");
+        }
 
         informe.recibidos += mensajes.length;
         let masAntiguo: { mensaje: WAMessage; segundos: number } | null = null;
@@ -363,7 +403,7 @@ export class RecuperacionVentana {
             informe.fueraDeVentana += 1;
             continue;
           }
-          this.contar(informe, this.puertos.ingerir(mensaje));
+          this.contar(informe, this.puertos.ingerir(mensaje, jid));
         }
 
         if (masAntiguo === null) return cerrar("parcial", "hora_invalida");

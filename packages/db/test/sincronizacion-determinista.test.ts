@@ -600,6 +600,10 @@ function prueba(nombre: string, motivo: string | null, fn: () => Promise<void>):
   else it(nombre, fn);
 }
 
+// PENDIENTE: colocación en vivo. La ingesta en vivo asigna seq por orden de llegada (messaging.ts planIngestInTx). El
+// historial coloca cada mensaje en su posición (colocarEnOrden, reasignando los seq posteriores). Hacerlo en vivo
+// reasigna seq de mensajes ya entregados a la UI: el flujo SSE usa seq como cursor y descarta todo evento con
+// seq <= último enviado (apps/web/src/lib/realtime-sse.ts). Requiere diseñar el reenvío de la reasignación antes de tocarlo.
 const MOTIVO_R2_VIVO =
   "en vivo, seq se asigna por orden de llegada (messaging.ts planIngestInTx, sin colocación); sin cierre de lote la hora retrocede dentro del chat";
 /** Fallos reales por escenario y criterio ("ESCENARIO:CRITERIO"). Sin entrada, la prueba se espera en verde. */

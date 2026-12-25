@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { conversationRowMatcher } from "./helpers";
+import { conversationRowMatcher, mutationResponse } from "./helpers";
 
 /**
  * CRM (E11) en DATA_MODE=mock, servidor base. Flujo T5 de E4: encontrar un cliente con Cmd+K y
@@ -36,7 +36,11 @@ test.describe("CRM: T5 · encontrar cliente con Cmd+K y mover su etapa", () => {
     await page.getByTestId("palette-contact").filter({ hasText: "Raquel Fernández" }).click();
     await expect(palette(page).getByText("Mover etapa de Raquel Fernández")).toBeVisible();
 
+    // El clic dispara el POST de cambio de etapa. Se espera su respuesta (listener antes del clic), como en
+    // bandeja.spec.ts: la primera petición a la ruta la compila next dev y la comprobación no debe adelantarse.
+    const staged = mutationResponse(page, /\/api\/crm\/contacts\/[^/]+\/stage$/);
     await page.getByTestId("palette-stage").filter({ hasText: "Presupuesto" }).click();
+    await staged;
     await expect(palette(page)).toHaveCount(0);
 
     // La ficha muestra la conversación abierta: se abre la de Raquel para ver la etapa nueva.

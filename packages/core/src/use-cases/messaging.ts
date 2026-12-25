@@ -674,6 +674,8 @@ export async function retryMessage(
 
 /** Política de reintentos y fuente de azar del relay. Por defecto, la de docs/03 (8 intentos). */
 export interface RelayPolicyDeps {
+  /** Si está, cada reintento programa un `outbox.kick` a la hora del reintento (B5), sin esperar al cron. */
+  jobs?: JobPort;
   retry?: RetryPolicy;
   /** Devuelve un valor en [0, 1). Inyectable para que las pruebas sean deterministas. */
   random?: () => number;
@@ -747,7 +749,10 @@ export async function relayOutbox(
       const retry = result.error.code !== CHANNEL_UNAVAILABLE && shouldRetry(attempt, policy, result.error.retryable);
       if (retry) {
         const delay = backoffDelayMs(attempt, policy, random);
-        await deps.outbox.markRetry(item.id, new Date(now.getTime() + delay), result.error);
+        const reintentoEn = new Date(now.getTime() + delay);
+        await deps.outbox.markRetry(item.id, reintentoEn, result.error);
+        // El kick no debe romper el relay: si el puerto falla, el cron de respaldo recoge el item.
+        await deps.jobs?.emit({ id: `outbox-kick:${item.id}:${attempt}`, name: "outbox.kick", data: { itemId: item.id }, at: reintentoEn }).catch(() => undefined);
         continue;
       }
       // Fallido ya cuenta para la hora de la conversación (C8, D95): estado y hora en la misma unidad de trabajo.

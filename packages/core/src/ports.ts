@@ -67,7 +67,8 @@ export interface RealtimePort {
 }
 
 export interface JobPort {
-  emit(event: { id: string; name: string; data: unknown }): Promise<void>;
+  /** `at` retrasa el evento hasta esa hora (el reintento del outbox). Sin `at`, se emite ya. */
+  emit(event: { id: string; name: string; data: unknown; at?: Date }): Promise<void>;
 }
 
 export interface SecretsPort {

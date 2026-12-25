@@ -203,3 +203,35 @@ describe("relayOutbox: proceso caído con lease vencido", () => {
     expect(await ports.messages.findById(messageId, ORG)).toMatchObject({ status: "sent" });
   });
 });
+
+describe("relayOutbox: kick al reintento (B5)", () => {
+  it("un fallo transitorio emite outbox.kick a la hora del reintento; un envío correcto no emite", async () => {
+    const { ports, deps, conv } = setupRelay();
+    await ports.conversations.save(conv);
+    await queueOne(deps, conv.id);
+    const emitidos: Array<{ name: string; at?: Date }> = [];
+    const jobs = { emit: async (e: { name: string; at?: Date }) => void emitidos.push(e) };
+    const channel = new ScriptedChannel();
+    channel.script = ["transient"];
+    await relayOutbox({ workerId: "w", limit: 10 }, { ...deps, jobs, channel: channel as never });
+    expect(emitidos).toHaveLength(1);
+    expect(emitidos[0]).toMatchObject({ name: "outbox.kick", at: new Date(T0.getTime() + 500) });
+
+    await queueOne(deps, conv.id);
+    channel.script = ["ok"];
+    await relayOutbox({ workerId: "w", limit: 10 }, { ...deps, jobs, channel: channel as never });
+    expect(emitidos).toHaveLength(1);
+  });
+
+  it("si el puerto de trabajos falla, el relay sigue y el reintento queda programado", async () => {
+    const { ports, deps, conv } = setupRelay();
+    await ports.conversations.save(conv);
+    await queueOne(deps, conv.id);
+    const jobs = { emit: async () => Promise.reject(new Error("inngest caído")) };
+    const channel = new ScriptedChannel();
+    channel.script = ["transient"];
+    const res = await relayOutbox({ workerId: "w", limit: 10 }, { ...deps, jobs, channel: channel as never });
+    expect(res).toEqual({ ok: true, value: { claimed: 1, sent: 0, unknown: 0, failed: 0 } });
+    expect([...ports.outbox.items.values()][0]).toMatchObject({ status: "retry", attempts: 1 });
+  });
+});

@@ -78,6 +78,16 @@ export class SendGuard {
     this.enviosHoy += 1;
   }
 
+  /** Envíos contados hoy (día local). */
+  enviosDeHoy(): number {
+    this.comprobarDia();
+    return this.enviosHoy;
+  }
+
+  get topeDiarioConfigurado(): number {
+    return this.topeDiario;
+  }
+
   /** Motivo del límite actual, o null si se puede enviar. */
   motivoLimite(): string | null {
     if (this.estaPausado()) return "WhatsApp pausó los envíos de este gateway (429/403)";

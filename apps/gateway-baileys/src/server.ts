@@ -7,7 +7,8 @@ import type { HistoryService } from "./history/service";
 /**
  * Servidor HTTP local del gateway.
  *
- * - GET /health: sin autenticación.
+ * - GET /health, /health/live y /health/ready: sin autenticación (ready responde 503 si no hay socket abierto).
+ * - GET /api/gateway/metrics: exige el token de control; contadores y estado operativo (A8).
  * - GET /api/gateway/qr: exige `Authorization: Bearer <token del QR>` (qr-token.ts). Sin cabecera o con otro token
  *   responde 401 y no entrega el QR. Sin token del QR (no se pudo escribir) responde 503.
  * - GET /api/gateway/history/status y POST /api/gateway/history/control: exigen
@@ -73,6 +74,30 @@ export function createServer(gateway: Gateway, control: ControlOptions): http.Se
 
     if (req.method === "GET" && pathname === "/health") {
       send(200, { ok: true });
+      return;
+    }
+
+    // Sondas (A8): live = el proceso responde; ready = hay socket de WhatsApp abierto. Sin datos de contactos.
+    if (req.method === "GET" && pathname === "/health/live") {
+      send(200, { live: true });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/health/ready") {
+      const conectado = gateway.estadoOperativo().conectado;
+      send(conectado ? 200 : 503, conectado ? { ready: true } : { ready: false, motivo: "socket_no_conectado" });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/api/gateway/metrics") {
+      if (control.controlToken === null) {
+        send(503, { error: "control_no_configurado" });
+        return;
+      }
+      if (!autorizado(req, control.controlToken)) {
+        send(401, { error: "no_autorizado" });
+        return;
+      }
+      send(200, gateway.estadoOperativo());
       return;
     }
 

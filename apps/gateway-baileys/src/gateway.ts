@@ -10,6 +10,7 @@ import type { HistoryService } from "./history/service";
 import { observacionDeMensaje } from "./history/contact-names";
 import { cuentaComoDesconexion } from "./history/rate-guard";
 import { telefonoDeLid } from "./lid-resolution";
+import { Metricas } from "./metricas";
 import { CODIGO_LIMITE, SendGuard, clasificarErrorDeEnvio, codigoHttpDeError, topeDiarioDesdeEntorno } from "./send-guard";
 import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
@@ -23,6 +24,8 @@ export class Gateway {
   private polling = false;
   /** Pacing, pausa de WhatsApp y tope diario de los envíos en vivo (A5). */
   private readonly sendGuard = new SendGuard({ topeDiario: topeDiarioDesdeEntorno() });
+  /** Contadores para GET /api/gateway/metrics (A8). */
+  readonly metricas = new Metricas();
   /** Mensajes de estados (status@broadcast) descartados desde el arranque del proceso. */
   estadosOmitidos = 0;
 
@@ -66,6 +69,8 @@ export class Gateway {
       );
       // Todo cierre cuenta para el inicio del hueco de la recuperación (U4, D116), no solo los de la pausa automática.
       this.history.noteConnectionClosed();
+      this.metricas.incrementar("conexion.cierres");
+      if (statusCode === DisconnectReason.connectionReplaced) this.metricas.incrementar("sesion.reemplazada");
       // Solo cuentan para la pausa automática los cierres que no son del propio parado, ni 408 (QR caducado) ni 515.
       if (healthType === "disconnected" && cuentaComoDesconexion({ statusCode, parando: this.client.isStopping })) {
         this.history.noteDisconnect();
@@ -304,6 +309,23 @@ export class Gateway {
     }
   }
 
+  /** Estado operativo para las sondas y las métricas (A8): sin datos de contactos ni textos. */
+  estadoOperativo(): {
+    conectado: boolean;
+    pausadoPorWhatsApp: boolean;
+    enviosHoy: number;
+    topeDiario: number;
+    contadores: Record<string, number>;
+  } {
+    return {
+      conectado: this.client.isConnected,
+      pausadoPorWhatsApp: this.sendGuard.estaPausado(),
+      enviosHoy: this.sendGuard.enviosDeHoy(),
+      topeDiario: this.sendGuard.topeDiarioConfigurado,
+      contadores: this.metricas.instantanea(),
+    };
+  }
+
   private async processCommand(command: GatewayCommand): Promise<void> {
     let result: AckResult;
     const limite = this.sendGuard.motivoLimite();
@@ -319,11 +341,14 @@ export class Gateway {
       } catch (error) {
         this.sendGuard.registrarEnvio();
         if (this.sendGuard.registrarRespuestaWhatsApp(codigoHttpDeError(error))) {
+          this.metricas.incrementar("whatsapp.pausas");
           this.logger.warn({ whatsappStatus: codigoHttpDeError(error) }, "gateway.sends_paused");
         }
         result = clasificarErrorDeEnvio(error);
       }
     }
+    this.metricas.incrementar(`envios.${result.status}`);
+    if (result.status === "not_sent") this.metricas.incrementar(`envios.no_enviado.${result.code}`);
     try {
       await this.core.ackCommand(command.id, result);
     } catch (error) {

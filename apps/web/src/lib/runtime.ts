@@ -1,5 +1,7 @@
 import { loadEnv, usdToMicro } from "@agency/core";
 import { createLiveContainer, parseMasterKey, resolveDbDriver, type LiveContainer } from "@agency/db";
+import { InProcessJobPort } from "@agency/mock";
+import { JobPortConKick } from "@/lib/inngest/job-port";
 import { bootMock, MOCK_AI_CONFIG, type MockContainer } from "@agency/mock";
 import { parseRealtimeMode, realtimeFromEnv } from "./realtime/mode";
 import { createMediaStorage } from "@agency/media-storage";
@@ -79,6 +81,8 @@ async function buildRuntime(): Promise<AppRuntime> {
       realtime: realtimeFromEnv(realtimeMode, { DATA_MODE: env.data.DATA_MODE, ABLY_API_KEY: env.data.ABLY_API_KEY }),
       // Modo real: ningún simulador responde (canal sin adaptador, IA simulada, documentos, fuente de datos).
       realMode: true,
+      // Reintentos del outbox (B5): outbox.kick a Inngest a la hora del reintento; el resto, como antes.
+      jobs: new JobPortConKick(new InProcessJobPort()),
     });
     // Historial: puertos conectados a la base y al almacenamiento de medios (MEDIA_STORAGE, por defecto fs).
     ensureLocalMediaSecret();

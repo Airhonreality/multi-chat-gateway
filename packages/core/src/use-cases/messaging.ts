@@ -28,12 +28,14 @@ import {
   aiDraftCanTransition,
   isCustomerWindowOpen,
   type Conversation,
+  type Message,
 } from "../domain";
 import type { AiDraftStatus } from "@agency/contracts";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import { drainPendingReceipts } from "./receipts";
 import { avanzarUltimoMensaje } from "./ultimo-mensaje";
 import { tipoDeContenidoVivo } from "../pipeline/tipo-contenido";
+import { colocarMensajeEnOrden } from "./colocacion";
 
 /** Reloj e identificadores: inyectados, nunca globales. */
 export interface RuntimeDeps {
@@ -301,6 +303,8 @@ async function planIngestInTx(
     messageId: null,
     isDuplicate: true,
     routedToAi: false,
+    cursorSeq: null,
+    reordered: false,
   };
   if (!inserted.inserted && !options.resumeUnprocessed) {
     return { output: duplicate, aiRun: null, markProcessedId: null };
@@ -429,7 +433,7 @@ async function planIngestInTx(
   }
 
   const messageId = deps.ids.next();
-  await tx.messages.save({
+  const message: Message = {
     id: messageId,
     organizationId,
     conversationId: conversation.id,
@@ -454,7 +458,14 @@ async function planIngestInTx(
     occurredAt,
     origin: "realtime",
     ...remitente,
-  });
+  };
+  await tx.messages.save(message);
+  // R2 (D111): el mensaje ocupa su lugar cronológico con la misma regla que el historial (colocación compartida).
+  // Solo los adaptadores sin repositorio de historial (mock en memoria, sin historial) no colocan: ahí queda el orden
+  // de llegada de siempre.
+  const reordered = tx.historyMessages
+    ? await colocarMensajeEnOrden(tx.historyMessages, conversation.id, organizationId, message)
+    : false;
 
   const latest = await tx.conversations.findById(conversation.id, organizationId);
   if (!latest) throw abortUseCase("NOT_FOUND", "Conversación no encontrada tras la ingesta");
@@ -472,6 +483,8 @@ async function planIngestInTx(
       messageId,
       isDuplicate: false,
       routedToAi,
+      cursorSeq: reserved.lastSeq,
+      reordered,
     },
     aiRun: routedToAi ? { conversationId: latest.id, messageId } : null,
     markProcessedId: inserted.id,

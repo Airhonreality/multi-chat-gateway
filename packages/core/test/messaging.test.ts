@@ -62,7 +62,10 @@ describe("ingestInbound: recibir mensaje entrante", () => {
     const again = await ingestInbound(input, deps);
     await ingestInbound(input, deps);
 
-    expect(again).toEqual({ ok: true, value: { conversationId: null, messageId: null, isDuplicate: true, routedToAi: false } });
+    expect(again).toEqual({
+      ok: true,
+      value: { conversationId: null, messageId: null, isDuplicate: true, routedToAi: false, cursorSeq: null, reordered: false },
+    });
     const conv = [...ports.conversations.items.values()][0]!;
     const msgs = await ports.messages.findByConversation(conv.id, ORG);
     expect(msgs).toHaveLength(1);

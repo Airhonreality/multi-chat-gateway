@@ -120,13 +120,15 @@ export async function processInboundJob(
 
   const message = await deps.messages.findById(out.messageId, event.organizationId);
   const seq = message?.seq ?? null;
+  // El seq del aviso es el cursor del flujo (último seq reservado). Un mensaje que llega fuera de orden reasigna seq de
+  // mensajes ya entregados: su aviso es `message.reordered` y la interfaz recarga el chat (ver realtime-sse.ts).
   await deps.realtime.publish(
     conversationChannel(out.conversationId),
     envelope(deps, {
-      type: "message.created",
+      type: out.reordered ? "message.reordered" : "message.created",
       organizationId: event.organizationId,
       conversationId: out.conversationId,
-      seq: seq ?? undefined,
+      seq: out.cursorSeq ?? undefined,
       payload: { messageId: out.messageId, direction: "inbound" },
     }),
   );

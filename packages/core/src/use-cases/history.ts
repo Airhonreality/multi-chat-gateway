@@ -24,7 +24,8 @@ import type { RuntimeDeps } from "./messaging";
 import { carryTranscription } from "../transcription/state";
 import { completeContactFromInbound, contactoDeIdentidad, marcaDe } from "./contact-completion";
 import { ganaNombre, RANGO_FUENTE, type NombreGuardado } from "../pipeline/nombres";
-import { asignarSeqsCronologicos, colocarEnOrden, instanteDeOrden } from "../pipeline/orden-historial";
+import { asignarSeqsCronologicos, instanteDeOrden } from "../pipeline/orden-historial";
+import { colocarMensajeEnOrden } from "./colocacion";
 import { tipoDeMedio } from "../pipeline/tipo-contenido";
 import { avanzarUltimoMensaje } from "./ultimo-mensaje";
 
@@ -234,38 +235,12 @@ async function planHistoryInTx(
   };
   await tx.messages.save(message);
   // R2 (D111): el mensaje ocupa su lugar cronológico entre los del chat, en esta misma transacción.
-  await colocarMensajeEnOrden(tx, conversation.id, organizationId, message);
+  await colocarMensajeEnOrden(requireHistory(tx), conversation.id, organizationId, message);
   // La hora del último mensaje avanza con cada mensaje contable (solo hacia arriba y en rango). Un aviso de sistema
   // (H1) va a la línea de tiempo pero no cuenta como último mensaje.
   if (message.contentType !== "system") await avanzarUltimoMensaje(tx, organizationId, message);
 
   return { conversationId: conversation.id, messageId, isDuplicate: false, patched: false };
-}
-
-/**
- * Coloca el mensaje nuevo en su posición de la clave de orden. Si todos los del chat son anteriores, no escribe nada
- * (es lo habitual: seq = el reservado). Si hay posteriores, se reasignan solo sus seq y el del nuevo, dentro del mismo
- * conjunto de valores (ver colocarEnOrden), así la numeración queda consecutiva y sin choques.
- */
-async function colocarMensajeEnOrden(
-  tx: TxRepos,
-  conversationId: string,
-  organizationId: string,
-  message: Message,
-): Promise<void> {
-  const history = requireHistory(tx);
-  const posteriores = await history.listFromInstant(conversationId, organizationId, instanteDeOrden(message));
-  const asignaciones = colocarEnOrden(
-    {
-      id: message.id,
-      occurredAt: message.occurredAt,
-      createdAt: message.createdAt,
-      providerMessageId: message.providerMessageId,
-      seq: message.seq,
-    },
-    posteriores,
-  );
-  if (asignaciones.length > 0) await history.assignSeqs(conversationId, organizationId, asignaciones);
 }
 
 /** Nombre que aparece en la bandeja. Sin nombre de chat, el pushName del remitente solo vale en chats individuales entrantes (en grupos es el del participante). */

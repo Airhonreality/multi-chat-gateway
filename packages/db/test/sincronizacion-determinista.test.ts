@@ -28,7 +28,8 @@ import { type ConversationFixture, createConversation, openMigrated } from "./he
  * apps/web/src/lib/history/wiring.ts. Los eventos de historial se construyen aquí con el contrato HistoryEventV2; el
  * mapeo WAMessage -> HistoryEventV2 del gateway no se ejecuta (vive en apps/gateway-baileys).
  *
- * Las pruebas marcadas "FALLO REAL" documentan un fallo que existe en el código de producción. No se corrige aquí.
+ * Todas las pruebas son normales: el escenario E1 (en vivo, en orden inverso) cumple R2 y el sha256 de referencia desde
+ * que la ingesta en vivo coloca cada mensaje igual que el historial (colocarMensajeEnOrden).
  */
 
 const T0 = new Date("2026-12-20T10:00:00Z");
@@ -594,27 +595,6 @@ async function ejecutar(nombre: string): Promise<Resultado> {
   }
 }
 
-/** Prueba normal, o un fallo real conocido: en ese caso la prueba pasa solo si la aserción falla (it.fails). */
-function prueba(nombre: string, motivo: string | null, fn: () => Promise<void>): void {
-  if (motivo) it.fails(`${nombre} [FALLO REAL: ${motivo}]`, fn);
-  else it(nombre, fn);
-}
-
-// PENDIENTE: colocación en vivo. La ingesta en vivo asigna seq por orden de llegada (messaging.ts planIngestInTx). El
-// historial coloca cada mensaje en su posición (colocarEnOrden, reasignando los seq posteriores). Hacerlo en vivo
-// reasigna seq de mensajes ya entregados a la UI: el flujo SSE usa seq como cursor y descarta todo evento con
-// seq <= último enviado (apps/web/src/lib/realtime-sse.ts). Requiere diseñar el reenvío de la reasignación antes de tocarlo.
-const MOTIVO_R2_VIVO =
-  "en vivo, seq se asigna por orden de llegada (messaging.ts planIngestInTx, sin colocación); sin cierre de lote la hora retrocede dentro del chat";
-/** Fallos reales por escenario y criterio ("ESCENARIO:CRITERIO"). Sin entrada, la prueba se espera en verde. */
-const FALLOS: Record<string, string> = {
-  "E1-vivo-inverso:R2": MOTIVO_R2_VIVO,
-  "E1-vivo-inverso:SHA": MOTIVO_R2_VIVO,
-  "E1-vivo-inverso:SHA_SIN_MEDIA": MOTIVO_R2_VIVO,
-};
-
-const MOTIVO_EQUIVALENCIA = `${MOTIVO_R2_VIVO} (E1)`;
-
 describe("sincronización determinista (C3, R1 a R3, equivalencia)", () => {
   it("la referencia tiene la entrada completa: 16 mensajes, 3 conversaciones y bandeja fija", () => {
     expect(REF.mensajes).toHaveLength(CANTIDAD);
@@ -625,40 +605,40 @@ describe("sincronización determinista (C3, R1 a R3, equivalencia)", () => {
   for (const nombre of Object.keys(ESCENARIOS)) {
     const descripcion = ESCENARIOS[nombre]!.descripcion;
 
-    prueba(`${nombre} (${descripcion}): R1 sin duplicados, mensajes = identificadores únicos`, FALLOS[`${nombre}:R1`] ?? null, async () => {
+    it(`${nombre} (${descripcion}): R1 sin duplicados, mensajes = identificadores únicos`, async () => {
       const r = await correr(nombre);
       expect({ mensajes: r.mensajesBase, unicos: r.identificadoresUnicos, duplicados: r.duplicados, ajenos: r.mensajesAjenos })
         .toEqual({ mensajes: CANTIDAD, unicos: CANTIDAD, duplicados: [], ajenos: 0 });
     });
 
-    prueba(`${nombre}: R2 cronología por conversación (seq y hora de envío)`, FALLOS[`${nombre}:R2`] ?? null, async () => {
+    it(`${nombre}: R2 cronología por conversación (seq y hora de envío)`, async () => {
       const r = await correr(nombre);
       expect(r.inversiones).toEqual([]);
     });
 
-    prueba(`${nombre}: R3 orden de la bandeja por actividad`, FALLOS[`${nombre}:R3`] ?? null, async () => {
+    it(`${nombre}: R3 orden de la bandeja por actividad`, async () => {
       const r = await correr(nombre);
       expect(r.instantanea.bandeja).toEqual(BANDEJA_ESPERADA);
     });
 
-    prueba(`${nombre}: ninguna entrega falla de forma definitiva`, FALLOS[`${nombre}:ERRORES`] ?? null, async () => {
+    it(`${nombre}: ninguna entrega falla de forma definitiva`, async () => {
       const r = await correr(nombre);
       console.info(`SINCRO ${nombre} errores=${r.errores.length} ${JSON.stringify(r.errores)}`);
       expect(r.errores).toEqual([]);
     });
 
-    prueba(`${nombre}: instantánea idéntica a la referencia (sha256)`, FALLOS[`${nombre}:SHA`] ?? null, async () => {
+    it(`${nombre}: instantánea idéntica a la referencia (sha256)`, async () => {
       const r = await correr(nombre);
       expect(r.sha).toBe(SHA_REF);
     });
 
-    prueba(`${nombre}: sin el tipo de medio, la instantánea coincide con la referencia`, FALLOS[`${nombre}:SHA_SIN_MEDIA`] ?? null, async () => {
+    it(`${nombre}: sin el tipo de medio, la instantánea coincide con la referencia`, async () => {
       const r = await correr(nombre);
       expect(r.shaSinMedia).toBe(SHA_REF_SIN_MEDIA);
     });
   }
 
-  prueba("tipo de medio de la imagen WA-003: en vivo (A) igual que por historial (B)", null, async () => {
+  it("tipo de medio de la imagen WA-003: en vivo (A) igual que por historial (B)", async () => {
     const a = await correr("A");
     const b = await correr("B");
     const enVivo = a.instantanea.mensajes.find((m) => m.wa === "WA-003");
@@ -674,7 +654,7 @@ describe("sincronización determinista (C3, R1 a R3, equivalencia)", () => {
     }
   });
 
-  prueba("todos los escenarios A-E producen el mismo sha256 que la referencia (equivalencia entre formas de entrega)", MOTIVO_EQUIVALENCIA, async () => {
+  it("todos los escenarios A-E producen el mismo sha256 que la referencia (equivalencia entre formas de entrega)", async () => {
     const shas: Record<string, string> = {};
     for (const nombre of Object.keys(ESCENARIOS)) shas[nombre] = (await correr(nombre)).sha;
     console.info(`SINCRO referencia sha256=${SHA_REF}`);

@@ -380,6 +380,16 @@ export interface IngestInboundOutput {
   messageId: string | null;
   isDuplicate: boolean;
   routedToAi: boolean;
+  /**
+   * Seq de cursor del evento: el último seq reservado de la conversación en la misma transacción. Es el seq con el que
+   * se emite el aviso en realtime (el flujo SSE usa seq como cursor). null si el evento era duplicado.
+   */
+  cursorSeq: number | null;
+  /**
+   * true si el mensaje llegó fuera de orden y reasignó seq de mensajes ya guardados. La interfaz debe recargar el chat;
+   * el aviso lo indica con el tipo `message.reordered`.
+   */
+  reordered: boolean;
 }
 
 export interface DispatchMessageInput {

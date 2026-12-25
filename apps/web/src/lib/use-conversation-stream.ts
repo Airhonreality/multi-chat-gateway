@@ -42,6 +42,8 @@ export function useConversationStream(
 
     const onMessage = handle("message.created");
     source.addEventListener("message.created", onMessage);
+    // Un mensaje que llegó fuera de orden reasignó seq de otros: el aviso lleva el cursor del chat y la vista recarga.
+    source.addEventListener("message.reordered", handle("message.reordered"));
     source.addEventListener("message.status", onMessage);
     source.addEventListener("resync", handle("resync"));
 

@@ -15,6 +15,9 @@ Rama: `ronda/estabilidad-2026-12-25`. Registro completo: `docs/ronda-estabilidad
 | Identidad LID | Se usa `remoteJidAlt` / `participantAlt` antes que el mapa interno de Baileys | `lid-resolution.ts` | `test/lid-resolution.test.ts` |
 | Envíos | Pacing 1.5–4 s, disyuntor 30 min con 429/403, tope diario (`GATEWAY_DAILY_SEND_CAP`, 300 por defecto, decisión a confirmar) | `send-guard.ts` | `test/send-guard.test.ts`, `channel.test.ts` |
 | Operación | `/health/live`, `/health/ready` (503 sin conexión), `/api/gateway/metrics` (con token de control) | `server.ts`, `metricas.ts` | `test/salud-metricas.test.ts` |
+| Mensajes en vivo (web) | El webhook del gateway usa el mismo sumidero que la nube: la interfaz recibe `message.created` y `message.reordered` de Baileys (antes no recibía avisos). Commit `c7c8d94` | `apps/web/src/app/api/webhooks/baileys-gateway/route.ts` | `route-realtime.test.ts`, `route.test.ts` (12 pruebas), `apps/web` completo (594) |
+| Orden en vivo | Un mensaje que llega fuera de orden recibe la misma posición que en el historial y avisa con `message.reordered`. Commit `349494c` | `packages/core/src/use-cases/colocacion.ts`, `messaging.ts` | `sincronizacion-determinista.test.ts` (58, E1 incluido), `ingesta-vivo-colocacion.test.ts`, `realtime-sse.test.ts` |
+| Suite | `pnpm test` (21 de 21 tareas), `typecheck` y `lint` (25 de 25) en verde. Commit `30bdbbf` para E11 | monorepo | `~/.cache/mcg-work/ronda-2026-12-25/c2-final2/` |
 
 Todo lo anterior está en commits de la rama. **El gateway vivo de la cuenta A (pid 857810) sigue ejecutando el código
 anterior** hasta que se reinicie. El cambio de comportamiento (440, 516, backoff) solo entra en vigor tras el reinicio.
@@ -61,6 +64,13 @@ El token de la ruta del QR se lee de `apps/gateway-baileys/data/qr-token` (0600)
 3. **Tope diario de 300 envíos.** Valor propuesto por el director, no aprobado por el usuario.
 4. **Número de prueba.** Confirmar si se envía el mensaje del paso 5 o no.
 5. **Cierre de la captura.** Confirmar si la captura de primera conexión se cierra tras el escaneo o se deja abierta.
+6. **Ver el aviso en vivo en la web.** Tras vincular, un mensaje entrante de prueba (solo del número de prueba) debe aparecer
+   en la conversación sin recargar la página. Esto ya está en pruebas, pero no se ha visto en el navegador.
+7. **Respuesta de IA para Baileys (decisión pendiente, D-s2-2).** Hoy la ruta de Baileys no activa `ensureMockJobs`, a
+   diferencia de la nube. Confirmar que se mantiene así.
+8. **Criterio R3 (decisión pendiente, D-s2-4).** El usuario debe decidir si el hueco de mensajes del 11 al 18 de diciembre
+   cuenta como histórico permanente (recomendación del director). Sin esa decisión, C3 queda parcial y la misión no se
+   cierra.
 
 ## Lo que no está verificado
 

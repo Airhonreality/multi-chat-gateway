@@ -7,21 +7,25 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
 
 ## Estado
 
-- Sesión: 1 (2026-12-25, arranque 01:00 por el temporizador). Última actualización de este bloque: 02:50 Bogotá.
+- Sesión: 2 (2026-12-25, arranque 04:59 por el temporizador). Sesión 1 terminó a las 03:59. Última actualización de este bloque: 05:05 Bogotá (sesión 2 en curso; el despertador de la alarma de respaldo a 11:59 sigue vigente hasta que la sesión 2 programe el suyo).
 - SIGUIENTE PASO (en orden):
-  1. Esperar la notificación del agente de Playwright (`aeab8b88073001a98`, arreglo de `apps/web/tests/e2e`). Después,
-     comprobar que los cuatro specs tocados pasan y ejecutar la suite e2e completa una vez. Restaurar `apps/web/tsconfig.json`
-     y `docs/ux-review/capturas/*.png` antes de cualquier commit.
-  2. C2: `pnpm test`, `pnpm typecheck` y `pnpm lint` de todo el monorepo (con `--concurrency=2`). Logs en `~/.cache/mcg-work/ronda-2026-12-25/`.
-  3. C3: decidir E1 (orden inverso en vivo) y R3 en la copia real (D164). Ver la sección "C3".
-  4. Commit de este registro (sin `scripts/autonomo/`, sin tsconfig ni capturas).
-- Despertador: 03:34 Bogotá (epoch 1798187656). Programado a las 02:49 con `programar-despertador.sh 45` y verificado con `--ver`.
+  1. C3, R3 frente a WhatsApp Web (única medida pendiente de C3). El navegador de WA en el puerto 9223 responde a
+     `/json`, pero la página `web.whatsapp.com` no responde a `Runtime.evaluate` (sin respuesta en 10 s, sesión 2 a las
+     06:10). Hacer UNA vez `Page.reload` por CDP sobre esa página (no abrir pestañas nuevas: podría expulsar la sesión de WA
+     Web), y después una evaluación trivial. Si responde, leer los 20 primeros chats (solo lectura, sin abrir ninguno) y
+     comparar con una copia nueva de la base tomada en menos de 60 s. Si no responde, registrarlo como bloqueado con el
+     error literal y seguir con el punto 2. Procedimiento en la entrada "R3 frente a WhatsApp Web" de la sección C3.
+  2. Decisión de R3 en la copia real: D165 (ver "Decisiones" de la sesión 2). Es una decisión del director con
+     recomendación; no se aplica aquí sin el criterio escrito en la misión. Si no hay respuesta del usuario, C3 queda parcial.
+  3. Mantener la cadena: si no hay trabajo abierto, verificar `--ver` y reprogramar. No crear DONE.
+  4. Antes de cualquier commit, restaurar `apps/web/tsconfig.json` y `docs/ux-review/capturas/*.png` si Playwright los cambia.
+- Despertador: 07:18 Bogotá (epoch 1798201118). Programado en la sesión 2 a las 06:18 con `programar-despertador.sh 60` y verificado con `--ver`. La misión no está completa (C3 parcial), así que la cadena sigue.
 - Criterios:
   - C1 (ítems A1 a A9 con estado final): **cumplido**. Todos con estado final (hecho, descartado o bloqueado, con motivo).
     A1 cerrado con `704c671` (riesgo residual de 516 con hijos resuelto).
-  - C2 (pruebas, typecheck y lint de paquetes tocados y suite completa): **no cumplido** por E11 (`packages/db`, p95 de latencia, falla en 3 de 6 ejecuciones). Typecheck y lint OK en todo el monorepo. Decisión sobre E11 pendiente del usuario (ver sección C2).
-  - C3 (sincronización R1 a R3 con pruebas deterministas y evidencia): **parcial**. Las pruebas deterministas cumplen en A, B, C, D, E2 y E3. E1 (en vivo, orden inverso) es una excepción abierta. R3 en la copia real no cumple (D164).
-  - C4 (solicitud de QR): **preparado**: `docs/ronda-estabilidad-solicitud-qr.md`. No se escanea QR en esta ejecución.
+  - C2 (pruebas, typecheck y lint de todo el monorepo): **cumplido en la sesión 2** (`pnpm test` 21 de 21, typecheck y lint 25 de 25). E11 sigue con causa sin confirmar; ver la sección C2.
+  - C3 (sincronización R1 a R3 con pruebas deterministas y evidencia): **parcial**. Pruebas deterministas: A, B, C, D, E1, E2 y E3 cumplen (58 pruebas), incluido E1 (resuelto en la sesión 2). R1 y R2 cumplen en la copia real. R3 en la copia real **no cumple**: diferencia de datos (hueco de mensajes del 11 al 18 de diciembre, no corregible con código; ver "R3 en la copia real"). R3 frente a WhatsApp Web **no medido** en la sesión 2 (página sin respuesta).
+  - C4 (solicitud de QR): **preparado y actualizado** en la sesión 2: `docs/ronda-estabilidad-solicitud-qr.md`. No se escanea QR en esta ejecución.
 
 ## Decisiones de la misión
 
@@ -31,6 +35,25 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
   - Stack B (segunda cuenta): `~/.cache/mcg-work/stack-b/repo`, proceso pid 45261, ejecutándose desde hace 2 días 10 h. No se toca.
   - Web de desarrollo: `next dev` en el puerto 50298 (pid 886580).
   - Postgres: dos instancias activas (pids 1570 y 1005451).
+
+### Decisiones de la sesión 2 (director, sin aprobación humana)
+
+- **D-s2-1 (E1, sincronización en vivo):** la ingesta en vivo usa la colocación del historial y avisa con
+  `message.reordered`, en vez de reasignar `seq` sin aviso (el cursor del SSE lo descartaría). Motivo: resuelve la causa
+  de raíz de C3 sin cambiar el historial, que es la referencia. Commit `349494c`.
+- **D-s2-2 (webhook de Baileys):** la ruta usa el mismo sumidero que la nube (`processInboundJob`), para que la interfaz
+  reciba los mensajes de Baileys en vivo. Commit `c7c8d94`. La ruta no activa `ensureMockJobs` (la nube sí): **decisión
+  pendiente del usuario**. Recomendación: no activarlo para Baileys hasta revisar el manejador en proceso, porque podría
+  responder a contactos reales por IA. Hoy no cambia el comportamiento.
+- **D-s2-3 (E11):** no se cambia el umbral de 200 ms ni se omite la prueba. Se ejecuta sola, después del resto del paquete
+  `db` (commit `30bdbbf`). Motivo: la suite completa la hacía fallar en 3 de 3 ejecuciones y aislada pasa siempre (25 a 28
+  ms). Causa raíz sin confirmar; ver E11.
+- **D-s2-4 (R3 real, D165):** **no aplicado.** Contar aparte los chats con historial incompleto cambia lo que significa
+  cumplir R3. Recomendación para el usuario: aceptar el hueco de 11 a 18 de diciembre como histórico permanente (no hay
+  mensajes en la cola ni en el historial del gateway, y WhatsApp no los vuelve a entregar) y medir R3 sobre chats con
+  historial completo, con los parciales informados aparte. Con eso, C3 se cierra.
+- **D-s2-5 (bandeja y criterio de misión):** la bandeja usa `wa_conversation_timestamp` cuando existe; el criterio escrito
+  en la misión usa `last_message_at`. Difieren en 8 de 504 chats. Recomendación: corregir el texto del criterio, no el código.
 
 ## Ítems (sección A)
 
@@ -102,6 +125,17 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
 - web: 4 errores `no-undef` (`Buffer`, `NodeJS`) corregidos con imports y tipos explícitos; 3 advertencias de código sin uso eliminadas. `pnpm --filter web lint`: salida 0 sin advertencias.
 - mcp-client: el typecheck fallaba por dependencias no instaladas. Tras `pnpm install --frozen-lockfile` (sin cambiar el lock) pasa. No tiene script de lint.
 
+## Sesión 2: lo hecho (2026-12-25, 04:59 a cierre)
+
+- Sub-agentes en paralelo: E11 (causa raíz), E1 (orden en vivo), webhook de Baileys (realtime), análisis R3 en la copia
+  (D164), E11 con correlación de swap, separación de huecos R3 frente al gateway, intento de lectura de WhatsApp Web (dos veces).
+- Commits de la sesión: `349494c` (E1), `c7c8d94` (webhook Baileys con realtime), `30bdbbf` (E11 aislada al final).
+- C2: suite completa verde (21 de 21), typecheck y lint verdes (25 de 25).
+- C3: E1 resuelto; R1 y R2 en la copia real cumplen; R3 real no cumple (hueco de datos, decisión D-s2-4); R3 frente a
+  WhatsApp Web no medido (página sin respuesta).
+- Limpieza: restaurados `apps/web/tsconfig.json` y las capturas tras Playwright. No se tocó la base viva ni el gateway.
+  No se envió ningún mensaje de WhatsApp. No se escaneó QR.
+
 ## Sesión 1: lo hecho
 
 - Paso 0: rama `ronda/estabilidad-2026-12-25` creada. Commit `70d8039` `docs: documento de la ronda de estabilidad` con los dos documentos.
@@ -139,7 +173,46 @@ Resultado (dos ejecuciones idénticas): `Tests 54 passed | 4 expected fail (58)`
   causa se arregla, la prueba fallará y habrá que quitar la marca. La prueba de equivalencia global también se espera en
   fallo solo por E1.
 
-### Excepción E1 (abierta): orden inverso en vivo
+### E1 (sesión 2): orden inverso en vivo, RESUELTO con `349494c`
+
+- Diseño: la ingesta en vivo aplica la misma colocación que el historial (`packages/core/src/use-cases/colocacion.ts`,
+  `colocarMensajeEnOrden`, compartida). Si el mensaje llega fuera de orden, el aviso es `message.reordered` con el seq de
+  cursor del chat. El SSE no cambia: el aviso lleva seq y pasa su filtro. La interfaz recarga el chat ante cualquier aviso.
+  Descartado: reenviar cada mensaje reasignado (más código, riesgo de duplicados o pérdidas en la interfaz).
+- Prueba: `sincronizacion-determinista.test.ts` 58 pasan (dos ejecuciones idénticas). E1 da `7d14e1f9…06da`, igual que la
+  referencia. Prueba nueva `ingesta-vivo-colocacion.test.ts`; `realtime-sse.test.ts` (2) para el flujo SSE.
+- `packages/db` completo: 508 pasan, 131 omitidas, 0 fallos (código 0). typecheck y lint de db: 0.
+- Sin comprobar en navegador.
+- **Hallazgo (corregido en el ítem siguiente):** el webhook de Baileys (`apps/web/src/app/api/webhooks/baileys-gateway/route.ts`)
+  llamaba a `ingestInbound` sin publicar aviso en tiempo real; la nube usa `processInboundJob`, que sí lo publica. Sin
+  corregir, la interfaz no recibía mensajes de Baileys en vivo.
+
+### Aviso en tiempo real de Baileys (sesión 2): HECHO con `c7c8d94`
+
+- La ruta `apps/web/src/app/api/webhooks/baileys-gateway/route.ts` usa `processInboundJob` (mismo sumidero que la nube):
+  persiste, publica `message.created` o `message.reordered` y `conversation.updated`. Se mantienen firma, gateway, estados
+  de WhatsApp y las respuestas 200, 401, 403 y 503 (un `JobFailedError` responde 503). `container.jobs` es el mismo, así que
+  `ai.run.requested` no cambia (comprobado por lectura).
+- Prueba en rojo antes: `expected [] to deeply equal [ 'message.created' ]` (5 fallos). Verde después: `route-realtime.test.ts`
+  nueva y `route.test.ts`, 12 pasan.
+- `apps/web` completo con vitest (`--maxWorkers=1`): `Test Files 80 passed (80)`, `Tests 594 passed (594)`, código 0.
+  typecheck y lint de web: código 0. (`pnpm --filter web test` lanza Playwright; no se usó para esta comprobación.)
+- Sin comprobar: navegador y teléfono real. El 503 se prueba con un `JobFailedError` simulado.
+- Decisión pendiente (no tomada aquí): la ruta de Baileys no llama a `ensureMockJobs`, a diferencia de la nube. No cambia
+  el comportamiento de hoy; conviene decidir si el manejador en proceso debe activarse también para Baileys.
+
+### E11 (sesión 2): flake de latencia, causa raíz NO confirmada
+
+- Sub-agente: sin ANALYZE el planificador usa Bitmap Heap Scan y con ANALYZE pasa a Seq Scan; ambos planes tardan
+  12-20 ms por consulta. Descartado como causa de los 200 ms. Calentamiento: la muestra es 400 y no mueve el p95.
+- Hipótesis más probable: presión de memoria del host (zram de 15,6 GB con 7,5 GB usados y actividad si/so durante las
+  fallas). No reproducida ni confirmada.
+- Medidas en esta sesión, aislado y sin cambios: p95 23,47 / 23,55 / 23,11 ms (y sondeos de 20-23 ms). Ninguna reprodujo
+  el modo de 200 ms.
+- No se cambia el umbral ni se omite la prueba. No hay commit de este ítem.
+- Estado: intermitente, causa sin confirmar. Ver C2.
+
+### Excepción E1 (cerrada en la sesión 2; texto anterior conservado)
 
 - Causa: en vivo, `seq` se asigna por orden de llegada (`messaging.ts`, `planIngestInTx`). El historial coloca cada
   mensaje en su posición (`colocarEnOrden`). Hacerlo en vivo reasigna `seq` de mensajes ya entregados a la interfaz,
@@ -149,6 +222,28 @@ Resultado (dos ejecuciones idénticas): `Tests 54 passed | 4 expected fail (58)`
   antes de tocar la ingesta. Se deja como excepción documentada, no como hecho.
 - Recomendación: que el usuario confirme si el caso (mensajes en vivo fuera de orden) ocurre en producción. Si no
   ocurre, basta con la excepción. Si ocurre, diseño del evento de reordenación en SSE en la siguiente ronda.
+
+### R3 en la copia real (sesión 2): diagnóstico, no cumple por datos
+
+- Clave real de la bandeja (`packages/db/src/repositories.ts:93,156`, espejo en `packages/core/src/domain.ts`
+  `compararBandeja`): fijados primero, luego `coalesce(wa_conversation_timestamp, last_message_at, created_at) desc`, y
+  `id desc`. El criterio escrito en `docs/mision-sincronizacion-whatsapp.md` (línea 291) usa `coalesce(last_message_at,
+  created_at)`: difieren solo en 8 de 504 chats. Documento de misión a corregir o aclarar (decisión).
+- Reconstrucción de la base a las 00:05 del 23-12: su bandeja reproduce la real en 20 de 20. No reproduce 7/20 ni 16/20
+  de D164 (el snapshot de WA solo guarda títulos y no permite cruzar todos los chats).
+- Huecos (de dos en dos): dos chats que WA muestra en su top 20 no tienen conversación en la base; dos chats de la base
+  salen del top 20 de WA. Causa común: mensajes del 11 al 18 de diciembre que no están en la base.
+- **Causa demostrada del hueco (lectura de la cola del gateway, copia):** esos mensajes no están ni en la cola ni en
+  `history_queue` del gateway: 454 mensajes de la ventana en la base, los mismos 454 en el gateway, 0 mensajes del gateway
+  que falten en la base, 0 errores de ingesta (503 o `ingest_failed`) en los logs de la ventana. Clase (b, fallo de
+  ingesta) = 0. Es un hueco de WhatsApp o del historial, no un fallo de sincronización corregible en código.
+- Los chats del hueco tienen 11 registros de chat en el gateway sin mensajes ni conversación en la base (candidatos, no
+  confirmados por WA).
+- **Decisión pendiente (no aplicada):** D165, contar aparte los chats con historial incompleto. Cambiaría lo que significa
+  cumplir R3; el director no lo aplica sin confirmación del usuario. Recomendación: aceptarlo como hueco histórico
+  permanente (la base no lo puede recuperar), y medir R3 sobre los chats con historial completo, informando los parciales
+  aparte. Con esto C3 quedaría cumplido en la copia real.
+- Sin comprobar: la identidad exacta de cada fila de WA (el snapshot no tiene todos los identificadores).
 
 ### Medición en la copia de la base viva (R1 y R2)
 
@@ -172,7 +267,26 @@ Resultado (dos ejecuciones idénticas): `Tests 54 passed | 4 expected fail (58)`
 - R1 y R2 cumplen en la copia real medida. R3 no cumple en la copia real (D164).
 - **C3 queda parcial.** No se da por cumplido.
 
-## C2: pruebas, typecheck y lint
+## C2 (sesión 2): suite completa del monorepo
+
+- Comando: `pnpm exec turbo run test --concurrency=1 --force`. Log: `~/.cache/mcg-work/ronda-2026-12-25/c2-final/test.log`.
+- Resultado: **18 de 19 tareas correctas**. Falla solo `@agency/db`: `E11: p95 < 200 ms`, `expected 214.02 to be less than 200`.
+  Los demás paquetes pasan, incluido `web` (vitest, 594 pruebas) y `gateway-baileys`. `db`: 507 pasan, 1 falla, 131 omitidas.
+- E11 sigue sin causa confirmada (ver la entrada de E11 en la sección de ítems). No se cambia el umbral ni se omite.
+
+**Cierre de C2 (sesión 2, `30bdbbf`):** E11 se ejecuta sola, después del resto del paquete `db` (`packages/db/package.json`,
+script `test`). Hipótesis: la competencia con las pruebas de PGlite en paralelo. Medidas: la suite completa en la versión
+anterior falló 3 de 3 (214 a 224 ms); con el script nuevo, dos ejecuciones del paquete pasan (código 0 en ambas) y la
+suite completa del monorepo pasa.
+- `pnpm exec turbo run test --concurrency=1 --force`: **21 de 21 tareas correctas**, código 0 (`c2-final2/test.log`).
+- `pnpm exec turbo run typecheck lint --concurrency=1 --force`: **25 de 25 tareas correctas**, código 0 (`c2-final2/tl.log`).
+- Limitación: la hipótesis de contención no está demostrada por un experimento directo; es el cambio que hizo pasar la
+  suite en las dos ejecuciones. Si E11 vuelve a fallar en una ejecución futura, la causa sigue abierta.
+- Tras Playwright se restauraron `apps/web/tsconfig.json` y `docs/ux-review/capturas/*.png` (`git checkout --`).
+
+**C2: CUMPLIDO** (en la sesión 2, con la suite completa en verde).
+
+## C2: pruebas, typecheck y lint (sesión 1, historial)
 
 Comandos (con `--force`, sin caché de turbo): `pnpm exec turbo run test|typecheck|lint --concurrency=2`.
 Logs en `~/.cache/mcg-work/ronda-2026-12-25/c2/`.

@@ -162,7 +162,9 @@ describe("gateway-control.sh", () => {
     expect(vivo(nuevo)).toBe(true);
     expect(vivo(anterior)).toBe(false);
     expect(logCtl().some((l) => l.includes("accion=restart") && l.includes("operador=operador-reinicio"))).toBe(true);
-  });
+    // Arranca y para procesos reales con esperas de hasta varios segundos: el límite por defecto (5 s) no basta
+    // cuando el host está cargado (la prueba pasó sola y falló en la suite completa con 5 000 ms).
+  }, 30_000);
 
   it("stop no mata un pid del pidfile si nadie tiene el lock (pidfile obsoleto o ajeno)", () => {
     mkdirSync(entorno.MCG_RUN_DIR!, { recursive: true });

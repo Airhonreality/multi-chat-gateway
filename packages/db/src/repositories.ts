@@ -22,6 +22,7 @@ import type {
   Conversation,
   Message,
   OutboxItem,
+  ClaimedOutboxItem,
   InboundEvent,
   Contact,
   AiRun,
@@ -604,25 +605,35 @@ export class DrizzleOutboxRepository implements OutboxRepository {
   constructor(private readonly db: Db) {}
 
   /**
-   * Reclamo del relay (sistema, entre organizaciones). `FOR UPDATE SKIP LOCKED` evita que
-   * dos workers reclamen la misma fila y `limit` acota el lote.
+   * Reclamo del relay (sistema, entre organizaciones). Toma pendientes y reintentos vencidos, y también
+   * leases de `claimed` ya vencidos (un worker que murió sin liberar el item). Todo en una transacción:
+   * `FOR UPDATE SKIP LOCKED` evita que dos workers reclamen la misma fila, y el estado previo permite
+   * saber si el reclamo recupera un lease vencido (`leaseRecovered`).
    */
-  async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<OutboxItem[]> {
+  async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<ClaimedOutboxItem[]> {
     const claimedUntil = new Date(Date.now() + ttlSeconds * 1000);
-    const rows = await this.db
-      .update(schema.outbox)
-      .set({ status: "claimed", claimedBy, claimedUntil })
-      .where(sql`${schema.outbox.id} in (
-        select id from outbox
-         where status in ('pending', 'retry') and next_attempt_at <= now()
-         order by next_attempt_at
-         limit ${limit}
-         for update skip locked
-      )`)
-      .returning();
-    return rows
-      .sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime())
-      .map(mapOutboxItem);
+    return this.db.transaction(async (tx) => {
+      const candidatos = await tx
+        .select({ id: schema.outbox.id, status: schema.outbox.status })
+        .from(schema.outbox)
+        .where(
+          sql`(${schema.outbox.status} in ('pending', 'retry') and ${schema.outbox.nextAttemptAt} <= now())
+            or (${schema.outbox.status} = 'claimed' and ${schema.outbox.claimedUntil} <= now())`,
+        )
+        .orderBy(asc(schema.outbox.nextAttemptAt))
+        .limit(limit)
+        .for("update", { skipLocked: true });
+      if (candidatos.length === 0) return [];
+      const estadoPrevio = new Map(candidatos.map((c) => [c.id, c.status]));
+      const rows = await tx
+        .update(schema.outbox)
+        .set({ status: "claimed", claimedBy, claimedUntil })
+        .where(inArray(schema.outbox.id, [...estadoPrevio.keys()]))
+        .returning();
+      return rows
+        .sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime())
+        .map((row) => ({ ...mapOutboxItem(row), leaseRecovered: estadoPrevio.get(row.id) === "claimed" }));
+    });
   }
 
   async markDone(id: string): Promise<void> {

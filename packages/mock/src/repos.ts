@@ -47,6 +47,7 @@ import type {
   Conversation,
   Message,
   OutboxItem,
+  ClaimedOutboxItem,
   InboundEvent,
   Contact,
   AiRun,
@@ -354,27 +355,26 @@ export class MemoryOutboxRepository implements OutboxRepository {
     limit: number,
     claimedBy: string,
     ttlSeconds: number,
-  ): Promise<OutboxItem[]> {
+  ): Promise<ClaimedOutboxItem[]> {
     const now = this.clock.now();
+    // Mismo criterio que Postgres: pendientes/reintentos vencidos, y leases de claimed ya vencidos (proceso caído).
     const candidates: OutboxItem[] = [];
     for (const item of this.items.values()) {
-      if (
-        (item.status === "pending" || item.status === "retry") &&
-        item.nextAttemptAt <= now
-      ) {
-        candidates.push(item);
-      }
+      const pendiente = (item.status === "pending" || item.status === "retry") && item.nextAttemptAt <= now;
+      const leaseVencido = item.status === "claimed" && item.claimedUntil !== null && item.claimedUntil <= now;
+      if (pendiente || leaseVencido) candidates.push(item);
     }
     candidates.sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime());
     const claimed = candidates.slice(0, limit);
     const claimedUntil = new Date(now.getTime() + ttlSeconds * 1000);
-    for (const item of claimed) {
+    return claimed.map((item) => {
+      const leaseRecovered = item.status === "claimed";
       item.status = "claimed";
       item.claimedBy = claimedBy;
       item.claimedUntil = claimedUntil;
       this.items.set(item.id, { ...item });
-    }
-    return claimed.map((i) => ({ ...i }));
+      return { ...item, leaseRecovered };
+    });
   }
 
   /** Conteo por estado para la pantalla de salud. Solo lectura. */

@@ -728,6 +728,25 @@ export function repositoryContract(
         expect(second.map((i) => i.id)).not.toContain(item);
       });
 
+      // Proceso caído: el worker reclama con un lease que ya venció y nunca libera el item.
+      it("un lease vencido (proceso caído) vuelve a ser reclamable y se marca como recuperado", async () => {
+        const item = await r.outbox.insert(outboxInput(w));
+        const primero = await r.outbox.claimPending(50, "worker-caido", 0);
+        expect(primero.find((i) => i.id === item)?.leaseRecovered).toBe(false);
+        const segundo = await r.outbox.claimPending(50, "worker-2", 60);
+        const recuperado = segundo.find((i) => i.id === item);
+        expect(recuperado).toBeDefined();
+        expect(recuperado?.leaseRecovered).toBe(true);
+        expect(recuperado?.claimedBy).toBe("worker-2");
+      });
+
+      it("un lease vigente no se reclama aunque el item siga en estado claimed", async () => {
+        const item = await r.outbox.insert(outboxInput(w));
+        await r.outbox.claimPending(50, "worker-1", 60);
+        const otro = await r.outbox.claimPending(50, "worker-2", 60);
+        expect(otro.map((i) => i.id)).not.toContain(item);
+      });
+
       it("claimPending respeta el límite del lote", async () => {
         const ids = [
           await r.outbox.insert(outboxInput(w)),

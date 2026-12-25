@@ -217,12 +217,18 @@ export interface HistoryMessagePatch {
   deletedAt?: Date | null;
 }
 
+/**
+ * Item reclamado por el relay. `leaseRecovered` es true cuando el reclamo toma un lease que venció
+ * (el worker anterior murió o se quedó colgado): el intento anterior pudo llegar o no a WhatsApp.
+ */
+export type ClaimedOutboxItem = OutboxItem & { leaseRecovered: boolean };
+
 export interface OutboxRepository {
   claimPending(
     limit: number,
     claimedBy: string,
     ttlSeconds: number,
-  ): Promise<OutboxItem[]>;
+  ): Promise<ClaimedOutboxItem[]>;
   markDone(id: string): Promise<void>;
   markRetry(id: string, nextAttemptAt: Date, error?: unknown | null): Promise<void>;
   markDead(id: string, error?: unknown | null): Promise<void>;

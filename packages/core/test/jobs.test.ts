@@ -172,3 +172,34 @@ describe("relayOutbox: reintentos transitorios y estado dead", () => {
     expect(channel.sent).toHaveLength(1);
   });
 });
+
+describe("relayOutbox: proceso caído con lease vencido", () => {
+  it("si el worker murió con el mensaje en sending, el reclamo recuperado no reenvía: queda desconocido", async () => {
+    const { ports, deps, conv } = setupRelay();
+    await ports.conversations.save(conv);
+    const messageId = await queueOne(deps, conv.id);
+    // El worker caído pasó el mensaje a sending, reclamó el item con un lease ya vencido y murió antes de enviar.
+    await ports.messages.updateStatus(messageId, ORG, "sending");
+    await ports.outbox.claimPending(10, "worker-caido", 0);
+
+    const channel = new ScriptedChannel();
+    const res = await relayOutbox({ workerId: "w-2", limit: 10 }, { ...deps, channel: channel as never });
+    expect(res).toEqual({ ok: true, value: { claimed: 1, sent: 0, unknown: 1, failed: 0 } });
+    expect(channel.sent).toHaveLength(0);
+    expect(await ports.messages.findById(messageId, ORG)).toMatchObject({ status: "unknown" });
+    expect([...ports.outbox.items.values()][0]?.status).toBe("done");
+  });
+
+  it("si el worker murió antes de marcar el mensaje, el reclamo recuperado lo envía una sola vez", async () => {
+    const { ports, deps, conv } = setupRelay();
+    await ports.conversations.save(conv);
+    const messageId = await queueOne(deps, conv.id);
+    await ports.outbox.claimPending(10, "worker-caido", 0); // el mensaje sigue en queued
+
+    const channel = new ScriptedChannel();
+    const res = await relayOutbox({ workerId: "w-2", limit: 10 }, { ...deps, channel: channel as never });
+    expect(res).toEqual({ ok: true, value: { claimed: 1, sent: 1, unknown: 0, failed: 0 } });
+    expect(channel.sent).toHaveLength(1);
+    expect(await ports.messages.findById(messageId, ORG)).toMatchObject({ status: "sent" });
+  });
+});

@@ -15,6 +15,7 @@ import type {
   InboundEvent,
   Message,
   OutboxItem,
+  ClaimedOutboxItem,
   PendingReceipt,
   Quote,
   QuoteRepository,
@@ -388,10 +389,15 @@ export class FakeOutbox {
   /** El reloj inyectado decide qué elementos están vencidos (backoff simulable). */
   constructor(private readonly now: () => Date = () => new Date()) {}
 
-  async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<OutboxItem[]> {
+  async claimPending(limit: number, claimedBy: string, ttlSeconds: number): Promise<ClaimedOutboxItem[]> {
     const now = this.now();
+    // Igual que el repositorio real: pendientes/reintentos vencidos y leases de claimed ya vencidos.
     const due = [...this.items.values()]
-      .filter((i) => (i.status === "pending" || i.status === "retry") && i.nextAttemptAt <= now)
+      .filter(
+        (i) =>
+          ((i.status === "pending" || i.status === "retry") && i.nextAttemptAt <= now) ||
+          (i.status === "claimed" && i.claimedUntil !== null && i.claimedUntil <= now),
+      )
       .slice(0, limit);
     return due.map((i) => {
       const claimed = {
@@ -401,7 +407,7 @@ export class FakeOutbox {
         claimedUntil: new Date(now.getTime() + ttlSeconds * 1000),
       };
       this.items.set(i.id, claimed);
-      return { ...claimed };
+      return { ...claimed, leaseRecovered: i.status === "claimed" };
     });
   }
   async markDone(id: string): Promise<void> {

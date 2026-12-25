@@ -714,6 +714,17 @@ export async function relayOutbox(
       summary.failed += 1;
       continue;
     }
+    // Lease recuperado con el mensaje en `sending`: el intento anterior murió a mitad del envío y no se sabe si
+    // WhatsApp lo recibió. Nunca se reenvía solo (duplicaría el mensaje): queda como desconocido para el operador.
+    if (item.leaseRecovered && message.status === "sending") {
+      await deps.uow.run(async (tx) => {
+        await tx.messages.updateStatus(message.id, item.organizationId, "unknown", null, { code: "LEASE_RECOVERED" });
+        await avanzarUltimoMensaje(tx, item.organizationId, message);
+      });
+      await deps.outbox.markDone(item.id);
+      summary.unknown += 1;
+      continue;
+    }
     const isOwnRetry = message.status === "sending" && item.attempts > 0;
     if (message.status !== "queued" && !isOwnRetry) {
       await deps.outbox.markDone(item.id);

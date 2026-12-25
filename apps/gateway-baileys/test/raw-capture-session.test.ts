@@ -32,6 +32,9 @@ const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 /** Todos los nombres del mapa de eventos de Baileys (si cambia la librería, el typecheck avisa). */
 const EVENTOS_BAILEYS: Record<BaileysEvent, true> = {
+  // Añadidos en Baileys 7.2+ (aviso de typecheck tras subir la librería).
+  "agent.update": true,
+  "chat-assignment.update": true,
   "connection.update": true,
   "creds.update": true,
   "messaging-history.set": true,
@@ -428,7 +431,7 @@ describe("RawCaptureSession: activación y ciclo de vida", () => {
 });
 
 describe("cobertura de eventos", () => {
-  it("graba los 34 eventos de BaileysEventMap más un nombre desconocido (suscripción genérica)", async () => {
+  it("graba todos los eventos de BaileysEventMap más un nombre desconocido (suscripción genérica)", async () => {
     const root = makeRoot();
     const session = sesion(root);
     const socket = new EventEmitter();
@@ -440,6 +443,7 @@ describe("cobertura de eventos", () => {
 
     const dir = path.join(root, "captures", NOMBRE);
     expect(lineas(dir).map((r) => r.event)).toEqual([...nombres, "evento.nuevo.de.baileys"]);
-    expect(nombres).toHaveLength(34);
+    // Sin número fijo: el mapa EVENTOS_BAILEYS tiene que cubrir todos los nombres que tipa Baileys (typecheck).
+    expect(nombres.length).toBeGreaterThanOrEqual(36);
   });
 });

@@ -58,4 +58,32 @@ describe("esDesvinculacionConfirmada", () => {
     expect(esDesvinculacionConfirmada({ data: { reason: "401" } })).toBe(true);
     expect(esDesvinculacionConfirmada(undefined)).toBe(true);
   });
+
+  // Forma de Baileys 7.2+: data = el propio nodo conflict (o el primer hijo de stream:error).
+  it("7.2+: conflict device_removed es desvinculación", () => {
+    expect(esDesvinculacionConfirmada({ data: { tag: "conflict", attrs: { type: "device_removed" } } })).toBe(true);
+  });
+
+  it("7.2+: conflict de otro tipo llega como 401 y no borra la sesión", () => {
+    expect(esDesvinculacionConfirmada({ data: { tag: "conflict", attrs: { type: "otro" } } })).toBe(false);
+  });
+
+  it("7.2+: el código 516 llega como 401 y se reintenta como antes", () => {
+    expect(esDesvinculacionConfirmada({ data: { tag: "stream:error", attrs: { code: "516" }, content: undefined } })).toBe(false);
+  });
+});
+
+describe("mapeo de desconexión de la librería (contrato con Baileys 7.3)", () => {
+  // Protege la lógica de sesión: si la librería cambia el mapeo, la prueba avisa.
+  it("un stream:error con conflict replaced es 440, con otro conflict es 401, 516 es 401", async () => {
+    const { getErrorCodeFromStreamError } = await import("@whiskeysockets/baileys");
+    const replaced = getErrorCodeFromStreamError({ tag: "stream:error", attrs: {}, content: [{ tag: "conflict", attrs: { type: "replaced" } }] } as never);
+    const otro = getErrorCodeFromStreamError({ tag: "stream:error", attrs: {}, content: [{ tag: "conflict", attrs: { type: "otro" } }] } as never);
+    const cod516 = getErrorCodeFromStreamError({ tag: "stream:error", attrs: { code: "516" }, content: undefined } as never);
+    const sinCodigo = getErrorCodeFromStreamError({ tag: "stream:error", attrs: {}, content: [{ tag: "ack", attrs: {} }] } as never);
+    expect(replaced.statusCode).toBe(440);
+    expect(otro.statusCode).toBe(401);
+    expect(cod516.statusCode).toBe(401);
+    expect(sinCodigo.statusCode).toBe(408);
+  });
 });

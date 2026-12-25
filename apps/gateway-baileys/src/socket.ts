@@ -120,12 +120,21 @@ export function whatsappStatusOf(error: unknown): number | undefined {
 
 /**
  * Decide si un 401 es una desvinculación confirmada (se borra la sesión y WhatsApp pedirá QR) o un
- * conflicto transitorio (otro socket con el mismo número). Baileys guarda el nodo `stream:error` en
- * `error.data`; el motivo está en el hijo `conflict` (`attrs.type`). Sin hijo `conflict` (fallo de
- * autenticación directo) se trata como desvinculación.
+ * conflicto transitorio (otro socket con el mismo número). El motivo está en el nodo `conflict`
+ * (`attrs.type`). Baileys 7.2+ guarda en `error.data` ese nodo, o el primer hijo de `stream:error`;
+ * versiones anteriores guardaban el `stream:error` con `content`. Sin conflicto (fallo de autenticación
+ * directo) se trata como desvinculación, salvo el 516, que se reintenta como antes de 7.2.
  */
 export function esDesvinculacionConfirmada(error: unknown): boolean {
-  const data = (error as { data?: unknown } | null)?.data as { content?: unknown } | undefined;
+  const data = (error as { data?: unknown } | null)?.data as
+    | { tag?: string; attrs?: Record<string, string>; content?: unknown }
+    | undefined;
+  // Baileys 7.2+ (lib/Socket/socket.js): `data` es el primer hijo de <stream:error>, o el propio nodo si no tiene hijos.
+  // Un <conflict> llega con 401 aunque su tipo sea otro (antes era 440); solo device_removed es desvinculación.
+  if (data?.tag === "conflict") return data.attrs?.type === "device_removed";
+  // Baileys 7.2+ reporta el código 516 como 401 (antes llegaba como 516 y se reintentaba). Se conserva el reintento.
+  if (data?.attrs?.code === "516") return false;
+  // Forma con los hijos dentro de `data`: un <conflict> decide.
   const children = Array.isArray(data?.content) ? (data.content as Array<{ tag?: string; attrs?: Record<string, string> }>) : [];
   const conflict = children.find((child) => child?.tag === "conflict");
   if (!conflict) return true;

@@ -18,7 +18,7 @@
     "@agency/channel-baileys-client": "workspace:*",
     "@agency/contracts": "workspace:*",
     "@agency/core": "workspace:*",
-    "@whiskeysockets/baileys": "^7.1.1",
+    "@whiskeysockets/baileys": "^7.3.0",
     "pino": "10.4.0",
     "zod": "catalog:"
   },

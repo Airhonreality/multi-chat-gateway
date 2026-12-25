@@ -37,6 +37,9 @@ import type {
 } from "@agency/core";
 import type { ChannelCapabilities, ChannelProvider, OutboundMessageV1 } from "@agency/contracts";
 import { BaileysGatewayChannel, type GatewayCommandStore } from "@agency/channel-baileys-client";
+
+/** Política del barrido de comandos sin acuse, reexportada para la web (cron). */
+export { GATEWAY_DELIVERED_TIMEOUT_MS, reapStaleDeliveredCommands } from "@agency/channel-baileys-client";
 import {
   CHANNELS,
   CONVERSATIONS,

@@ -7,6 +7,7 @@ export {
   type BaileysTarget,
 } from "./channel";
 export type { GatewayCommandRecord, GatewayCommandStatus, GatewayCommandStore, NewGatewayCommand } from "./command-store";
+export { GATEWAY_DELIVERED_TIMEOUT_MS, DELIVERED_TIMEOUT_CODE, reapStaleDeliveredCommands } from "./command-store";
 export { MemoryGatewayCommandStore } from "./memory-store";
 export {
   GATEWAY_ID_HEADER,

@@ -1,4 +1,4 @@
-import type { GatewayCommandRecord, GatewayCommandStore, NewGatewayCommand } from "./command-store";
+import { DELIVERED_TIMEOUT_CODE, type GatewayCommandRecord, type GatewayCommandStore, type NewGatewayCommand } from "./command-store";
 import type { GatewayAckResult } from "./protocol";
 
 /**
@@ -50,6 +50,19 @@ export class MemoryGatewayCommandStore implements GatewayCommandStore {
       row.deliveredAt = now;
     }
     return queued.map((r) => ({ ...r }));
+  }
+
+  async reapDelivered(cutoff: Date, now: Date): Promise<number> {
+    let cambiados = 0;
+    for (const row of this.rows.values()) {
+      if (row.status !== "delivered" || row.deliveredAt === null || row.deliveredAt > cutoff) continue;
+      row.status = "unknown";
+      row.errorCode = DELIVERED_TIMEOUT_CODE;
+      row.ackedAt = now;
+      row.text = null;
+      cambiados += 1;
+    }
+    return cambiados;
   }
 
   async ack(gatewayId: string, id: string, result: GatewayAckResult, now: Date): Promise<boolean> {

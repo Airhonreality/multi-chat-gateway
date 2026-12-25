@@ -38,6 +38,32 @@ async function newGateway(orgId: string | null = null) {
 }
 
 describe("cola de comandos del gateway", () => {
+  it("barrido: un delivered sin acuse pasa a unknown tras el plazo; nunca vuelve a queued", async () => {
+    const g = await newGateway();
+    const store = repo.commandStore();
+    const base = { organizationId: g.organizationId, channelId: g.channelId, gatewayId: g.gatewayId, jid: "34600000002@s.whatsapp.net", text: "hola" };
+    const t0 = new Date("2026-01-02T10:00:00Z");
+    const viejo = randomUUID();
+    const reciente = randomUUID();
+    const encolado = randomUUID();
+    await store.enqueue({ ...base, id: viejo, now: t0 });
+    await store.claim(g.gatewayId, 1, t0);
+    const t1 = new Date("2026-01-02T10:20:00Z");
+    await store.enqueue({ ...base, id: reciente, now: t1 });
+    await store.claim(g.gatewayId, 1, t1);
+    await store.enqueue({ ...base, id: encolado, now: t1 });
+
+    const corte = new Date("2026-01-02T10:10:00Z");
+    expect(await store.reapDelivered(corte, corte)).toBe(1);
+    expect(await store.find(viejo, g.organizationId)).toMatchObject({ status: "unknown", errorCode: "DELIVERED_TIMEOUT", text: null });
+    expect(await store.find(reciente, g.organizationId)).toMatchObject({ status: "delivered" });
+    expect(await store.find(encolado, g.organizationId)).toMatchObject({ status: "queued" });
+    // Un acuse tardío no aplica, y el barrido no devuelve nada a la cola.
+    expect(await store.ack(g.gatewayId, viejo, { status: "sent", providerMessageId: "wa-tarde" }, corte)).toBe(false);
+    const reclamados = await store.claim(g.gatewayId, 10, corte);
+    expect(reclamados.map((c) => c.id)).toEqual([encolado]);
+  });
+
   it("encola una vez por id (idempotente) y reclama en orden, solo para su gateway", async () => {
     const g = await newGateway();
     const store = repo.commandStore();

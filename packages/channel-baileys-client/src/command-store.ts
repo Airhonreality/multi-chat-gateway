@@ -50,4 +50,20 @@ export interface GatewayCommandStore {
    * Devuelve false si no aplica (desconocido, de otro gateway o ya acusado).
    */
   ack(gatewayId: string, id: string, result: GatewayAckResult, now: Date): Promise<boolean>;
+  /**
+   * Pasa a `unknown` los comandos `delivered` cuyo reclamo es anterior a `cutoff` (el gateway no acusó).
+   * Nunca los devuelve a `queued` ni los reenvía. Devuelve cuántos cambió.
+   */
+  reapDelivered(cutoff: Date, now: Date): Promise<number>;
+}
+
+/** Plazo tras el cual un comando `delivered` sin acuse se da por desconocido. Muy por encima del acuse normal. */
+export const GATEWAY_DELIVERED_TIMEOUT_MS = 10 * 60_000;
+
+/** Código que deja el barrido en un comando sin acuse. */
+export const DELIVERED_TIMEOUT_CODE = "DELIVERED_TIMEOUT";
+
+/** Barrido de comandos `delivered` sin acuse (cron). Usa el reloj inyectado para ser determinista. */
+export function reapStaleDeliveredCommands(store: GatewayCommandStore, now: Date): Promise<number> {
+  return store.reapDelivered(new Date(now.getTime() - GATEWAY_DELIVERED_TIMEOUT_MS), now);
 }

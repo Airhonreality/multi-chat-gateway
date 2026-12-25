@@ -7,8 +7,9 @@ import {
   runMockSourceSync,
   type InboundJobData,
 } from "@agency/mock";
+import { reapStaleDeliveredCommands } from "@agency/db";
 import { aiPipelineConfigFor } from "@/lib/ai-config";
-import { aiBudgetFallbackMicroUsd, getRuntime } from "@/lib/runtime";
+import { aiBudgetFallbackMicroUsd, getRuntime, isLiveContainer } from "@/lib/runtime";
 import { runSourceSyncForRuntime } from "@/lib/inngest/source-sync";
 
 /**
@@ -103,10 +104,22 @@ export const aiPipeline = inngest.createFunction(
   },
 );
 
+// Comandos del gateway entregados y sin acuse: pasan a unknown tras el plazo, nunca se reenvían.
+export const gatewayCommandsReap = inngest.createFunction(
+  { id: "gateway-commands-reap", triggers: [{ cron: "*/2 * * * *" }] },
+  async ({ step }) => {
+    const { container } = await getRuntime();
+    if (!isLiveContainer(container)) return { reaped: 0 };
+    const reaped = await step.run("reap", () => reapStaleDeliveredCommands(container.gatewayCommands, new Date()));
+    return { reaped };
+  },
+);
+
 export const functions = [
   processInbound,
   outboxRelay,
   inboundReconcile,
   sourceSync,
   aiPipeline,
+  gatewayCommandsReap,
 ];

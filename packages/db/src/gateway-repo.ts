@@ -325,6 +325,20 @@ export class GatewayCommandStoreDb {
     return rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map(toRecord);
   }
 
+  /**
+   * Barrido de comandos `delivered` sin acuse: pasan a `unknown` con código DELIVERED_TIMEOUT (el mismo que
+   * DELIVERED_TIMEOUT_CODE de channel-baileys-client). Nunca vuelven a `queued`: no hay reenvío automático.
+   * Un acuse tardío tras el barrido no aplica (ack exige `delivered`).
+   */
+  async reapDelivered(cutoff: Date, now: Date): Promise<number> {
+    const rows = await this.db
+      .update(schema.gatewayCommands)
+      .set({ status: "unknown", errorCode: "DELIVERED_TIMEOUT", ackedAt: now, text: null })
+      .where(and(eq(schema.gatewayCommands.status, "delivered"), sql`${schema.gatewayCommands.deliveredAt} <= ${cutoff}`))
+      .returning({ id: schema.gatewayCommands.id });
+    return rows.length;
+  }
+
   /** Acuse del gateway. Solo si el comando es suyo y está entregado; el texto se borra. */
   async ack(
     gatewayId: string,

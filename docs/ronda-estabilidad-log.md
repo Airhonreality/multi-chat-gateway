@@ -15,11 +15,11 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
   2. C2: `pnpm test`, `pnpm typecheck` y `pnpm lint` de todo el monorepo (con `--concurrency=2`). Logs en `~/.cache/mcg-work/ronda-2026-12-25/`.
   3. C3: decidir E1 (orden inverso en vivo) y R3 en la copia real (D164). Ver la sección "C3".
   4. Commit de este registro (sin `scripts/autonomo/`, sin tsconfig ni capturas).
-- Despertador: pendiente de programar al cerrar la sesión (ver "Cierre").
+- Despertador: 03:34 Bogotá (epoch 1798187656). Programado a las 02:49 con `programar-despertador.sh 45` y verificado con `--ver`.
 - Criterios:
   - C1 (ítems A1 a A9 con estado final): **cumplido**. Todos con estado final (hecho, descartado o bloqueado, con motivo).
     A1 cerrado con `704c671` (riesgo residual de 516 con hijos resuelto).
-  - C2 (pruebas, typecheck y lint de paquetes tocados y suite completa): parcial. `gateway-baileys` pasa (663 + 2 omitidas, typecheck y lint OK). Falta la suite completa.
+  - C2 (pruebas, typecheck y lint de paquetes tocados y suite completa): **no cumplido** por E11 (`packages/db`, p95 de latencia, falla en 3 de 6 ejecuciones). Typecheck y lint OK en todo el monorepo. Decisión sobre E11 pendiente del usuario (ver sección C2).
   - C3 (sincronización R1 a R3 con pruebas deterministas y evidencia): **parcial**. Las pruebas deterministas cumplen en A, B, C, D, E2 y E3. E1 (en vivo, orden inverso) es una excepción abierta. R3 en la copia real no cumple (D164).
   - C4 (solicitud de QR): **preparado**: `docs/ronda-estabilidad-solicitud-qr.md`. No se escanea QR en esta ejecución.
 
@@ -171,6 +171,33 @@ Resultado (dos ejecuciones idénticas): `Tests 54 passed | 4 expected fail (58)`
 - Excepción abierta: E1 (en vivo, orden inverso). Ver arriba.
 - R1 y R2 cumplen en la copia real medida. R3 no cumple en la copia real (D164).
 - **C3 queda parcial.** No se da por cumplido.
+
+## C2: pruebas, typecheck y lint
+
+Comandos (con `--force`, sin caché de turbo): `pnpm exec turbo run test|typecheck|lint --concurrency=2`.
+Logs en `~/.cache/mcg-work/ronda-2026-12-25/c2/`.
+
+- **typecheck:** 13 de 13 tareas correctas (`typecheck.log`).
+- **lint:** 12 de 12 tareas correctas (`lint.log`).
+- **test (concurrencia 2):** 18 de 21 tareas correctas. Fallan dos:
+  - `@agency/db` E11 (`crm-search-volume.test.ts`): p95 de 224 ms frente al límite de 200 ms.
+  - `web` (Playwright): "Process from config.webServer exited early". Se relanzó solo.
+- **web test (solo):** 248 pasados, 53 omitidos, 0 fallos, salida 0 (`web-test-solo.log`). Antes de la ronda había 246 pasados y 5 fallos.
+- **db test (solo):** E11 falla con p95 de 202,55 ms. El resto pasa: 501 pasados, 4 fallos esperados, 131 omitidos.
+- **E11 (solo, sin turbo):** tres ejecuciones aisladas: una falla (202,55 ms, la de `db-test-solo.log`), dos pasan (`e11-run1.log`, `e11-run2.log`). Es decir, resultado inestable en este host.
+- **Diagnóstico de E11:** el código de búsqueda de contactos no cambió en esta ronda (los cambios en `packages/db/src` tocan outbox, gateway y real-mode, no CRM). El host estaba bajo presión de memoria (`kswapd0` activo, carga media de 13,9). Con eso, la prueba de latencia de p95 sale cerca del límite. **Sin resolver:** el umbral no se ha movido, porque cambiarlo sería debilitar un criterio del plan. Es una decisión para el usuario (subir el umbral con datos, o optimizar la búsqueda).
+- **Recuperado en el web:** el fallo "webServer exited early" aparece solo con concurrencia 2. Solo, la suite pasa.
+
+- **test (concurrencia 1, `test-c1.log`):** 20 de 21 tareas correctas. Resultados por paquete: contracts 39, core 1016, sources 32, realtime-ably 20, llm-provider 41, channel-baileys-client 22, media-storage 73 (19 omitidos), mcp-client 41, channel-cloud-api 121, mock 229, db 502 (4 fallos esperados, 131 omitidos), web 248 (53 omitidos). E11 **pasa** (p95 42,9 ms). Falla un test de `gateway-baileys`: `gateway-control.test.ts` "restart para y vuelve a arrancar…" (límite de 5 s).
+- **Corrección:** el restart arranca y para procesos reales. Añadido límite de 30 s (`1bbf28b`). Solo, el archivo pasa dos veces (41 de 41). `gateway-baileys` completo: 663 pasan, 2 omitidas, salida 0.
+- **Resumen de E11:** ver el punto siguiente (resultados de las 6 ejecuciones).
+
+- **Ejecución final (`test-final.log`, concurrencia 1, con el límite de 30 s):** 18 de 21 tareas correctas. Falla solo `@agency/db`: E11 con p95 de 221,83 ms (p50 45,58 ms), frente al límite de 200 ms. `web` y `gateway-baileys` pasan en esta ejecución. Playwright modificó `apps/web/tsconfig.json` y `docs/ux-review/capturas/*.png` durante el run; se restauraron con `git checkout --` y no se han commiteado.
+- **E11, resumen de las 6 ejecuciones con el mismo código de búsqueda:** p95 de 224 (concurrencia 2), 202 (aislada), 42,9 (concurrencia 1), 221,8 (concurrencia 1, final), y dos aisladas que pasaron. Falla en 3 de 6. La distribución es bimodal (≈40 ms o ≈200+ ms), no un desplazamiento suave; la causa no está identificada. Ruido del host (presión de memoria) o pausas de GC del motor PGlite son las dos hipótesis, sin comprobar.
+
+**Estado de C2: NO CUMPLIDO.** La suite completa no está en verde por E11. Typecheck y lint sí pasan en todo el monorepo. El resto de paquetes pasa en la ejecución de concurrencia 1 (core 1016, db 501 + 4 esperados, web 248, gateway-baileys 663, etc.).
+
+**Decisión pendiente para el usuario (no tomada por el director):** E11 mide un umbral de latencia sobre un host con presión de memoria y resultado bimodal. Opciones: (a) mover E11 a una tarea de rendimiento separada, fuera de `pnpm test`, y dejarla como medición documentada; (b) subir el umbral con los datos de arriba; (c) optimizar la búsqueda de contactos con RLS y mantener 200 ms. No se cambia el umbral en esta ronda porque sería debilitar el criterio del plan.
 
 ## Cierre (pendiente)
 

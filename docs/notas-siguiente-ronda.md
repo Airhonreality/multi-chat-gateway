@@ -5,6 +5,10 @@ handoffs archivados en `docs/archivo/`. El registro completo de decisiones está
 `docs/decisiones-director.md` (D121 en adelante). Los datos personales de contactos se han
 omitido a propósito.
 
+> **Siguiente ronda de estabilidad (2026-12-23):** el orden de trabajo y los gaps abiertos
+> (estabilidad, identidad LID, medios, MCP) están en `docs/ronda-estabilidad-siguiente.md`.
+> Estado: pendiente de arranque. Empezar por la sección A de ese documento.
+
 ## 1. Objetivo recortado: estado real
 
 No está cumplido del todo. Se da por cerrado el bloque verificable y quedan criterios abiertos.

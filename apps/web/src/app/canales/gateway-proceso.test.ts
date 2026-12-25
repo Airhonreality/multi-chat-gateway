@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { lanzarGateway, pararGatewayOrdenado } from "./gateway-proceso";
 
 /*
@@ -75,7 +75,6 @@ async function leerLlamadas(): Promise<string[]> {
   }
 }
 
-const ENTORNO_PRUEBA = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: os.homedir(), LANG: "C.UTF-8" };
 
 describe("lanzarGateway (start por el script)", () => {
   afterEach(async () => {

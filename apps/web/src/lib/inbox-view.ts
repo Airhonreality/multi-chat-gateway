@@ -12,7 +12,6 @@ import type {
 import { strings } from "@/lib/strings";
 import type { MessageMediaView, MessageQuoteView } from "@/lib/history/view-types";
 import { channelStateOf, type ChannelReading, type ChannelState } from "@/components/inbox/header-status";
-import { gatewayIsOnline } from "@/app/canales/sync-policy";
 import { leerEstadoBaileys } from "@/app/canales/estado-canal-lectura";
 import { rutaRepoDesdeEntorno } from "@/app/canales/pairing-code";
 

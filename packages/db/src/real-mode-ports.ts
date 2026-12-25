@@ -36,8 +36,15 @@ export class UnavailableDataSource implements DataSourcePort {
   async introspect(): Promise<Result<unknown, { code: string; message: string }>> {
     return { ok: false, error: { code: "SOURCE_UNAVAILABLE", message: UNAVAILABLE_SOURCE } };
   }
-  async *pull(): AsyncIterable<unknown> {
-    throw new Error(UNAVAILABLE_SOURCE);
+  pull(): AsyncIterable<unknown> {
+    // Falla al primer next(), como antes con el generador: no hay datos que devolver.
+    return {
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<unknown>> => {
+          throw new Error(UNAVAILABLE_SOURCE);
+        },
+      }),
+    };
   }
   async healthcheck(): Promise<Result<true, { code: string; message: string }>> {
     return { ok: false, error: { code: "SOURCE_UNAVAILABLE", message: UNAVAILABLE_SOURCE } };

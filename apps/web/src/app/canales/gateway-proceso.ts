@@ -102,7 +102,7 @@ function ejecutarControl(comando: ArranqueGateway, tiempoMs: number): Promise<Sa
       hijo = spawn(comando.comando, comando.argumentos, {
         cwd: comando.cwd,
         // Solo la lista blanca de la app más las variables del gateway: no hereda process.env.
-        env: comando.entorno as NodeJS.ProcessEnv,
+        env: comando.entorno as typeof process.env,
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,

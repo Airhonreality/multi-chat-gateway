@@ -1,3 +1,4 @@
+import type { Buffer } from "node:buffer";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { SecretsAdminPort, SecretsPort } from "@agency/core";
 import type { DeviceCodeRepository, GatewayRepository, InstanceRepository } from "@agency/db";

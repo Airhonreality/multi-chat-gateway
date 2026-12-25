@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const ingestInbound = vi.fn();
+const processInboundJob = vi.fn();
 const findById = vi.fn();
 
 // El paquete del cliente Baileys no figura en las dependencias de apps/web: se sustituye el validador por uno que acepta el sobre.
 vi.mock("@agency/channel-baileys-client/protocol", () => ({
   GatewayEnvelope: { safeParse: (data: unknown) => ({ success: true, data }) },
 }));
-vi.mock("@agency/core", () => ({ ingestInbound: (...args: unknown[]) => ingestInbound(...args) }));
+// La ruta entrega el mensaje al sumidero común (processInboundJob); el resto del paquete sigue siendo real (JobFailedError).
+vi.mock("@agency/mock", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@agency/mock")>()),
+  processInboundJob: (...args: unknown[]) => processInboundJob(...args),
+}));
 vi.mock("@/lib/runtime", () => ({
   getRuntime: async () => ({
     container: { gateways: { findById }, conversations: {}, messages: {}, inboundEvents: {}, contacts: {}, jobs: {}, clock: {}, ids: {}, uow: {} },
@@ -51,8 +55,8 @@ function peticion(body: unknown): Request {
 
 describe("webhook baileys-gateway: estados", () => {
   beforeEach(() => {
-    ingestInbound.mockReset();
-    ingestInbound.mockResolvedValue({ ok: true });
+    processInboundJob.mockReset();
+    processInboundJob.mockResolvedValue({ isDuplicate: false, conversationId: "c-1", messageId: "m-1", seq: 1 });
     findById.mockReset();
     findById.mockResolvedValue({ organizationId: "org-1", channelId: "ch-1" });
   });
@@ -60,12 +64,23 @@ describe("webhook baileys-gateway: estados", () => {
   it("un evento de estado responde 200 y no llama a la ingesta (no crea conversación)", async () => {
     const res = await POST(peticion(inbound("status@broadcast")));
     expect(res.status).toBe(200);
-    expect(ingestInbound).not.toHaveBeenCalled();
+    expect(processInboundJob).not.toHaveBeenCalled();
   });
 
-  it("un evento normal sí pasa a la ingesta", async () => {
+  it("un evento normal sí pasa al sumidero común de ingesta con su clave de conversación", async () => {
     const res = await POST(peticion(inbound("34600111222@s.whatsapp.net")));
     expect(res.status).toBe(200);
-    expect(ingestInbound).toHaveBeenCalledTimes(1);
+    expect(processInboundJob).toHaveBeenCalledTimes(1);
+    expect(processInboundJob.mock.calls[0]![1]).toMatchObject({
+      conversationKey: "ch-1:34600111222@s.whatsapp.net",
+      event: { externalContactId: "34600111222@s.whatsapp.net" },
+    });
+  });
+
+  it("un fallo de la ingesta responde 503 para que el gateway reintente", async () => {
+    const { JobFailedError } = await import("@agency/mock");
+    processInboundJob.mockRejectedValueOnce(new JobFailedError({ code: "NOT_FOUND", message: "conversación ausente" }));
+    const res = await POST(peticion(inbound("34600111222@s.whatsapp.net")));
+    expect(res.status).toBe(503);
   });
 });

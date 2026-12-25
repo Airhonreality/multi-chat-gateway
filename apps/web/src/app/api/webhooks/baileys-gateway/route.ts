@@ -1,5 +1,5 @@
 import { GatewayEnvelope } from "@agency/channel-baileys-client/protocol";
-import { ingestInbound } from "@agency/core";
+import { conversationKeyOf, JobFailedError, processInboundJob } from "@agency/mock";
 import { getRuntime, isLiveContainer } from "@/lib/runtime";
 import { authenticateGateway, gatewayAuthErrorResponse } from "@/lib/gateway-auth";
 import { logger } from "@/lib/log/logger";
@@ -82,21 +82,13 @@ export async function POST(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
 
-  const result = await ingestInbound(
-    { event, organizationId: row.organizationId, channelId: row.channelId!, signatureVerified: true },
-    {
-      conversations: container.conversations,
-      messages: container.messages,
-      inboundEvents: container.inboundEvents,
-      contacts: container.contacts,
-      jobs: container.jobs,
-      clock: container.clock,
-      ids: container.ids,
-      uow: container.uow,
-    },
-  );
-  if (!result.ok) {
-    logger.error("gateway.webhook.ingest_failed", { gatewayId, error: result.error.code });
+  // Mismo sumidero que la nube (processInboundJob, packages/mock): ingesta idempotente, aviso realtime después del
+  // commit (message.created o message.reordered) y ai.run.requested. Sin él, la interfaz no se entera de los mensajes de Baileys.
+  try {
+    await processInboundJob(container, { conversationKey: conversationKeyOf(event), event });
+  } catch (error) {
+    if (!(error instanceof JobFailedError)) throw error;
+    logger.error("gateway.webhook.ingest_failed", { gatewayId, error: error.useCaseError.code });
     return new Response(null, { status: 503 });
   }
   return new Response(null, { status: 200 });

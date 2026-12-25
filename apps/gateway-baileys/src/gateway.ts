@@ -9,8 +9,9 @@ import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
 import { observacionDeMensaje } from "./history/contact-names";
 import { cuentaComoDesconexion } from "./history/rate-guard";
+import { telefonoDeLid } from "./lid-resolution";
 import { CODIGO_LIMITE, SendGuard, clasificarErrorDeEnvio, codigoHttpDeError, topeDiarioDesdeEntorno } from "./send-guard";
-import { esNombreReal, phoneJidOfLid as phoneJidOfLidCanonico } from "@agency/core/src/identity";
+import { esNombreReal } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
 type AckResult = GatewayAckBody["result"];
@@ -123,7 +124,7 @@ export class Gateway {
 
   /** Texto entrante en tiempo real: InboundEventV1 (dispara el flujo normal del núcleo). */
   private async toEvent(message: IncomingMessage): Promise<InboundEventV1> {
-    const alternateContactId = await this.phoneJidOfLid(message.jid);
+    const alternateContactId = await this.phoneJidOfLid(message.jid, message.alternateJid);
     const marca = this.marcaDelEntrante(message);
     this.observarNombre(message, marca);
     const nombre = this.nombreDelEntrante(message, alternateContactId, marca);
@@ -250,7 +251,7 @@ export class Gateway {
    */
   private async participanteDelEntrante(message: IncomingMessage, marca: number): Promise<InboundParticipant | null> {
     if (!message.jid.endsWith("@g.us") || !message.participant) return null;
-    const alternateJid = await this.phoneJidOfLid(message.participant);
+    const alternateJid = await this.phoneJidOfLid(message.participant, message.participantAlternateJid);
     const nombre = this.nombreDelParticipante(message.participant, alternateJid, message.pushName, marca);
     return {
       jid: message.participant,
@@ -265,11 +266,9 @@ export class Gateway {
    * canónica de packages/core/src/identity.ts). Sin número conocido (o si la consulta falla) devuelve null y el evento sale
    * como antes.
    */
-  private async phoneJidOfLid(jid: string): Promise<string | null> {
-    if (!jid.endsWith("@lid")) return null;
+  private async phoneJidOfLid(jid: string, alias?: string | null): Promise<string | null> {
     try {
-      const pn = await this.client.resolvePn(jid);
-      return phoneJidOfLidCanonico(jid, pn);
+      return await telefonoDeLid(jid, alias, (lid) => this.client.resolvePn(lid));
     } catch (error) {
       this.logger.warn({ error: String(error) }, "gateway.lid_resolve_failed");
       return null;

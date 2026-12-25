@@ -22,6 +22,7 @@ import { SessionVault } from "./vault";
 import { resolveSyncMarker } from "./sync-marker";
 import { promises as fs } from "node:fs";
 import { ResincronizacionFijados } from "./app-state-resync";
+import { EsperaExponencial } from "./history/espera-exponencial";
 
 export interface IncomingMessage {
   jid: string;
@@ -33,6 +34,10 @@ export interface IncomingMessage {
   fromMe: boolean;
   /** Participante que escribe en un grupo (key.participant); null en un chat individual (unidad 2e, DP2 regla 3). */
   participant?: string | null;
+  /** Alias del chat que trae el propio mensaje (key.remoteJidAlt), normalmente el número cuando el chat es @lid (C5). */
+  alternateJid?: string | null;
+  /** Alias del participante que trae el propio mensaje (key.participantAlt). */
+  participantAlternateJid?: string | null;
 }
 
 /** Lote de `messaging-history.set` (sincronización inicial, reciente o bajo demanda). */
@@ -108,6 +113,8 @@ export function toIncomingText(message: WAMessage): IncomingMessage | null {
     pushName: message.pushName ?? null,
     fromMe: false,
     participant: message.key.participant ?? null,
+    alternateJid: message.key.remoteJidAlt ?? null,
+    participantAlternateJid: message.key.participantAlt ?? null,
   };
 }
 
@@ -149,7 +156,8 @@ export function esDesvinculacionConfirmada(error: unknown): boolean {
 export class BaileysClient {
   private socket: ReturnType<typeof makeWASocket> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private backoffMs = 1_000;
+  /** Espera de reconexión: 1 s, 2 s, 4 s… hasta 30 s. Sin tope de intentos; se reinicia al abrir (C3). */
+  private readonly espera = new EsperaExponencial(1_000, 30_000);
   private authState: AuthenticationState | null = null;
   private saveCreds: (() => Promise<void>) | null = null;
   private qr = "";
@@ -251,7 +259,6 @@ export class BaileysClient {
     } catch (error) {
       logger.warn({ error: String(error) }, "gateway.socket_hook_failed");
     }
-    this.backoffMs = 1_000;
 
     // Tras escanear el QR, Baileys actualiza las credenciales (identidad del dispositivo vinculado). Si no se
     // guardan, la siguiente conexión llega sin vincular y WhatsApp responde 401 en bucle.
@@ -274,6 +281,7 @@ export class BaileysClient {
       if (connection === "open") {
         this.open = true;
         this.status500 = 0;
+        this.espera.exito();
         this.qr = "";
         this.handlers.onConnected?.();
         this.resincronizacion?.iniciar();
@@ -291,6 +299,12 @@ export class BaileysClient {
         const sesionInvalida =
           (code === 500 && this.status500 >= 3) || (code === 401 && esDesvinculacionConfirmada(lastDisconnect?.error));
         if (code === 401 && !sesionInvalida) logger.warn({ code }, "gateway.session_conflict_retry");
+        if (code === 440) {
+          // Otro cliente tomó la sesión (connectionReplaced). Reconectar la expulsaría a él y el ciclo no acabaría
+          // nunca (C4): el gateway se queda desconectado con motivo connection_replaced hasta reiniciarlo.
+          logger.warn({ code }, "gateway.connection_replaced_stop");
+          return;
+        }
         if (sesionInvalida) {
           void this.resetSession();
         } else {
@@ -360,11 +374,12 @@ export class BaileysClient {
 
   private scheduleReconnect(state: AuthenticationState): void {
     this.clearReconnectTimer();
+    const ahora = Date.now();
+    const { siguienteMs } = this.espera.fallo(ahora);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.backoffMs = Math.min(this.backoffMs * 2, 30_000);
       this.openSocket(state);
-    }, this.backoffMs);
+    }, Math.max(0, siguienteMs - Date.now()));
   }
 
   private clearReconnectTimer(): void {

@@ -9,6 +9,7 @@ import { SessionVault } from "./vault";
 import type { HistoryService } from "./history/service";
 import { observacionDeMensaje } from "./history/contact-names";
 import { cuentaComoDesconexion } from "./history/rate-guard";
+import { CODIGO_LIMITE, SendGuard, clasificarErrorDeEnvio, codigoHttpDeError, topeDiarioDesdeEntorno } from "./send-guard";
 import { esNombreReal, phoneJidOfLid as phoneJidOfLidCanonico } from "@agency/core/src/identity";
 import { RANGO_FUENTE, resolverNombre, type NombreResuelto, type ObservacionNombre } from "@agency/core/src/pipeline/nombres";
 
@@ -19,6 +20,8 @@ type InboundParticipant = NonNullable<InboundEventV1["participant"]>;
 export class Gateway {
   qr = "";
   private polling = false;
+  /** Pacing, pausa de WhatsApp y tope diario de los envíos en vivo (A5). */
+  private readonly sendGuard = new SendGuard({ topeDiario: topeDiarioDesdeEntorno() });
   /** Mensajes de estados (status@broadcast) descartados desde el arranque del proceso. */
   estadosOmitidos = 0;
 
@@ -304,11 +307,23 @@ export class Gateway {
 
   private async processCommand(command: GatewayCommand): Promise<void> {
     let result: AckResult;
-    try {
-      const { providerMessageId } = await this.client.sendMessage(command.jid, command.text);
-      result = { status: "sent", providerMessageId };
-    } catch (error) {
-      result = this.classifyError(error);
+    const limite = this.sendGuard.motivoLimite();
+    if (limite) {
+      // Sin envío: el relay del núcleo lo reintenta con backoff (RATE_LIMITED es reintentable).
+      result = { status: "not_sent", code: CODIGO_LIMITE, message: limite.slice(0, 300) };
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, this.sendGuard.retardoAntesDeEnviar()));
+      try {
+        const { providerMessageId } = await this.client.sendMessage(command.jid, command.text);
+        this.sendGuard.registrarEnvio();
+        result = { status: "sent", providerMessageId };
+      } catch (error) {
+        this.sendGuard.registrarEnvio();
+        if (this.sendGuard.registrarRespuestaWhatsApp(codigoHttpDeError(error))) {
+          this.logger.warn({ whatsappStatus: codigoHttpDeError(error) }, "gateway.sends_paused");
+        }
+        result = clasificarErrorDeEnvio(error);
+      }
     }
     try {
       await this.core.ackCommand(command.id, result);
@@ -317,14 +332,6 @@ export class Gateway {
     }
   }
 
-  private classifyError(error: unknown): AckResult {
-    const message = error instanceof Error ? error.message : String(error);
-    const lower = message.toLowerCase();
-    if (lower.includes("invalid") || lower.includes("not registered") || lower.includes("403")) {
-      return { status: "not_sent", code: "INVALID_RECIPIENT" as const, message: "destinatario no válido" };
-    }
-    return { status: "unknown", code: "SEND_ERROR" as const };
-  }
 
   run(): void {
     this.history.start();

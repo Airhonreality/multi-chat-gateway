@@ -54,6 +54,24 @@ async function gatewayAck(store: MemoryGatewayCommandStore, id: string, result: 
 }
 
 describe("BaileysGatewayChannel: envío", () => {
+  it("un límite del gateway (RATE_LIMITED) es reintentable y el reintento usa un comando nuevo", async () => {
+    const store = new MemoryGatewayCommandStore();
+    const { channel } = makeChannel(store);
+    const id = "66666666-6666-4666-8666-666666666666";
+    const primero = channel.send(textMessage(id), { organizationId: ORG, conversationId: CONVERSATION, actor: "human", expectedVersion: null });
+    await gatewayAck(store, id, { status: "not_sent", code: "RATE_LIMITED", message: "pausa" });
+    expect(await primero).toEqual({ ok: false, error: expect.objectContaining({ code: "RATE_LIMITED", retryable: true }) });
+
+    // El reintento del relay vuelve a llamar con el mismo clientRef: no debe reencontrar el comando rechazado.
+    const reintento = channel.send(textMessage(id), { organizationId: ORG, conversationId: CONVERSATION, actor: "human", expectedVersion: null });
+    await new Promise((r) => setTimeout(r, 0));
+    const nuevos = (await store.claim(GATEWAY, 10, new Date())).filter((c) => c.id !== id);
+    expect(nuevos).toHaveLength(1);
+    await store.ack(GATEWAY, nuevos[0]!.id, { status: "sent", providerMessageId: "3EB0NUEVO" }, new Date());
+    expect(await reintento).toEqual({ ok: true, value: { providerMessageId: "3EB0NUEVO" } });
+    expect(store.snapshot(id)?.status).toBe("rejected");
+  });
+
   it("devuelve el providerMessageId cuando el gateway acusa el envío", async () => {
     const store = new MemoryGatewayCommandStore();
     const { channel } = makeChannel(store);

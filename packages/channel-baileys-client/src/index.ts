@@ -28,3 +28,4 @@ export {
   type GatewayAckResult,
   type GatewayVerifyFailure,
 } from "./protocol";
+export { CODIGO_LIMITE_ENVIO } from "./protocol";

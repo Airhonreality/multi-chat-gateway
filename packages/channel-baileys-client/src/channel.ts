@@ -8,6 +8,7 @@ import {
   GatewayEnvelope,
   gatewayIdFromHeaders,
   verifyGatewayRequest,
+  CODIGO_LIMITE_ENVIO,
   type GatewayVerifyFailure,
 } from "./protocol";
 
@@ -125,7 +126,10 @@ export class BaileysGatewayChannel implements ChannelPort {
     const target = await this.resolveTarget({ organizationId: ctx.organizationId, conversationId: ctx.conversationId });
     if (!target) return permanentError("INVALID_NUMBER", "la conversación no tiene destinatario de WhatsApp");
 
-    const id = msg.clientRef;
+    // Un reintento tras un límite (RATE_LIMITED) necesita un comando nuevo: el anterior ya está rechazado.
+    let id = msg.clientRef;
+    const previo = await this.store.find(id, target.organizationId);
+    if (previo?.status === "rejected" && previo.errorCode === CODIGO_LIMITE_ENVIO) id = globalThis.crypto.randomUUID();
     await this.store.enqueue({
       id,
       organizationId: target.organizationId,
@@ -141,6 +145,9 @@ export class BaileysGatewayChannel implements ChannelPort {
       const record = await this.store.find(id, target.organizationId);
       if (record) {
         if (record.status === "sent") return ok({ providerMessageId: record.providerMessageId });
+        if (record.status === "rejected" && record.errorCode === CODIGO_LIMITE_ENVIO) {
+          return err({ code: "RATE_LIMITED", message: "WhatsApp limitó los envíos; se reintenta más tarde", retryable: true });
+        }
         if (record.status === "rejected") return permanentError("INVALID_NUMBER", "el gateway rechazó el destinatario");
         if (record.status === "unknown" || record.status === "cancelled") return ok({ providerMessageId: null });
       }

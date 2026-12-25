@@ -165,14 +165,18 @@ export type GatewayCommand = z.infer<typeof GatewayCommand>;
  * Resultado de un comando, desde el gateway:
  * - sent: el socket devolvió el id del mensaje (providerMessageId).
  * - unknown: el socket se llamó y no hay certeza (error tras el intento, o sin id). No se reintenta.
- * - not_sent: el gateway lo rechaza antes de llamar al socket (destinatario no válido). Es seguro no reintentar.
+ * - not_sent INVALID_RECIPIENT: el gateway lo rechaza antes de llamar al socket (destinatario no válido). No se reintenta.
+ * - not_sent RATE_LIMITED: no se envió por pausa de WhatsApp (429/403) o tope diario. El núcleo lo reintenta con backoff.
  */
+/** Código de not_sent cuando el gateway no envía por pausa de WhatsApp o tope diario. Es reintentable. */
+export const CODIGO_LIMITE_ENVIO = "RATE_LIMITED" as const;
+
 export const GatewayAckBody = z.object({
   id: z.uuid(),
   result: z.discriminatedUnion("status", [
     z.object({ status: z.literal("sent"), providerMessageId: z.string().min(1).max(200) }),
     z.object({ status: z.literal("unknown"), code: z.string().min(1).max(64) }),
-    z.object({ status: z.literal("not_sent"), code: z.literal("INVALID_RECIPIENT"), message: z.string().max(300) }),
+    z.object({ status: z.literal("not_sent"), code: z.enum(["INVALID_RECIPIENT", CODIGO_LIMITE_ENVIO]), message: z.string().max(300) }),
   ]),
 });
 export type GatewayAckBody = z.infer<typeof GatewayAckBody>;

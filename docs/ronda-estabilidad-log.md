@@ -15,7 +15,7 @@ Zona horaria de todas las horas: Bogotá (UTC-5).
   3. **C4:** actualizar `docs/ronda-estabilidad-solicitud-qr.md` con el estado en vivo: gateway con 3a154c2 (identidades LID, fijados con su corrección y recuperación de ventana), y lo que debe confirmar el usuario al escanear (si el gateway pide QR, que la sesión conecta sin pedirlo, que el fijado y la bandeja coinciden con WA).
   4. **Cierre de la misión:** C1 y C2 cumplidos. Cuando C3 y C4 estén cumplidos, `scripts/autonomo/programar-despertador.sh --cancelar`, DONE con una línea, y terminar.
   5. Riesgo para tener en cuenta: el reinicio del gateway resincroniza fijados e identidades. Si se toca código de esas rutas, reiniciar y comprobar el fijado (única conversación fijada, la misma que WA) antes de dar nada por bueno.
-- Despertador: 09:12 Bogotá (epoch 1798207924). Programado en la sesión 3 a las 08:12 con `programar-despertador.sh 60` y verificado con `--ver`. La misión no está completa (C3 parcial), así que la cadena sigue.
+- Despertador: 09:53 Bogotá (epoch 1798210380). Programado al cerrar la sesión 3 con `programar-despertador.sh 45` y verificado con `--ver`. La misión no está completa (C3 parcial por un chat; C4 pendiente de actualizar), así que la cadena sigue.
 - Criterios:
   - C1 (ítems A1 a A9 con estado final): **cumplido**. Todos con estado final (hecho, descartado o bloqueado, con motivo).
     A1 cerrado con `704c671` (riesgo residual de 516 con hijos resuelto).

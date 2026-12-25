@@ -115,6 +115,11 @@ export interface ReconciliarFijadosInput {
 export interface ReconciliarFijadosOutput {
   /** Conversaciones del canal que estaban fijadas y se desfijan porque no están en la lista. */
   desfijados: number;
+  /**
+   * Presente solo si no se desfijó nada porque la lista tenía una entrada que no se pudo resolver (un @lid sin número
+   * conocido): sin ella no se sabe si WhatsApp tiene fijado ese chat.
+   */
+  motivo?: "lista_incompleta";
 }
 
 /**
@@ -124,7 +129,8 @@ export interface ReconciliarFijadosOutput {
  * fijadas antes de escribir, y escribe por el mismo puerto que el resto del estado de chat (R6). Idempotente.
  *
  * Un chat de la lista se compara también por su id original (además del enrutado de su @lid): ante la duda, un fijado no
- * se quita.
+ * se quita. Si alguna entrada de la lista no se puede resolver (un @lid sin número conocido en la base), no se desfija
+ * nada del canal y se devuelve `motivo: "lista_incompleta"`: la entrada podría ser un fijado de WhatsApp.
  */
 export async function reconciliarFijados(
   input: ReconciliarFijadosInput,
@@ -135,11 +141,14 @@ export async function reconciliarFijados(
     const fijadas = await tx.conversations.listPinnedByChannel(organizationId, channelId);
 
     const enLista = new Set<string>();
+    let sinResolver = false;
     for (const jid of new Set(chatJids)) {
       const routedJid = await routedPhoneJidOfLid(tx, { organizationId, channelId, externalId: jid, alternate: null });
       enLista.add(channelIdentityId(organizationId, jid));
       if (routedJid !== null) enLista.add(channelIdentityId(organizationId, routedJid));
+      else if (jid.endsWith("@lid")) sinResolver = true;
     }
+    if (sinResolver) return { desfijados: 0, motivo: "lista_incompleta" };
 
     let desfijados = 0;
     for (const conversation of fijadas) {

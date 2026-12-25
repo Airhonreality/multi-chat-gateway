@@ -111,8 +111,10 @@ export interface DependenciasResync {
   /** Envía al núcleo la lista completa de fijados. Si lanza, el intento entero se reintenta. */
   enviarFijados: (chatJids: string[]) => Promise<void>;
   /**
-   * Tras enviar los fijados de una instantánea completa: identidades LID de los contactos con conversación (sesión 3).
-   * Un fallo se registra y no reintenta la resincronización (la lista de fijados ya está en la base).
+   * Antes de enviar los fijados de una instantánea completa: identidades LID de los contactos con conversación (sesión 3).
+   * Va antes para que el núcleo conozca el @lid de un chat cuando recibe la lista (un @lid sin identidad no se puede
+   * reconocer, y el núcleo no desfija ante una entrada sin resolver). Un fallo se registra y no impide enviar los fijados
+   * ni reintenta la resincronización.
    */
   identidadesLid?: () => Promise<void>;
   log: RegistroResync;
@@ -156,10 +158,11 @@ export class ResincronizacionFijados {
       if (this.parado) return;
       if (!completa) throw new Error("instantanea_incompleta");
       if (fijados.length > HISTORY_CHAT_PINS_MAX) throw new Error("demasiados fijados para una instantánea");
+      await this.ejecutarIdentidadesLid();
+      if (this.parado) return;
       await this.deps.enviarFijados(fijados);
       if (!this.parado) {
         this.deps.log.info({ coleccion: COLECCION_FIJADOS, intento: this.intentos, fijados: fijados.length }, "gateway.fijados.resync_ok");
-        await this.ejecutarIdentidadesLid();
       }
     } catch (error) {
       if (this.parado) return;
@@ -178,7 +181,7 @@ export class ResincronizacionFijados {
     }
   }
 
-  /** Ejecuta el hook de identidades LID fuera del reintento: su fallo no repite la resincronización ni el envío de fijados. */
+  /** Ejecuta el hook de identidades LID: su fallo no repite la resincronización ni impide el envío de fijados. */
   private async ejecutarIdentidadesLid(): Promise<void> {
     if (!this.deps.identidadesLid) return;
     try {

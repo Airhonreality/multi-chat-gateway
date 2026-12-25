@@ -45,3 +45,33 @@ describe("envío de la lista completa de fijados (R3)", () => {
     await expect(h.service.enviarFijadosCompletos([A])).rejects.toThrow("núcleo 503");
   });
 });
+
+describe("envío de fijados: el @lid se envía siempre, con su número si el almacén lo conoce (ronda 2026-12-25)", () => {
+  it("un @lid sin número conocido se envía tal cual, sin consultar al núcleo", async () => {
+    const h = makeHarness();
+    h.net.resolvePn.mockImplementation(async () => null);
+
+    await h.service.enviarFijadosCompletos([LID]);
+
+    expect(h.core.postWaPinsSnapshot).toHaveBeenCalledWith(expect.objectContaining({ pinnedChatJids: [LID] }));
+  });
+
+  it("si la consulta al almacén falla, el @lid se envía tal cual y el envío no se cae", async () => {
+    const h = makeHarness();
+    h.net.resolvePn.mockRejectedValueOnce(new Error("almacén no disponible"));
+
+    await h.service.enviarFijadosCompletos([LID]);
+
+    expect(h.core.postWaPinsSnapshot).toHaveBeenCalledWith(expect.objectContaining({ pinnedChatJids: [LID] }));
+  });
+
+  it("un @lid con número conocido se envía también con su número, para que el núcleo lo reconozca", async () => {
+    const h = makeHarness();
+    h.net.resolvePn.mockImplementation(async (jid: string) => (jid === LID ? PN : null));
+
+    await h.service.enviarFijadosCompletos([LID]);
+
+    const enviado = h.core.postWaPinsSnapshot.mock.calls[0]![0] as { pinnedChatJids: string[] };
+    expect([...enviado.pinnedChatJids].sort()).toEqual([LID, PN].sort());
+  });
+});

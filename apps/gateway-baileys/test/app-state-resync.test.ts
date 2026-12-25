@@ -224,8 +224,8 @@ describe("ResincronizacionFijados: la lista de fijados solo se envía tras una i
   });
 });
 
-describe("ResincronizacionFijados: identidades LID tras enviar los fijados (sesión 3)", () => {
-  it("(i) con instantánea completa, ejecuta las identidades LID una vez y después de enviar los fijados", async () => {
+describe("ResincronizacionFijados: identidades LID antes de enviar los fijados (ronda 2026-12-25)", () => {
+  it("(i) con instantánea completa, ejecuta las identidades LID una vez y antes de enviar los fijados", async () => {
     const p = piezas(async () => {
       p.recolector.observar([{ id: A, pinned: PIN_MS }]);
     });
@@ -233,8 +233,9 @@ describe("ResincronizacionFijados: identidades LID tras enviar los fijados (sesi
     await vi.advanceTimersByTimeAsync(0);
 
     expect(p.identidades).toHaveBeenCalledTimes(1);
+    expect(p.enviarFijados).toHaveBeenCalledTimes(1);
     const orden = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0]!;
-    expect(orden(p.enviarFijados)).toBeLessThan(orden(p.identidades));
+    expect(orden(p.identidades)).toBeLessThan(orden(p.enviarFijados));
   });
 
   it("(ii) con instantánea incompleta no ejecuta las identidades LID (no hay lista de fijados que enviar)", async () => {

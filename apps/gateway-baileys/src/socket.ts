@@ -78,8 +78,8 @@ export interface BaileysHandlers {
    */
   onFijadosCompletos?: (chatJids: string[]) => Promise<void>;
   /**
-   * Tras enviar los fijados de una instantánea completa: identidades LID de los contactos con conversación (sesión 3).
-   * Un fallo no reintenta la resincronización (ver app-state-resync.ts).
+   * Antes de enviar los fijados de una instantánea completa: identidades LID de los contactos con conversación (sesión 3).
+   * Un fallo no impide enviar los fijados ni reintenta la resincronización (ver app-state-resync.ts).
    */
   onIdentidadesLid?: () => Promise<void>;
   /**

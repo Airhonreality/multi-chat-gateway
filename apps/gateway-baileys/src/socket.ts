@@ -141,6 +141,9 @@ export function esDesvinculacionConfirmada(error: unknown): boolean {
   if (data?.tag === "conflict") return data.attrs?.type === "device_removed";
   // Baileys 7.2+ reporta el código 516 como 401 (antes llegaba como 516 y se reintentaba). Se conserva el reintento.
   if (data?.attrs?.code === "516") return false;
+  // `data` es un hijo de stream:error que no es conflict (p. ej. <ack/>). El código (516 o 401) está en el nodo padre,
+  // que el error de Baileys no conserva: no se puede confirmar la desvinculación. Se reintenta; borrar la sesión obliga a QR.
+  if (data?.tag && data.tag !== "stream:error") return false;
   // Forma con los hijos dentro de `data`: un <conflict> decide.
   const children = Array.isArray(data?.content) ? (data.content as Array<{ tag?: string; attrs?: Record<string, string> }>) : [];
   const conflict = children.find((child) => child?.tag === "conflict");

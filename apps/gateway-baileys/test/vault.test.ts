@@ -71,6 +71,16 @@ describe("esDesvinculacionConfirmada", () => {
   it("7.2+: el código 516 llega como 401 y se reintenta como antes", () => {
     expect(esDesvinculacionConfirmada({ data: { tag: "stream:error", attrs: { code: "516" }, content: undefined } })).toBe(false);
   });
+
+  // Con hijos que no son conflict, el código del padre (516 o 401) no llega: no se confirma la desvinculación (no se borra la sesión).
+  it("hijo que no es conflict (ack) con código de padre desconocido no borra la sesión", () => {
+    expect(esDesvinculacionConfirmada({ data: { tag: "ack", attrs: {} } })).toBe(false);
+    expect(esDesvinculacionConfirmada({ data: { tag: "xml-not-well-formed", attrs: {} } })).toBe(false);
+  });
+
+  it("un 401 sin hijos (el nodo mismo lleva el código) sigue siendo desvinculación", () => {
+    expect(esDesvinculacionConfirmada({ data: { tag: "stream:error", attrs: { code: "401" } } })).toBe(true);
+  });
 });
 
 describe("mapeo de desconexión de la librería (contrato con Baileys 7.3)", () => {

@@ -265,7 +265,12 @@ export class DrizzleHistoryRepository {
         .set({
           lastSeq: sql`${schema.conversations.lastSeq} + 1`,
           // Solo una marca en rango avanza la hora (D69): una de 1970 o fuera de rango no entra.
-          lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, ${sqlSiEnRango(sql`${input.occurredAt.toISOString()}::timestamptz`)})`,
+          // Un aviso de sistema (H1, D156) va a la línea de tiempo pero no cuenta como último mensaje.
+          ...(input.contentType === "system"
+            ? {}
+            : {
+                lastMessageAt: sql`greatest(${schema.conversations.lastMessageAt}, ${sqlSiEnRango(sql`${input.occurredAt.toISOString()}::timestamptz`)})`,
+              }),
         })
         .where(eq(schema.conversations.id, input.conversationId))
         .returning({ lastSeq: schema.conversations.lastSeq });

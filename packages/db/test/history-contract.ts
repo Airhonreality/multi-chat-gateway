@@ -235,6 +235,37 @@ export function historyRepositoryContract(label: string, opts: HistoryContractOp
       }
     });
 
+    it("un aviso de sistema no avanza last_message_at en upsertHistoryMessage (D156); un mensaje normal sí", async () => {
+      const { env, f, repo, db } = await setup();
+      const ultimaHora = async () =>
+        (await db.select().from(schema.conversations).where(eq(schema.conversations.id, f.conversationId)))[0]!.lastMessageAt;
+      const aviso = (providerMessageId: string, occurredAt: Date) => ({
+        ...historyInput(f, providerMessageId, occurredAt, "aviso"),
+        contentType: "system" as const,
+        content: { type: "system", text: "aviso" },
+      });
+      try {
+        // Un aviso solo: la línea de tiempo lo guarda, pero la conversación sigue sin último mensaje.
+        const sistema = await repo.upsertHistoryMessage(aviso("SYS-1", T3));
+        expect(sistema.inserted).toBe(true);
+        expect(await ultimaHora()).toBeNull();
+
+        // Un mensaje normal sí fija la hora.
+        await repo.upsertHistoryMessage(historyInput(f, "NORM-1", T1));
+        expect(await ultimaHora()).toEqual(T1);
+
+        // Un aviso posterior no la adelanta.
+        await repo.upsertHistoryMessage(aviso("SYS-2", T3));
+        expect(await ultimaHora()).toEqual(T1);
+
+        // Los avisos siguen en la línea de tiempo con su seq (H1: no se quitan del chat).
+        const filas = await db.select().from(schema.messages).where(eq(schema.messages.conversationId, f.conversationId));
+        expect(filas.filter((m) => m.contentType === "system")).toHaveLength(2);
+      } finally {
+        await env.dispose();
+      }
+    });
+
     it("ensureConversation es idempotente y actualiza el nombre del chat", async () => {
       const { env, f, repo } = await setup();
       try {

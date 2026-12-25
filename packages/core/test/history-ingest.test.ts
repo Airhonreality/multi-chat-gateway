@@ -520,3 +520,38 @@ describe("ingestHistoryEvent: un motivo genérico se sustituye por uno más prec
     expect(media.media.unavailableReason).toBe("sin_url_en_historial");
   });
 });
+
+describe("ingestHistoryEvent: un medio guardado en vivo no tiene medio de historial", () => {
+  const objectKey = `media/${ORG}/${"c".repeat(64)}`;
+
+  it("la copia del historial de un medio recibido en vivo no falla, no lo sustituye y no cuenta como cambio", async () => {
+    const { ports, deps } = setup();
+    // Mismo id de WhatsApp: primero llega en vivo (contenido { type, kind, mediaRef, caption }, sin `media`).
+    unwrap(
+      await ingestInbound(
+        {
+          event: inboundEvent({
+            providerEventId: "IMG-V1",
+            providerMessageId: "IMG-V1",
+            externalContactId: JID,
+            content: { type: "media", kind: "image", mediaRef: { url: "https://mmg.test/IMG-V1.jpg", mimeType: "image/jpeg" }, caption: null },
+          }),
+          organizationId: ORG,
+          channelId: CHANNEL,
+          signatureVerified: true,
+        },
+        deps,
+      ),
+    );
+
+    const repetido = unwrap(
+      await ingest(deps, historyEvent({ providerMessageId: "IMG-V1", content: medio({ objectKey }) })),
+    );
+
+    expect(repetido).toMatchObject({ isDuplicate: true, patched: false });
+    const guardado = [...ports.messages.items.values()].find((m) => m.providerMessageId === "IMG-V1");
+    expect(guardado?.contentType).toBe("image");
+    expect(guardado?.content).toMatchObject({ type: "media", kind: "image" });
+    expect(ports.messages.items.size).toBe(1);
+  });
+});

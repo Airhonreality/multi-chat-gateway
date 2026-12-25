@@ -435,8 +435,15 @@ function mergeHistoryPatch(existing: Message, event: HistoryEventV2): HistoryMes
 
 type MedioDeHistorial = Extract<HistoryContent, { type: "media" }>;
 
+/**
+ * Medio con la forma del historial ({ type: "media", media: {...} }). Un mensaje que llegó en vivo también tiene
+ * type "media", pero su contenido es { type, kind, mediaRef, caption} y no tiene `media`: no es un medio del historial
+ * y no se puede sustituir ni completar con una copia del historial.
+ */
 function esMedio(content: unknown): content is MedioDeHistorial {
-  return typeof content === "object" && content !== null && (content as { type?: unknown }).type === "media";
+  if (typeof content !== "object" || content === null) return false;
+  const c = content as { type?: unknown; media?: unknown };
+  return c.type === "media" && typeof c.media === "object" && c.media !== null;
 }
 
 /** Medio guardado sin objeto y sin motivo: el gateway lo publicó antes de descargarlo. */

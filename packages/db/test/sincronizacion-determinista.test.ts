@@ -602,18 +602,14 @@ function prueba(nombre: string, motivo: string | null, fn: () => Promise<void>):
 
 const MOTIVO_R2_VIVO =
   "en vivo, seq se asigna por orden de llegada (messaging.ts planIngestInTx, sin colocación); sin cierre de lote la hora retrocede dentro del chat";
-const MOTIVO_MERGE_HIST =
-  "ingestHistoryEvent lanza TypeError (reading 'objectKey') si el medio ya se guardó en vivo (3 eventos): history.ts medioSustituible lee stored.media.objectKey sobre el contenido en vivo {type, kind, mediaRef}";
-
 /** Fallos reales por escenario y criterio ("ESCENARIO:CRITERIO"). Sin entrada, la prueba se espera en verde. */
 const FALLOS: Record<string, string> = {
   "E1-vivo-inverso:R2": MOTIVO_R2_VIVO,
   "E1-vivo-inverso:SHA": MOTIVO_R2_VIVO,
   "E1-vivo-inverso:SHA_SIN_MEDIA": MOTIVO_R2_VIVO,
-  "E3-mezclado:ERRORES": MOTIVO_MERGE_HIST,
 };
 
-const MOTIVO_EQUIVALENCIA = `${MOTIVO_R2_VIVO} (E1); ${MOTIVO_MERGE_HIST} (E3)`;
+const MOTIVO_EQUIVALENCIA = `${MOTIVO_R2_VIVO} (E1)`;
 
 describe("sincronización determinista (C3, R1 a R3, equivalencia)", () => {
   it("la referencia tiene la entrada completa: 16 mensajes, 3 conversaciones y bandeja fija", () => {

@@ -8,10 +8,12 @@ import { PG_URL } from "./pg-helpers";
 
 const BASE = E2E_SERVERS.base;
 const WIDTHS = [375, 768, 1440] as const;
+// RES-03 (/sources) no tiene página propia: src/app/sources/page.tsx hace redirect() siempre a /canales,
+// así que medir /sources evaluaba el DOM de /canales durante la navegación. Se retira de la lista y su
+// caso queda cubierto por RES-04, que mide /canales directamente.
 const PAGES = [
   { id: "RES-01", path: "/acceso" },
   { id: "RES-02", path: "/inbox" },
-  { id: "RES-03", path: "/sources" },
   { id: "RES-04", path: "/canales" },
 ] as const;
 

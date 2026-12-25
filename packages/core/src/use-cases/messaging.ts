@@ -33,6 +33,7 @@ import type { AiDraftStatus } from "@agency/contracts";
 import { abortUseCase, inUnitOfWork, isUniqueViolation } from "./atomic";
 import { drainPendingReceipts } from "./receipts";
 import { avanzarUltimoMensaje } from "./ultimo-mensaje";
+import { tipoDeContenidoVivo } from "../pipeline/tipo-contenido";
 
 /** Reloj e identificadores: inyectados, nunca globales. */
 export interface RuntimeDeps {
@@ -428,7 +429,7 @@ async function planIngestInTx(
     authorType: "contact",
     authorMembershipId: null,
     aiRunId: null,
-    contentType: event.content.type,
+    contentType: tipoDeContenidoVivo(event.content),
     body: event.content.type === "text" ? event.content.text : null,
     content: event.content,
     status: "received",

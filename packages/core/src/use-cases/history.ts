@@ -25,6 +25,7 @@ import { carryTranscription } from "../transcription/state";
 import { completeContactFromInbound, contactoDeIdentidad, marcaDe } from "./contact-completion";
 import { ganaNombre, RANGO_FUENTE, type NombreGuardado } from "../pipeline/nombres";
 import { asignarSeqsCronologicos, colocarEnOrden, instanteDeOrden } from "../pipeline/orden-historial";
+import { tipoDeMedio } from "../pipeline/tipo-contenido";
 import { avanzarUltimoMensaje } from "./ultimo-mensaje";
 
 /* ------------------------------------------------------------------ */
@@ -474,9 +475,8 @@ function mapContent(content: HistoryContent): { contentType: string; body: strin
     case "text":
       return { contentType: "text", body: content.text };
     case "media":
-      // Los stickers se guardan como imagen (plan §4); el resto usa el tipo del medio.
       return {
-        contentType: content.media.kind === "sticker" ? "image" : content.media.kind,
+        contentType: tipoDeMedio(content.media.kind),
         body: content.media.caption,
       };
     case "location":

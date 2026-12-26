@@ -369,3 +369,45 @@ Logs en `~/.cache/mcg-work/ronda-2026-12-25/c2/`.
 - **Estado de los procesos al cerrar:** gateway de la cuenta A parado (cierre limpio, `gateway-control.sh stop`), web `next dev` parada. No hay procesos de la ronda en segundo plano.
 - Commits de la sesión 4 en la rama: `1829e54` (fix D156 en `upsertHistoryMessage`) y el commit de documentación de este cierre.
 - **Pendiente para el usuario (no bloquea la fase 1):** confirmar las tres excepciones de C3 (D156, D165, D166) y escanear el QR a las 7:30 con el comando de `docs/ronda-estabilidad-solicitud-qr.md`. No se ha hecho `git push` ni PR; la rama queda para revisión.
+
+## Sesión interactiva 2026-12-26
+
+Operador: director con el usuario presente (no autónomo). Hora: Bogotá (UTC-5), desde ~09:00 del 26 de diciembre.
+
+### 1. Inventario de procesos (solo lectura, antes de tocar nada)
+
+- **Cuenta A (esta rama):**
+  - Gateway: parado al entrar (lock libre; cierre limpio de la sesión 4).
+  - Web `next dev`: parada al entrar.
+  - Postgres A: contenedor `multi_chat_gateway-postgres-1` (puerto 5432, postgres:17, healthy, up 11 días).
+- **Cuenta B (`~/.cache/mcg-work/stack-b`), NO tocada:**
+  - Gateway: pid 45261 (`tsx src/index.ts` en `stack-b/repo/apps/gateway-baileys`, puerto 8099), con su pnpm (45185) y esbuild (45287).
+  - Servidor QR: pid 47646 (`stack-b/qr/servidor-qr.mjs`, puerto 8765).
+  - Chrome de WhatsApp Web de B: perfil `stack-b/wa-web-profile` (pids 3623895 y hijos).
+  - Postgres B: contenedor `integracion-wt-postgres-1` (puerto 5433, postgres:16, healthy, up 9 días). Atribución a B por puerto y nombre; no verificada contra su base.
+- **Dudosos (no tocados, a preguntar):**
+  - pid 2844226: `node ~/.cache/mcg-work/navegador/arrancar.mjs` con Chrome (`--user-data-dir=~/.cache/mcg-work/wa-web-profile`). Perfil de WhatsApp Web que no es el de B ni el de A. No se sabe si es de la ronda.
+  - pids 1864501 y 1921202: `multi_agent_nav/src/adapter/mcp-server.mjs`. No son gateway; no se tocan.
+- **Gateways viejos:** ningún proceso `src/index.ts` fuera de B. Hay copias antiguas en `~/.cache/mcg-work/{v-mine,v-head,v2-base,v2-mine,fix-ui,cs503,fix-mem,r5,r6,resync}/repo`. Están paradas (sin proceso) y no se han borrado.
+- **Contenedores Docker parados** (no se tocan): `dt-e2e-pg18`, `cdd_*_pg18_*`, `muebles_test_pg`, `engine-multimedia`.
+
+### 2. Limpieza
+
+- Ningún gateway confirmado como muerto con proceso activo. No se detuvo nada.
+
+### 3. Restauración de la cuenta A
+
+- `MCG_OPERATOR=director-autonomo ./scripts/gateway-control.sh start` (desde `apps/gateway-baileys`). Resultado: pid 2761766, lock tomado, puerto 8080 (sin `PORT` en el entorno guardado; el puerto por defecto es 8080).
+- **Conectó sin QR:** heartbeat `connected: true`, `qrPending: false` (a los 60 s de arrancar). Evidencia: "Reconnection with existing sync data… Transitioning to Online" y "Own LID session created successfully" en `~/.local/state/multichatgateway/gateway.log`.
+- Al arrancar, los webhooks fallaban (`fetch failed`) porque la web estaba parada. Se levantó con `live-recup/arranque-web.sh` (puerto 50298, `~/.cache/mcg-work/ronda-2026-12-26/web.log`). Tras eso llegan los `POST /api/gateway/*` con 200.
+- **No se escaneó ningún QR.**
+
+### 4. Pruebas
+
+- Comando: `pnpm turbo run test typecheck lint --concurrency=1 --force` sobre `9c47ff5`. Log: `~/.cache/mcg-work/ronda-2026-12-26/run-tests.log`.
+- **Resultado: 46 de 46 tareas con éxito, EXIT=0** (7 min 23 s, sin caché). Desglose literal: contracts 39/39; core 1038/1038; media-storage 73 (19 omitidas); sources 32/32; channel-baileys-client 22/22; channel-cloud-api 121/121; llm-provider 41/41; realtime-ably 20/20; mcp-client 41/41; mock 230/230; db 510 (134 omitidas) más 1 de 1 con Postgres; gateway-baileys 721 (2 omitidas). typecheck y lint: incluidos en las 46 tareas, todas en verde. Las líneas de «error» del log son casos de prueba esperados (estado `failed`, aviso de clave de un test de auth).
+- Tras la corrida se restauraron `apps/web/tsconfig.json` y `docs/ux-review/capturas/` (artefactos de Playwright, fuera de la ronda).
+
+### 5. Commit de la infraestructura de despertar
+
+- `a409b77` (`chore(ronda): infraestructura de despertar y cadena de sesiones autónomas`): `scripts/autonomo/`. Revisado: no contiene credenciales ni tokens. Incluye `root/` (hooks de systemd y servicio RTC, con validación de la entrada).

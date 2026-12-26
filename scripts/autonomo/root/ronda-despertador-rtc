@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Servicio ROOT (copia instalada en /usr/local/sbin, propiedad de root; nunca enlazar al repo).
+# Lee el epoch que escribe el agente en el archivo de despertar y lo programa como alarma RTC.
+#
+# Seguridad: el archivo es escrito por el usuario, así que el script solo acepta un entero
+# de 10 dígitos, en el futuro y como máximo a 48 h. Cualquier otro contenido borra la alarma.
+set -euo pipefail
+
+ARCHIVO="${1:?falta la ruta del archivo de despertar}"
+RTC=/sys/class/rtc/rtc0/wakealarm
+ahora=$(date +%s)
+valor=$(tr -d '[:space:]' < "$ARCHIVO" 2>/dev/null || true)
+
+# Limpia la alarma anterior antes de programar la nueva.
+echo 0 > "$RTC"
+
+if [[ -z "$valor" ]]; then
+  echo "Sin despertador programado."
+  exit 0
+fi
+if [[ ! "$valor" =~ ^[0-9]{10}$ ]]; then
+  echo "Contenido inválido en el despertador; alarma borrada." >&2
+  exit 2
+fi
+if (( valor <= ahora || valor > ahora + 172800 )); then
+  echo "Epoch fuera de rango (ahora o hasta 48 h); alarma borrada." >&2
+  exit 3
+fi
+
+echo "$valor" > "$RTC"
+echo "Alarma RTC programada: $(date -d "@$valor" '+%F %T %Z')"

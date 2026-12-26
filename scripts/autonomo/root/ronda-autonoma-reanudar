@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Hook ROOT de systemd-sleep (copia instalada en /usr/lib/systemd/system-sleep/).
+# Al volver de suspensión lanza, como el usuario del proyecto, el comando de reanudación.
+# Ese comando decide solo si el despertador ya venció; si no, sale sin hacer nada.
+#
+# systemd-sleep llama al hook con: $1 = tipo (suspend, hibernate...), $2 = pre | post.
+# Deja rastro propio en /var/log/ronda-autonoma-hook.log (propiedad de root) para diagnóstico.
+set -uo pipefail
+
+LOG_HOOK="/var/log/ronda-autonoma-hook.log"
+USUARIO="airhon"
+EJECUTOR="/home/airhon/Proyectos/multi_chat_gateway/scripts/autonomo/ejecutar-ronda.sh"
+
+registrar_hook() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOG_HOOK" 2>/dev/null || true; }
+
+registrar_hook "hook llamado: tipo=${1:-?} fase=${2:-?}"
+[ "${2:-}" = "post" ] || exit 0
+
+# Se separa del hook para no retrasar la reanudación del sistema.
+if setsid -f runuser -u "$USUARIO" -- "$EJECUTOR" --reanudacion >>"$LOG_HOOK" 2>&1; then
+  registrar_hook "ejecutor lanzado como $USUARIO"
+else
+  registrar_hook "ERROR al lanzar el ejecutor (código $?)"
+fi
+exit 0

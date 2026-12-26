@@ -16,6 +16,7 @@ import { INITIAL_CONNECT_STATE, INITIAL_CONTROL_STATE } from "./state";
 import type { EstadoDelCanal } from "./estado-canal";
 import { vistaDeTarjeta, vistaMuestraSincronizacion, type DispositivoPendiente, type VistaTarjeta } from "./tarjeta-estado";
 import { textoLineaSincronizacion, type LineaSincronizacion } from "./sincronizacion-vista";
+import { IndicadorImportacion } from "@/components/history/indicador-importacion";
 
 const T = strings.canales.baileys.tarjeta;
 /** Refresca la vista del servidor mientras no está conectada: detecta equipos pendientes, latido y código. */
@@ -164,6 +165,7 @@ export function TarjetaWhatsApp(props: TarjetaWhatsAppProps) {
             <p className="text-sm text-muted-foreground">{textoLineaSincronizacion(props.sincronizacion)}</p>
             {props.channelId ? <SyncRowControl channelId={props.channelId} /> : null}
           </div>
+          {props.channelId ? <IndicadorImportacion channelId={props.channelId} /> : null}
         </div>
       ) : null}
 

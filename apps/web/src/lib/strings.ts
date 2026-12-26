@@ -233,6 +233,12 @@ export const strings = {
   },
   history: {
     badgePartial: "Historial parcial",
+    indicador: {
+      preparando: "Preparando la importación del historial…",
+      progreso: (hechos: number, total: number, porcentaje: number) =>
+        `Importando historial: ${hechos} de ${total} chats (${porcentaje} %)`,
+      etiqueta: "Avance de la importación del historial",
+    },
     panel: {
       title: "Importando historial",
       progressLabel: "Progreso de la importación del historial",

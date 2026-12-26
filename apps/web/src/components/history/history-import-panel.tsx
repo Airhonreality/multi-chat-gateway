@@ -11,6 +11,7 @@ import {
   shouldPollHistory,
 } from "@/lib/history/progress";
 import { strings } from "@/lib/strings";
+import { fetchHistoryStatus } from "@/lib/history/status-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -26,19 +27,6 @@ import { MoreHorizontal } from "lucide-react";
 interface HistoryImportPanelProps {
   /** Canal Baileys a consultar. Sin valor, la UI muestra el agregado de la organización. */
   channelId?: string;
-}
-
-type StatusResult = { ok: true; progress: HistoryProgress } | { ok: false };
-
-async function fetchStatus(query: string): Promise<StatusResult> {
-  try {
-    const response = await fetch(`/api/history/status${query}`, { cache: "no-store", credentials: "same-origin" });
-    if (!response.ok) return { ok: false };
-    const parsed = HistoryProgress.safeParse(await response.json());
-    return parsed.success ? { ok: true, progress: parsed.data } : { ok: false };
-  } catch {
-    return { ok: false };
-  }
 }
 
 /**
@@ -64,7 +52,7 @@ export function HistoryImportPanel({ channelId }: HistoryImportPanelProps) {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const tick = async () => {
-      const result = await fetchStatus(query);
+      const result = await fetchHistoryStatus(query);
       if (cancelled) return;
       if (result.ok) {
         setProgress(result.progress);

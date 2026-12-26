@@ -4,6 +4,8 @@ import {
   historyControlAvailability,
   historyPercent,
   historyStateBadge,
+  indicadorVisible,
+  textoIndicadorImportacion,
   HISTORY_POLL_INTERVAL_MS,
   ordenAplicada,
   shouldPollHistory,
@@ -94,5 +96,39 @@ describe("formatBytes", () => {
   it("muestra el guion para tamaños desconocidos o inválidos", () => {
     expect(formatBytes(null)).toBe("—");
     expect(formatBytes(-1)).toBe("—");
+  });
+});
+
+describe("indicador de avance en la cabecera", () => {
+  it("solo es visible mientras la importación está pendiente o en curso", () => {
+    expect(indicadorVisible("pending")).toBe(true);
+    expect(indicadorVisible("importing")).toBe(true);
+    expect(indicadorVisible("complete")).toBe(false);
+    expect(indicadorVisible("partial")).toBe(false);
+    expect(indicadorVisible("paused")).toBe(false);
+    expect(indicadorVisible("failed")).toBe(false);
+  });
+
+  it("muestra chats hechos, total y porcentaje", () => {
+    expect(textoIndicadorImportacion({ state: "importing", chatsTotal: 400, chatsComplete: 100 })).toBe(
+      "Importando historial: 100 de 400 chats (25 %)",
+    );
+  });
+
+  it("dice que se está preparando cuando todavía no hay chats contados", () => {
+    expect(textoIndicadorImportacion({ state: "pending", chatsTotal: 0, chatsComplete: 0 })).toBe(
+      "Preparando la importación del historial…",
+    );
+  });
+
+  it("no muestra nada en estados que no están en curso", () => {
+    expect(textoIndicadorImportacion({ state: "complete", chatsTotal: 10, chatsComplete: 10 })).toBeNull();
+    expect(textoIndicadorImportacion({ state: "paused", chatsTotal: 10, chatsComplete: 3 })).toBeNull();
+  });
+
+  it("no pasa de 100 % aunque los chats completos superen el total", () => {
+    expect(textoIndicadorImportacion({ state: "importing", chatsTotal: 5, chatsComplete: 9 })).toBe(
+      "Importando historial: 5 de 5 chats (100 %)",
+    );
   });
 });

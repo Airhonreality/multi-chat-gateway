@@ -73,3 +73,19 @@ export function formatBytes(bytes: number | null): string {
   }
   return `${new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 }).format(value)} ${units[unit]}`;
 }
+
+/** Estados en los que la tarjeta de Canales muestra el indicador de avance en la cabecera. */
+export function indicadorVisible(state: HistoryImportState): boolean {
+  return state === "pending" || state === "importing";
+}
+
+/**
+ * Texto del indicador de avance en la cabecera. Null cuando no hay que mostrar nada.
+ * Con chatsTotal = 0 (cuenta nueva, aún sin lista de chats) dice que se está preparando.
+ */
+export function textoIndicadorImportacion(progress: HistoryProgressSnapshot): string | null {
+  if (!indicadorVisible(progress.state)) return null;
+  if (progress.chatsTotal <= 0) return strings.history.indicador.preparando;
+  const done = Math.min(Math.max(progress.chatsComplete, 0), progress.chatsTotal);
+  return strings.history.indicador.progreso(done, progress.chatsTotal, historyPercent(progress));
+}

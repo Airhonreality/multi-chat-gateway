@@ -52,6 +52,28 @@ Para usar la app en el propio equipo sin terminal ni Docker. Puerto propio **502
 - **Driver:** el lanzador fuerza `DB_DRIVER=pglite`. Para `pnpm dev` (Postgres de Docker, `pnpm db:up`) se mantiene `DB_DRIVER=postgres` en `apps/web/.env.local`.
 - Un `next dev` ya abierto en `apps/web` impide arrancar otro: páralo antes.
 
+### 1.2 Máquina nueva, paso a paso (Linux con systemd de usuario)
+
+Lista para hacerla sin contexto previo. Cada paso dice qué esperar y qué hacer si falla.
+
+1. **Prerrequisitos** (el instalador no los instala):
+   - Node.js 22 o superior (`node -v`).
+   - pnpm (`pnpm -v`). Con Node instalado: `corepack enable` o `npm i -g pnpm`.
+   - `curl`, `openssl`, `flock` y `setsid` (paquetes de util-linux y del sistema).
+2. **Clonar el repositorio** en la rama `master`: `git clone <url> multi_chat_gateway && cd multi_chat_gateway`.
+3. **Instalar dependencias:** `pnpm install`.
+4. **Instalar el lanzador y el acceso directo:** `bash scripts/launcher/instalar.sh`. Es seguro repetirlo. Si KDE o GNOME piden confirmar el icono la primera vez, elige "Ejecutar" o "Confiar".
+   - Previsualizar sin cambios: `bash scripts/launcher/instalar.sh --dry-run`.
+   - Si no hay systemd de usuario, el instalador avisa y deja el gateway pendiente; la app sigue funcionando.
+5. **Primer arranque:** doble clic en "MultiChat Gateway" (o `bash scripts/launcher/multichatgateway.sh`). Crea las claves que falten en `apps/web/.env.local` y una base PGlite nueva en `~/.local/share/multichatgateway/pglite/`. Las claves nuevas **no son las de otra instalación**: no copies un `.env.local` ajeno.
+6. **Crear la organización** en `/registro` (solo la primera vez en el equipo).
+7. **Conectar WhatsApp:** en Canales, escanea el QR con el teléfono. La sincronización empieza sola; no hace falta ningún comando.
+8. **Comprobar que avanza:**
+   - En la app: el historial de la tarjeta de WhatsApp (sección "Historial de mensajes") muestra los chats importados.
+   - En el log: `tail -f ~/.local/state/multichatgateway/app.log` y, para el gateway, `~/.local/state/multichatgateway/gateway.log` si existe. Si ves `history.progress_post_failed` en bucle, la web no está respondiendo.
+
+**Qué no hace la instalación (a propósito):** no instala Node ni pnpm, no copia sesiones ni bases de otra máquina y no conecta WhatsApp sin el QR. Tampoco hay instalador para macOS ni Windows (ver "Pendiente" arriba).
+
 ---
 
 ## 2. Niveles de configuración

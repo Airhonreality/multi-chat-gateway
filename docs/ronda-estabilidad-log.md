@@ -416,3 +416,14 @@ Operador: director con el usuario presente (no autónomo). Hora: Bogotá (UTC-5)
 
 - **Aceptadas las tres excepciones de C3:** D156 (200 chats solo con avisos de sistema, R2 con regla de bandeja), D165 (1 chat `@lid` sin historial en el gateway, fuera del recuento de R3) y D166 (31 chats `@lid` sin número, R1 no comprobable). C3 queda cerrado con estas excepciones.
 - El resto de pendientes (vaciado de bases, borrado de copias de la ronda, worktrees con cambios sin guardar, merge de `feat/indicador-importacion-cabecera`) **no están aprobados** y siguen abiertos.
+
+### Limpieza final y cierre (2026-12-26 a 27)
+
+- **Corrección:** en la sesión interactiva afirmé que la base de la cuenta A había perdido sus chats. Era incorrecto: la app usa PGlite (`DB_DRIVER=pglite`). Lo que se vació en Docker eran dos bases de pruebas (7 y 1 conversaciones). Los datos reales (506 conversaciones) estaban en PGlite, y se borraron después por instrucción explícita del usuario.
+- **Borrado por instrucción del usuario:** PGlite de A (y el estado del lanzador), los datos del gateway de A (sesión, historial, capturas, tokens), las copias de la ronda, las copias del lanzador, los procesos de A y B, y toda `~/.cache/mcg-work`. Los contenedores Postgres de prueba quedaron parados con volúmenes vacíos.
+- **Ramas:** las 14 ramas de worktrees (`fix/*`) se borraron en local. Todos sus commits ya estaban en `master` con el mismo cambio, comprobado con `git cherry`. Se perdieron los cambios sin commitear de 8 worktrees. Las ramas `feat/agentes-*`, `integracion/…`, `verify/…`, `ux/…` y `worktree-agent-*` no se revisaron ni se tocaron.
+- **Acceso de escritorio:** el icono apuntaba a una carpeta borrada. Se quitó la copia vieja de `~/Escritorio` y se reinstaló con `install-desktop.sh`. Comprobado con `multichatgateway.sh --dry-run`; el clic real no se ha probado.
+- **Rama pendiente:** `feat/indicador-importacion-cabecera`, subida a `origin` y **sin mezclar**. Pasa pruebas unitarias, `tsc` y lint. No se ha visto en pantalla.
+- **Documentación:** `docs/06-instalacion-y-secretos.md` tiene la sección 1.2 "Máquina nueva, paso a paso".
+- **Estado al cerrar:** ningún proceso de la ronda corre. Brave del usuario y dos servidores MCP de `multi_agent_nav` no son de este proyecto y no se tocaron. Espacio libre en `/home`: unos 346 GB.
+- **Pendiente para el usuario:** arrancar la app limpia, crear la organización, escanear el QR de la cuenta nueva y verificar que la sincronización avanza. Decidir si se mezcla el indicador, y qué hacer con las ramas `feat/agentes-*` y de integración.

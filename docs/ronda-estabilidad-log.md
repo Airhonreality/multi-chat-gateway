@@ -411,3 +411,8 @@ Operador: director con el usuario presente (no autónomo). Hora: Bogotá (UTC-5)
 ### 5. Commit de la infraestructura de despertar
 
 - `a409b77` (`chore(ronda): infraestructura de despertar y cadena de sesiones autónomas`): `scripts/autonomo/`. Revisado: no contiene credenciales ni tokens. Incluye `root/` (hooks de systemd y servicio RTC, con validación de la entrada).
+
+### Confirmación del usuario (2026-12-26)
+
+- **Aceptadas las tres excepciones de C3:** D156 (200 chats solo con avisos de sistema, R2 con regla de bandeja), D165 (1 chat `@lid` sin historial en el gateway, fuera del recuento de R3) y D166 (31 chats `@lid` sin número, R1 no comprobable). C3 queda cerrado con estas excepciones.
+- El resto de pendientes (vaciado de bases, borrado de copias de la ronda, worktrees con cambios sin guardar, merge de `feat/indicador-importacion-cabecera`) **no están aprobados** y siguen abiertos.
